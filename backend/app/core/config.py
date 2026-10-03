@@ -30,7 +30,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 12
 
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = (
+        "http://localhost:5173,"
+        "http://localhost:3000,"
+        "https://admin-frontend-production-6fb0.up.railway.app"
+    )
 
     admin_email: str = ""
     admin_password: str = ""
