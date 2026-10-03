@@ -1,0 +1,37 @@
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utcnow
+from app.models.enums import ConversationStatus, MessageSender, MessageType
+
+
+class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "conversations"
+
+    patient_id: Mapped[str] = mapped_column(ForeignKey("patients.id"), unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), default=ConversationStatus.open.value, index=True)
+    assigned_to: Mapped[str | None] = mapped_column(ForeignKey("admin_users.id"), nullable=True)
+    ai_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    messages: Mapped[list["ConversationMessage"]] = relationship(back_populates="conversation")
+
+
+class ConversationMessage(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "conversation_messages"
+
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        index=True,
+    )
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id"), nullable=True)
+    sender: Mapped[str] = mapped_column(String(16), default=MessageSender.patient.value)
+    message_type: Mapped[str] = mapped_column(String(32), default=MessageType.text.value)
+    content: Mapped[str] = mapped_column(Text, default="")
+    ai_generated: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")

@@ -1,0 +1,221 @@
+"""Inbound WhatsApp events: store the raw payload, then update messages and conversations."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.models.base import utcnow
+from app.models.campaign import CampaignRecipient
+from app.models.enums import STATUS_RANK, DeliveryStatus
+from app.models.message import Message
+from app.models.webhook_event import WebhookEvent
+from app.services.conversations.conversation_service import ConversationService
+from app.services.whatsapp.signatures import verify_meta_signature
+
+logger = logging.getLogger(__name__)
+
+_STATUS_MAP = {
+    "sent": DeliveryStatus.sent.value,
+    "delivered": DeliveryStatus.delivered.value,
+    "read": DeliveryStatus.read.value,
+    "failed": DeliveryStatus.failed.value,
+}
+
+
+class WhatsAppWebhookService:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+        self.conversations = ConversationService(self.settings)
+
+    def signature_is_valid(self, body: bytes, signature_header: str | None) -> bool:
+        return verify_meta_signature(body, signature_header, self.settings.whatsapp_app_secret)
+
+    def process(self, db: Session, payload: dict[str, Any]) -> None:
+        if payload.get("object") not in {None, "whatsapp_business_account"}:
+            self._store(db, "ignored", payload, processed=True, error=None, dedupe=True)
+            db.commit()
+            return
+
+        dedupe_key = _payload_hash(payload)
+        event = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one_or_none()
+        if event is not None and event.processed:
+            return
+        if event is None:
+            event = self._store(db, "whatsapp", payload, processed=False, error=None, dedupe_key=dedupe_key)
+            db.commit()
+        else:
+            db.flush()
+        try:
+            for value in _changes(payload):
+                for status in value.get("statuses") or []:
+                    self._apply_status(db, status)
+                contacts = {
+                    item.get("wa_id"): (item.get("profile") or {}).get("name")
+                    for item in value.get("contacts") or []
+                    if isinstance(item, dict)
+                }
+                for message in value.get("messages") or []:
+                    self.conversations.ingest_inbound(db, message, contacts)
+            event.processed = True
+            event.processing_error = None
+            db.commit()
+        except Exception as exc:
+            logger.exception("WhatsApp webhook processing failed")
+            db.rollback()
+            failed = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one_or_none()
+            if failed is None:
+                failed = self._store(
+                    db,
+                    "whatsapp",
+                    payload,
+                    processed=False,
+                    error=str(exc)[:500],
+                    dedupe_key=dedupe_key,
+                )
+            failed.processed = False
+            failed.processing_error = str(exc)[:500]
+            db.commit()
+
+    def _apply_status(self, db: Session, status: dict[str, Any]) -> None:
+        wamid = status.get("id")
+        raw_status = str(status.get("status") or "")
+        mapped = _STATUS_MAP.get(raw_status)
+        if not wamid or not mapped:
+            return
+        message = db.query(Message).filter(Message.whatsapp_message_id == wamid).one_or_none()
+        if message is None:
+            return
+        when = _from_unix(status.get("timestamp")) or utcnow()
+        error_code, error_message = _status_error(status)
+        advance_delivery(
+            message,
+            mapped,
+            when=when,
+            error_code=error_code,
+            error_message=error_message,
+        )
+        recipient = (
+            db.query(CampaignRecipient).filter(CampaignRecipient.message_id == message.id).one_or_none()
+        )
+        if recipient is None and message.campaign_id:
+            recipient = (
+                db.query(CampaignRecipient)
+                .filter(
+                    CampaignRecipient.campaign_id == message.campaign_id,
+                    CampaignRecipient.patient_id == message.patient_id,
+                )
+                .one_or_none()
+            )
+        if recipient is not None:
+            advance_delivery(
+                recipient,
+                mapped,
+                when=when,
+                error_code=error_code,
+                error_message=error_message,
+            )
+            if recipient.message_id is None:
+                recipient.message_id = message.id
+
+    def _store(
+        self,
+        db: Session,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        processed: bool,
+        error: str | None,
+        dedupe: bool = False,
+        dedupe_key: str | None = None,
+    ) -> WebhookEvent:
+        event = WebhookEvent(
+            event_type=event_type,
+            dedupe_key=dedupe_key if not dedupe else _payload_hash(payload),
+            payload=payload,
+            processed=processed,
+            processing_error=error,
+        )
+        db.add(event)
+        return event
+
+
+def advance_delivery(
+    row: Any,
+    new_status: str,
+    *,
+    when: datetime,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    current = row.status or DeliveryStatus.pending.value
+    if not _should_advance(current, new_status):
+        return
+    row.status = new_status
+    if new_status == DeliveryStatus.failed.value:
+        row.failed_at = when
+        if error_code is not None and hasattr(row, "error_code"):
+            row.error_code = error_code
+        if error_message is not None and hasattr(row, "error_message"):
+            row.error_message = error_message
+        return
+    if row.sent_at is None and new_status in {
+        DeliveryStatus.sent.value,
+        DeliveryStatus.delivered.value,
+        DeliveryStatus.read.value,
+    }:
+        row.sent_at = when
+    if new_status in {DeliveryStatus.delivered.value, DeliveryStatus.read.value} and row.delivered_at is None:
+        row.delivered_at = when
+    if new_status == DeliveryStatus.read.value:
+        row.read_at = when
+
+
+def _should_advance(current: str, new: str) -> bool:
+    if new == DeliveryStatus.failed.value:
+        return current != DeliveryStatus.read.value
+    if current == DeliveryStatus.failed.value:
+        return False
+    try:
+        return STATUS_RANK[DeliveryStatus(new)] >= STATUS_RANK[DeliveryStatus(current)]
+    except (KeyError, ValueError):
+        return False
+
+
+def _changes(payload: dict[str, Any]):
+    for entry in payload.get("entry") or []:
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes") or []:
+            if isinstance(change, dict) and isinstance(change.get("value"), dict):
+                yield change["value"]
+
+
+def _payload_hash(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _from_unix(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(int(value), tz=UTC)
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _status_error(status: dict[str, Any]) -> tuple[str | None, str | None]:
+    errors = status.get("errors") or []
+    if not errors or not isinstance(errors[0], dict):
+        return None, None
+    error = errors[0]
+    code = error.get("code")
+    message = error.get("title") or error.get("message")
+    return (str(code) if code is not None else None, str(message)[:500] if message else None)

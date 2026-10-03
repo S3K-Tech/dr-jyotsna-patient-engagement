@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+test_suite.db
+test_storage/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets and local env
+.env
+.env.local
+backend/.env
+admin-frontend/.env
+admin-frontend/.env.local
+
+# Uploads (media references live in the database; bytes stay on disk or object storage)
+backend/storage/
+storage/
+
+# Node
+node_modules/
+admin-frontend/dist/
+admin-frontend/node_modules/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Logs
+*.log

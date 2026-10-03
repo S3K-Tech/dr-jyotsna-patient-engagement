@@ -1,0 +1,44 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+import { Layout } from "./components/Layout";
+import { useAuth } from "./hooks/useAuth";
+import { AnalyticsPage } from "./pages/AnalyticsPage";
+import { CampaignCreatePage } from "./pages/CampaignCreatePage";
+import { CampaignDetailPage } from "./pages/CampaignDetailPage";
+import { CampaignsPage } from "./pages/CampaignsPage";
+import { ContentPage } from "./pages/ContentPage";
+import { ConversationDetailPage } from "./pages/ConversationDetailPage";
+import { ConversationsPage } from "./pages/ConversationsPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { LoginPage } from "./pages/LoginPage";
+import { PatientDetailPage } from "./pages/PatientDetailPage";
+import { PatientsPage } from "./pages/PatientsPage";
+import { TemplatesPage } from "./pages/TemplatesPage";
+
+function Private() {
+  const { token } = useAuth();
+  if (!token) {
+    return <Navigate to="/login" replace />;
+  }
+  return <Layout />;
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route element={<Private />}>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/patients" element={<PatientsPage />} />
+        <Route path="/patients/:id" element={<PatientDetailPage />} />
+        <Route path="/content" element={<ContentPage />} />
+        <Route path="/campaigns" element={<CampaignsPage />} />
+        <Route path="/campaigns/new" element={<CampaignCreatePage />} />
+        <Route path="/campaigns/:id" element={<CampaignDetailPage />} />
+        <Route path="/conversations" element={<ConversationsPage />} />
+        <Route path="/conversations/:id" element={<ConversationDetailPage />} />
+        <Route path="/templates" element={<TemplatesPage />} />
+        <Route path="/analytics" element={<AnalyticsPage />} />
+      </Route>
+    </Routes>
+  );
+}

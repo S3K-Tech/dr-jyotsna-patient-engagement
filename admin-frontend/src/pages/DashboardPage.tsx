@@ -1,0 +1,70 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { PageHeader, StatusBadge, percent, when } from "../components/Layout";
+import { api } from "../services/api";
+import type { Overview } from "../types";
+
+export function DashboardPage() {
+  const [data, setData] = useState<Overview | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api<Overview>("/api/analytics/overview").then(setData).catch((err: Error) => setError(err.message));
+  }, []);
+
+  const cards = data
+    ? [
+        ["Patients", String(data.total_patients)],
+        ["WhatsApp opt-ins", String(data.whatsapp_opt_ins)],
+        ["Active campaigns", String(data.active_campaigns)],
+        ["Messages sent", String(data.messages_sent)],
+        ["Delivery rate", percent(data.delivery_rate)],
+        ["Read rate", percent(data.read_rate)],
+      ]
+    : [];
+
+  return (
+    <div>
+      <PageHeader title="Desk" action={<Link className="primary inline-block" to="/campaigns/new">New campaign</Link>} />
+      {error && <p className="mb-4 text-clay">{error}</p>}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {cards.map(([label, value]) => (
+          <article key={label} className="panel p-5">
+            <p className="text-sm text-ink/60">{label}</p>
+            <p className="mt-2 font-display text-4xl">{value}</p>
+          </article>
+        ))}
+      </div>
+      <section className="panel mt-6 overflow-hidden">
+        <h2 className="border-b border-line px-5 py-4 font-display text-2xl">Recent campaigns</h2>
+        <table className="w-full text-left text-sm">
+          <thead className="text-ink/60">
+            <tr>
+              <th className="px-5 py-3">Name</th>
+              <th>Status</th>
+              <th>Sent</th>
+              <th>Read</th>
+              <th>Created</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(data?.recent_campaigns ?? []).map((campaign) => (
+              <tr key={campaign.id} className="border-t border-line">
+                <td className="px-5 py-3">
+                  <Link className="underline" to={`/campaigns/${campaign.id}`}>{campaign.name}</Link>
+                </td>
+                <td><StatusBadge value={campaign.status} /></td>
+                <td>{campaign.sent ?? 0}</td>
+                <td>{campaign.read ?? 0}</td>
+                <td>{when(campaign.created_at)}</td>
+              </tr>
+            ))}
+            {data && data.recent_campaigns.length === 0 && (
+              <tr><td className="px-5 py-6 text-ink/60" colSpan={5}>No campaigns yet.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}

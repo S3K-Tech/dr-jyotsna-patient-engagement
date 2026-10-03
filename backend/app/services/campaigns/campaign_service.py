@@ -1,0 +1,478 @@
+"""Campaign creation and delivery through approved WhatsApp templates.
+
+Recipient selection always re-checks WhatsApp opt-in. Phone numbers alone are ignored.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import time
+from datetime import datetime
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.database import SessionLocal
+from app.models.base import utcnow
+from app.models.campaign import Campaign, CampaignRecipient
+from app.models.content import Content
+from app.models.conversation import Conversation, ConversationMessage
+from app.models.enums import (
+    AudienceType,
+    CampaignStatus,
+    ConversationStatus,
+    DeliveryStatus,
+    MessageDirection,
+    MessageSender,
+    MessageType,
+    TemplateStatus,
+)
+from app.models.message import Message
+from app.models.patient import Patient
+from app.models.whatsapp import WhatsAppTemplate
+from app.services.audit import write_audit
+from app.services.content.storage import get_storage
+from app.services.patients.patient_service import eligible_patients_query
+from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
+from app.services.whatsapp.template_payload import build_template_components
+
+logger = logging.getLogger(__name__)
+
+SENDABLE = {CampaignStatus.draft.value, CampaignStatus.failed.value, CampaignStatus.scheduled.value}
+
+
+class CampaignError(Exception):
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def create_campaign(
+    db: Session,
+    *,
+    name: str,
+    content_id: str | None,
+    whatsapp_template_id: str,
+    audience_type: str,
+    actor_id: str,
+) -> Campaign:
+    _validate_audience(audience_type)
+    template = _approved_or_known_template(db, whatsapp_template_id)
+    if content_id is not None and db.get(Content, content_id) is None:
+        raise CampaignError("Content was not found.", 404)
+    campaign = Campaign(
+        name=name.strip(),
+        content_id=content_id,
+        whatsapp_template_id=template.id,
+        audience_type=audience_type,
+        status=CampaignStatus.draft.value,
+        created_by=actor_id,
+    )
+    db.add(campaign)
+    db.flush()
+    write_audit(
+        db,
+        action="campaign.created",
+        entity_type="campaign",
+        entity_id=campaign.id,
+        actor_id=actor_id,
+        details={"name": campaign.name, "audience_type": audience_type},
+    )
+    db.commit()
+    db.refresh(campaign)
+    return campaign
+
+
+def schedule_campaign(db: Session, campaign: Campaign, scheduled_at: datetime, actor_id: str) -> Campaign:
+    if campaign.status not in {CampaignStatus.draft.value, CampaignStatus.failed.value, CampaignStatus.scheduled.value}:
+        raise CampaignError("This campaign can no longer be scheduled.", 409)
+    when = scheduled_at
+    if when.tzinfo is None:
+        raise CampaignError("scheduled_at must include a timezone.")
+    if when <= utcnow():
+        raise CampaignError("Choose a future date and time, or send the campaign now.")
+    _require_sendable_template(db, campaign)
+    campaign.scheduled_at = when
+    campaign.status = CampaignStatus.scheduled.value
+    campaign.failure_reason = None
+    campaign.updated_at = utcnow()
+    write_audit(
+        db,
+        action="campaign.scheduled",
+        entity_type="campaign",
+        entity_id=campaign.id,
+        actor_id=actor_id,
+        details={"scheduled_at": when.isoformat()},
+    )
+    db.commit()
+    db.refresh(campaign)
+    return campaign
+
+
+def mark_for_immediate_send(db: Session, campaign: Campaign, actor_id: str) -> Campaign:
+    if campaign.status not in {CampaignStatus.draft.value, CampaignStatus.failed.value}:
+        raise CampaignError("Only a draft or failed campaign can be sent.", 409)
+    _require_sendable_template(db, campaign)
+    campaign.status = CampaignStatus.sending.value
+    campaign.failure_reason = None
+    campaign.updated_at = utcnow()
+    write_audit(
+        db,
+        action="campaign.send_requested",
+        entity_type="campaign",
+        entity_id=campaign.id,
+        actor_id=actor_id,
+    )
+    db.commit()
+    db.refresh(campaign)
+    return campaign
+
+
+def run_campaign_send(campaign_id: str) -> None:
+    db = SessionLocal()
+    try:
+        send_campaign(db, campaign_id)
+    finally:
+        db.close()
+
+
+def send_campaign(db: Session, campaign_id: str) -> None:
+    lock_key = _lock_key(campaign_id)
+    locked = _try_lock(db, lock_key)
+    if not locked:
+        return
+    try:
+        campaign = db.get(Campaign, campaign_id)
+        if campaign is None or campaign.status in {CampaignStatus.sent.value, CampaignStatus.cancelled.value}:
+            return
+        if campaign.status == CampaignStatus.scheduled.value:
+            if campaign.scheduled_at and campaign.scheduled_at > utcnow():
+                return
+        elif campaign.status != CampaignStatus.sending.value:
+            return
+
+        template = db.get(WhatsAppTemplate, campaign.whatsapp_template_id) if campaign.whatsapp_template_id else None
+        if template is None or template.status != TemplateStatus.approved.value:
+            _fail_campaign(db, campaign, "The selected WhatsApp template is not approved.")
+            return
+
+        if campaign.started_at is None:
+            campaign.started_at = utcnow()
+        campaign.status = CampaignStatus.sending.value
+        db.commit()
+
+        content = db.get(Content, campaign.content_id) if campaign.content_id else None
+        patients = eligible_patients_query(db, campaign.audience_type).all()
+        settings = get_settings()
+        whatsapp = MetaWhatsAppService(settings)
+        storage = get_storage(settings)
+
+        for patient in patients:
+            _send_to_patient(db, campaign, patient, template, content, whatsapp, storage)
+            if settings.whatsapp_send_delay_ms > 0:
+                time.sleep(settings.whatsapp_send_delay_ms / 1000)
+
+        _finalize(db, campaign)
+    finally:
+        _unlock(db, lock_key)
+
+
+def audience_count(db: Session, audience_type: str) -> int:
+    _validate_audience(audience_type)
+    return eligible_patients_query(db, audience_type).count()
+
+
+def sync_templates(db: Session, actor_id: str) -> list[WhatsAppTemplate]:
+    remote = MetaWhatsAppService().list_message_templates()
+    saved: list[WhatsAppTemplate] = []
+    for item in remote:
+        name = str(item.get("name") or "").strip()
+        language = str(item.get("language") or "").strip()
+        if not name or not language:
+            continue
+        row = (
+            db.query(WhatsAppTemplate)
+            .filter(WhatsAppTemplate.name == name, WhatsAppTemplate.language == language)
+            .one_or_none()
+        )
+        if row is None:
+            row = WhatsAppTemplate(name=name, language=language)
+            db.add(row)
+        row.category = str(item.get("category") or "")
+        row.status = _template_status(str(item.get("status") or ""))
+        row.meta_template_id = str(item.get("id") or "") or None
+        row.components = item.get("components")
+        row.body_preview = _body_preview(item.get("components"))
+        row.updated_at = utcnow()
+        saved.append(row)
+    write_audit(
+        db,
+        action="templates.synced",
+        entity_type="whatsapp_template",
+        actor_id=actor_id,
+        details={"count": len(saved)},
+    )
+    db.commit()
+    return saved
+
+
+def register_template(
+    db: Session,
+    *,
+    name: str,
+    language: str,
+    category: str,
+    status: str,
+    meta_template_id: str | None,
+    body_preview: str,
+    actor_id: str,
+) -> WhatsAppTemplate:
+    if status not in {item.value for item in TemplateStatus}:
+        raise CampaignError("Unknown template status.")
+    existing = (
+        db.query(WhatsAppTemplate)
+        .filter(WhatsAppTemplate.name == name.strip(), WhatsAppTemplate.language == language.strip())
+        .one_or_none()
+    )
+    if existing:
+        raise CampaignError("A template with this name and language already exists.", 409)
+    row = WhatsAppTemplate(
+        name=name.strip(),
+        language=language.strip(),
+        category=category.strip(),
+        status=status,
+        meta_template_id=meta_template_id,
+        body_preview=body_preview.strip(),
+    )
+    db.add(row)
+    write_audit(
+        db,
+        action="template.registered",
+        entity_type="whatsapp_template",
+        actor_id=actor_id,
+        details={"name": row.name, "language": row.language},
+    )
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def _send_to_patient(
+    db: Session,
+    campaign: Campaign,
+    patient: Patient,
+    template: WhatsAppTemplate,
+    content: Content | None,
+    whatsapp: MetaWhatsAppService,
+    storage,
+) -> None:
+    key = f"campaign:{campaign.id}:patient:{patient.id}"
+    existing = db.query(Message).filter(Message.idempotency_key == key).one_or_none()
+    recipient = (
+        db.query(CampaignRecipient)
+        .filter(
+            CampaignRecipient.campaign_id == campaign.id,
+            CampaignRecipient.patient_id == patient.id,
+        )
+        .one_or_none()
+    )
+    if recipient is None:
+        recipient = CampaignRecipient(
+            campaign_id=campaign.id,
+            patient_id=patient.id,
+            status=DeliveryStatus.pending.value,
+        )
+        db.add(recipient)
+        db.flush()
+
+    if existing and existing.whatsapp_message_id:
+        _mirror_message(recipient, existing)
+        db.commit()
+        return
+
+    if existing and existing.status == DeliveryStatus.pending.value and not existing.whatsapp_message_id:
+        recipient.status = DeliveryStatus.pending.value
+        recipient.message_id = existing.id
+        recipient.error_message = (
+            "A previous attempt did not confirm a WhatsApp message id. "
+            "It was not retried automatically."
+        )
+        db.commit()
+        return
+
+    if existing is None:
+        existing = Message(
+            patient_id=patient.id,
+            campaign_id=campaign.id,
+            direction=MessageDirection.outbound.value,
+            message_type=MessageType.template.value,
+            content=template.body_preview or template.name,
+            status=DeliveryStatus.pending.value,
+            idempotency_key=key,
+        )
+        db.add(existing)
+        db.flush()
+        recipient.message_id = existing.id
+        db.commit()
+
+    try:
+        components = build_template_components(template, patient, content, storage)
+        sent = whatsapp.send_template(
+            to_e164=patient.phone_number,
+            template_name=template.name,
+            language_code=template.language,
+            components=components or None,
+        )
+    except MetaAPIError as exc:
+        now = utcnow()
+        existing.error_message = str(exc)[:500]
+        recipient.error_message = str(exc)[:500]
+        recipient.message_id = existing.id
+        if exc.ambiguous:
+            existing.status = DeliveryStatus.pending.value
+            recipient.status = DeliveryStatus.pending.value
+        else:
+            existing.status = DeliveryStatus.failed.value
+            existing.failed_at = now
+            recipient.status = DeliveryStatus.failed.value
+            recipient.failed_at = now
+        db.commit()
+        return
+
+    now = utcnow()
+    existing.whatsapp_message_id = sent.whatsapp_message_id
+    existing.status = DeliveryStatus.sent.value
+    existing.sent_at = now
+    recipient.status = DeliveryStatus.sent.value
+    recipient.sent_at = now
+    recipient.message_id = existing.id
+    recipient.error_message = None
+    _record_campaign_thread(db, patient, existing, template)
+    db.commit()
+
+
+def _record_campaign_thread(db: Session, patient: Patient, message: Message, template: WhatsAppTemplate) -> None:
+    conversation = db.query(Conversation).filter(Conversation.patient_id == patient.id).one_or_none()
+    if conversation is None:
+        conversation = Conversation(
+            patient_id=patient.id,
+            status=ConversationStatus.open.value,
+            ai_enabled=True,
+        )
+        db.add(conversation)
+        db.flush()
+    message.conversation_id = conversation.id
+    conversation.last_message_at = utcnow()
+    patient.last_interaction_at = conversation.last_message_at
+    db.add(
+        ConversationMessage(
+            conversation_id=conversation.id,
+            message_id=message.id,
+            sender=MessageSender.system.value,
+            message_type=MessageType.template.value,
+            content=message.content or template.name,
+            ai_generated=False,
+        )
+    )
+
+
+def _finalize(db: Session, campaign: Campaign) -> None:
+    recipients = db.query(CampaignRecipient).filter(CampaignRecipient.campaign_id == campaign.id).all()
+    if not recipients:
+        campaign.status = CampaignStatus.failed.value
+        campaign.failure_reason = "No eligible opted-in patients for this audience."
+    else:
+        statuses = {row.status for row in recipients}
+        if statuses <= {DeliveryStatus.failed.value}:
+            campaign.status = CampaignStatus.failed.value
+            campaign.failure_reason = "Every recipient failed."
+        else:
+            campaign.status = CampaignStatus.sent.value
+            if DeliveryStatus.failed.value in statuses or DeliveryStatus.pending.value in statuses:
+                campaign.failure_reason = "Some recipients were not confirmed as sent."
+            else:
+                campaign.failure_reason = None
+    campaign.completed_at = utcnow()
+    campaign.updated_at = utcnow()
+    db.commit()
+
+
+def _fail_campaign(db: Session, campaign: Campaign, reason: str) -> None:
+    campaign.status = CampaignStatus.failed.value
+    campaign.failure_reason = reason
+    campaign.completed_at = utcnow()
+    db.commit()
+
+
+def _mirror_message(recipient: CampaignRecipient, message: Message) -> None:
+    recipient.message_id = message.id
+    recipient.status = message.status
+    recipient.sent_at = message.sent_at
+    recipient.delivered_at = message.delivered_at
+    recipient.read_at = message.read_at
+    recipient.failed_at = message.failed_at
+    recipient.error_message = message.error_message
+
+
+def _require_sendable_template(db: Session, campaign: Campaign) -> WhatsAppTemplate:
+    if not campaign.whatsapp_template_id:
+        raise CampaignError("Select an approved WhatsApp template.")
+    template = db.get(WhatsAppTemplate, campaign.whatsapp_template_id)
+    if template is None:
+        raise CampaignError("Template was not found.", 404)
+    if template.status != TemplateStatus.approved.value:
+        raise CampaignError("Only a Meta-approved WhatsApp template can be sent.")
+    return template
+
+
+def _approved_or_known_template(db: Session, template_id: str) -> WhatsAppTemplate:
+    template = db.get(WhatsAppTemplate, template_id)
+    if template is None:
+        raise CampaignError("Template was not found.", 404)
+    return template
+
+
+def _validate_audience(audience_type: str) -> None:
+    if audience_type not in {item.value for item in AudienceType}:
+        raise CampaignError("Unknown audience.")
+
+
+def _template_status(value: str) -> str:
+    mapping = {
+        "APPROVED": TemplateStatus.approved.value,
+        "PENDING": TemplateStatus.pending.value,
+        "REJECTED": TemplateStatus.rejected.value,
+        "PAUSED": TemplateStatus.paused.value,
+    }
+    return mapping.get(value.upper(), TemplateStatus.unknown.value)
+
+
+def _body_preview(components) -> str:
+    if not isinstance(components, list):
+        return ""
+    for item in components:
+        if isinstance(item, dict) and str(item.get("type") or "").upper() == "BODY":
+            return str(item.get("text") or "")
+    return ""
+
+
+def _lock_key(campaign_id: str) -> int:
+    digest = hashlib.sha256(campaign_id.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") & 0x7FFFFFFFFFFFFFFF
+
+
+def _try_lock(db: Session, key: int) -> bool:
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return bool(db.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar())
+
+
+def _unlock(db: Session, key: int) -> None:
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+    db.commit()

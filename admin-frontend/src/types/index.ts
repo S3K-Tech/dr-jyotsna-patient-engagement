@@ -1,0 +1,118 @@
+export type Patient = {
+  id: string;
+  name: string;
+  phone_number: string;
+  email: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  last_interaction_at: string | null;
+  whatsapp_opt_in: boolean;
+  segments: string[];
+  consent: {
+    channel: string;
+    opted_in: boolean;
+    consent_source: string | null;
+    consent_timestamp: string | null;
+    opted_out_at: string | null;
+  } | null;
+};
+
+export type ContentItem = {
+  id: string;
+  title: string;
+  description: string;
+  language: string;
+  category: string;
+  media_type: string;
+  mime_type: string | null;
+  original_filename: string | null;
+  preview_url: string | null;
+  created_at: string;
+};
+
+export type TemplateItem = {
+  id: string;
+  name: string;
+  language: string;
+  category: string;
+  status: string;
+  meta_template_id: string | null;
+  body_preview: string;
+};
+
+export type Campaign = {
+  id: string;
+  name: string;
+  content_id: string | null;
+  whatsapp_template_id: string | null;
+  audience_type: string;
+  scheduled_at: string | null;
+  status: string;
+  created_at: string;
+  failure_reason: string | null;
+  total_recipients?: number;
+  sent?: number;
+  delivered?: number;
+  read?: number;
+  failed?: number;
+  replies?: number;
+  delivery_rate?: number | null;
+  read_rate?: number | null;
+};
+
+export type Conversation = {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  patient_phone: string;
+  status: string;
+  assigned_to: string | null;
+  ai_enabled: boolean;
+  updated_at: string;
+  last_message_at: string | null;
+  last_inbound_at: string | null;
+  messages: Array<{
+    id: string;
+    sender: string;
+    message_type: string;
+    content: string;
+    ai_generated: boolean;
+    created_at: string;
+  }>;
+};
+
+export type Overview = {
+  total_patients: number;
+  whatsapp_opt_ins: number;
+  active_campaigns: number;
+  messages_sent: number;
+  delivery_rate: number | null;
+  read_rate: number | null;
+  replies: number;
+  recent_campaigns: Campaign[];
+  campaign_performance: Campaign[];
+};
+
+export const CATEGORIES = [
+  ["rhinoplasty", "Rhinoplasty"],
+  ["ent_education", "ENT Education"],
+  ["sinus", "Sinus"],
+  ["ear_health", "Ear Health"],
+  ["allergy", "Allergy"],
+  ["vertigo", "Vertigo"],
+  ["snoring_sleep_apnea", "Snoring & Sleep Apnea"],
+  ["facial_aesthetic", "Facial Aesthetic Surgery"],
+  ["clinic_updates", "Clinic Updates"],
+] as const;
+
+export const AUDIENCES = [
+  ["all_opted_in", "All opted-in patients"],
+  ["rhinoplasty_interested", "Rhinoplasty interested"],
+  ["general_ent", "General ENT"],
+  ["clinic_updates", "Clinic updates"],
+] as const;
+
+export function labelFor(options: readonly (readonly [string, string])[], value: string) {
+  return options.find(([key]) => key === value)?.[1] ?? value;
+}

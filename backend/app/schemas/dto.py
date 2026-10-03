@@ -1,0 +1,246 @@
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.models.enums import AudienceType, ContentCategory, TemplateStatus
+
+
+def _email(value: str) -> str:
+    cleaned = value.strip().lower()
+    if "@" not in cleaned or cleaned.startswith("@") or cleaned.endswith("@") or " " in cleaned:
+        raise ValueError("Enter a valid email address")
+    return cleaned
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return _email(value)
+
+
+class AdminRead(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class OptInRead(BaseModel):
+    channel: str
+    opted_in: bool
+    consent_source: str | None
+    consent_timestamp: datetime | None
+    opted_out_at: datetime | None
+
+
+class PatientCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    phone_number: str = Field(min_length=8, max_length=20)
+    email: str | None = None
+    segment_slugs: list[str] = []
+    opt_in: bool = False
+    consent_source: str | None = Field(default=None, max_length=120)
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _email(value)
+
+    @model_validator(mode="after")
+    def consent_is_explicit(self):
+        if self.opt_in and not (self.consent_source and self.consent_source.strip()):
+            raise ValueError("consent_source is required when opt_in is true")
+        allowed = {item.value for item in AudienceType if item != AudienceType.all_opted_in}
+        unknown = [slug for slug in self.segment_slugs if slug not in allowed]
+        if unknown:
+            raise ValueError("Segments must be communication preferences, not medical conditions")
+        return self
+
+
+class PatientUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    email: str | None = None
+    status: str | None = None
+    segment_slugs: list[str] | None = None
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _email(value)
+
+    @field_validator("status")
+    @classmethod
+    def known_status(cls, value: str | None) -> str | None:
+        if value is not None and value not in {"active", "inactive"}:
+            raise ValueError("Status must be active or inactive")
+        return value
+
+    @field_validator("segment_slugs")
+    @classmethod
+    def known_segments(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return value
+        allowed = {item.value for item in AudienceType if item != AudienceType.all_opted_in}
+        if any(slug not in allowed for slug in value):
+            raise ValueError("Unknown segment")
+        return value
+
+
+class OptInRequest(BaseModel):
+    consent_source: str = Field(min_length=3, max_length=120)
+
+
+class PatientRead(BaseModel):
+    id: str
+    name: str
+    phone_number: str
+    email: str | None
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    last_interaction_at: datetime | None
+    whatsapp_opt_in: bool
+    segments: list[str]
+    consent: OptInRead | None
+
+
+class PatientList(BaseModel):
+    items: list[PatientRead]
+    total: int
+
+
+class ContentRead(BaseModel):
+    id: str
+    title: str
+    description: str
+    language: str
+    category: str
+    media_type: str
+    mime_type: str | None
+    original_filename: str | None
+    preview_url: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ContentUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    language: str | None = Field(default=None, max_length=16)
+    category: ContentCategory | None = None
+
+
+class TemplateCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    language: str = Field(min_length=2, max_length=16)
+    category: str = ""
+    status: TemplateStatus = TemplateStatus.pending
+    meta_template_id: str | None = None
+    body_preview: str = ""
+
+
+class TemplateRead(BaseModel):
+    id: str
+    name: str
+    language: str
+    category: str
+    status: str
+    meta_template_id: str | None
+    body_preview: str
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CampaignCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    content_id: str | None = None
+    whatsapp_template_id: str
+    audience_type: AudienceType
+
+
+class CampaignSchedule(BaseModel):
+    scheduled_at: datetime
+
+
+class CampaignRead(BaseModel):
+    id: str
+    name: str
+    content_id: str | None
+    whatsapp_template_id: str | None
+    audience_type: str
+    scheduled_at: datetime | None
+    status: str
+    created_by: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    failure_reason: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CampaignDetail(CampaignRead):
+    total_recipients: int = 0
+    sent: int = 0
+    delivered: int = 0
+    read: int = 0
+    failed: int = 0
+    replies: int = 0
+    delivery_rate: float | None = None
+    read_rate: float | None = None
+
+
+class ReplyRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=4096)
+
+
+class AIToggle(BaseModel):
+    enabled: bool
+
+
+class ConversationMessageRead(BaseModel):
+    id: str
+    sender: str
+    message_type: str
+    content: str
+    ai_generated: bool
+    created_at: datetime
+
+
+class ConversationRead(BaseModel):
+    id: str
+    patient_id: str
+    patient_name: str
+    patient_phone: str
+    status: str
+    assigned_to: str | None
+    ai_enabled: bool
+    created_at: datetime
+    updated_at: datetime
+    last_message_at: datetime | None
+    last_inbound_at: datetime | None
+    messages: list[ConversationMessageRead] = []
+
+
+class ConversationList(BaseModel):
+    items: list[ConversationRead]
+    total: int

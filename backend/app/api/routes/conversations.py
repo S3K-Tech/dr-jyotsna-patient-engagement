@@ -1,0 +1,140 @@
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.database import get_db
+from app.models.admin_user import AdminUser
+from app.models.conversation import Conversation
+from app.models.patient import Patient
+from app.schemas.dto import (
+    AIToggle,
+    ConversationList,
+    ConversationMessageRead,
+    ConversationRead,
+    ReplyRequest,
+)
+from app.services.conversations.conversation_service import (
+    ConversationError,
+    ConversationService,
+    get_conversation,
+    list_conversations,
+)
+from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
+
+router = APIRouter()
+
+
+def _read(db: Session, conversation: Conversation, include_messages: bool) -> ConversationRead:
+    patient = db.get(Patient, conversation.patient_id)
+    messages = []
+    if include_messages:
+        ordered = sorted(conversation.messages, key=lambda item: item.created_at)
+        messages = [
+            ConversationMessageRead(
+                id=item.id,
+                sender=item.sender,
+                message_type=item.message_type,
+                content=item.content,
+                ai_generated=item.ai_generated,
+                created_at=item.created_at,
+            )
+            for item in ordered
+        ]
+    return ConversationRead(
+        id=conversation.id,
+        patient_id=conversation.patient_id,
+        patient_name=patient.name if patient else "",
+        patient_phone=patient.phone_number if patient else "",
+        status=conversation.status,
+        assigned_to=conversation.assigned_to,
+        ai_enabled=conversation.ai_enabled,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+        last_message_at=conversation.last_message_at,
+        last_inbound_at=conversation.last_inbound_at,
+        messages=messages,
+    )
+
+
+@router.get("", response_model=ConversationList)
+def get_conversations(
+    status: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> ConversationList:
+    rows, total = list_conversations(db, status, limit, offset)
+    return ConversationList(items=[_read(db, row, False) for row in rows], total=total)
+
+
+@router.get("/{conversation_id}", response_model=ConversationRead)
+def get_one(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> ConversationRead:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation was not found")
+    return _read(db, conversation, True)
+
+
+@router.post("/{conversation_id}/reply", response_model=ConversationRead)
+def reply(
+    conversation_id: str,
+    body: ReplyRequest,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(get_current_user),
+) -> ConversationRead:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation was not found")
+    try:
+        ConversationService().reply_as_admin(db, conversation, user.id, body.body)
+    except ConversationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except MetaAPIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    refreshed = get_conversation(db, conversation_id)
+    return _read(db, refreshed, True)
+
+
+@router.post("/{conversation_id}/takeover", response_model=ConversationRead)
+def takeover(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(get_current_user),
+) -> ConversationRead:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation was not found")
+    ConversationService().takeover(db, conversation, user.id)
+    return _read(db, get_conversation(db, conversation_id), True)
+
+
+@router.post("/{conversation_id}/resolve", response_model=ConversationRead)
+def resolve(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(get_current_user),
+) -> ConversationRead:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation was not found")
+    ConversationService().resolve(db, conversation, user.id)
+    return _read(db, get_conversation(db, conversation_id), True)
+
+
+@router.post("/{conversation_id}/ai", response_model=ConversationRead)
+def set_ai(
+    conversation_id: str,
+    body: AIToggle,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(get_current_user),
+) -> ConversationRead:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation was not found")
+    ConversationService().set_ai_enabled(db, conversation, body.enabled, user.id)
+    return _read(db, get_conversation(db, conversation_id), True)

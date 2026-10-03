@@ -1,0 +1,43 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  margin: 0;
+  background: #f4f0e6;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  border: 1px solid #d9d0c2;
+  background: white;
+  border-radius: 0.7rem;
+  padding: 0.7rem 0.8rem;
+}
+
+button.primary,
+a.primary {
+  background: #0f6e68;
+  color: white;
+  border-radius: 999px;
+  padding: 0.7rem 1.1rem;
+  font-weight: 560;
+  display: inline-block;
+  text-decoration: none;
+}
+
+button.secondary,
+a.secondary {
+  border: 1px solid #d9d0c2;
+  background: white;
+  border-radius: 999px;
+  padding: 0.7rem 1.1rem;
+}
+
+.panel {
+  background: white;
+  border: 1px solid #e2d9cb;
+  border-radius: 1.1rem;
+}

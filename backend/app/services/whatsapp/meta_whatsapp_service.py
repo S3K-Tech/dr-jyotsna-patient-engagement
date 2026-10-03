@@ -1,0 +1,215 @@
+"""Meta WhatsApp Cloud API client.
+
+All Graph API calls live here. Route handlers and campaign code call this service.
+Access tokens are read from the environment and are never logged.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from app.core.config import Settings, get_settings
+from app.services.whatsapp.phone import to_whatsapp_recipient
+
+_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+class MetaAPIError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        error_code: int | None = None,
+        retryable: bool = False,
+        ambiguous: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.retryable = retryable
+        self.ambiguous = ambiguous
+
+
+class MetaConfigurationError(MetaAPIError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=False)
+
+
+@dataclass(frozen=True)
+class SentMessage:
+    whatsapp_message_id: str
+
+
+class MetaWhatsAppService:
+    def __init__(self, settings: Settings | None = None, client: httpx.Client | None = None) -> None:
+        self.settings = settings or get_settings()
+        self._client = client
+
+    def send_template(
+        self,
+        *,
+        to_e164: str,
+        template_name: str,
+        language_code: str,
+        components: list[dict[str, Any]] | None = None,
+    ) -> SentMessage:
+        template: dict[str, Any] = {
+            "name": template_name,
+            "language": {"code": language_code},
+        }
+        if components:
+            template["components"] = components
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_whatsapp_recipient(to_e164),
+            "type": "template",
+            "template": template,
+        }
+        return self._send(payload)
+
+    def send_text(self, *, to_e164: str, body: str) -> SentMessage:
+        text = body.strip()
+        if not text:
+            raise MetaAPIError("Cannot send an empty WhatsApp message.")
+        if len(text) > 4096:
+            raise MetaAPIError("WhatsApp text messages must be 4096 characters or fewer.")
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_whatsapp_recipient(to_e164),
+            "type": "text",
+            "text": {"preview_url": False, "body": text},
+        }
+        return self._send(payload)
+
+    def list_message_templates(self) -> list[dict[str, Any]]:
+        waba = self.settings.whatsapp_business_account_id.strip()
+        if not waba:
+            raise MetaConfigurationError(
+                "WHATSAPP_BUSINESS_ACCOUNT_ID is required to list message templates."
+            )
+        self._require_credentials()
+        templates: list[dict[str, Any]] = []
+        url = f"{self._base}/{waba}/message_templates"
+        params: dict[str, Any] | None = {"limit": 100}
+        while url:
+            body = self._request("GET", url, params=params)
+            templates.extend(body.get("data") or [])
+            url = (body.get("paging") or {}).get("next")
+            params = None
+        return templates
+
+    def _send(self, payload: dict[str, Any]) -> SentMessage:
+        phone_number_id = self.settings.whatsapp_phone_number_id.strip()
+        self._require_credentials()
+        url = f"{self._base}/{phone_number_id}/messages"
+        body = self._request("POST", url, json_body=payload)
+        messages = body.get("messages") or []
+        if not messages or not messages[0].get("id"):
+            raise MetaAPIError("WhatsApp Cloud API did not return a message id.")
+        return SentMessage(whatsapp_message_id=messages[0]["id"])
+
+    @property
+    def _base(self) -> str:
+        version = self.settings.whatsapp_api_version.strip()
+        return f"{self.settings.whatsapp_graph_base_url.rstrip('/')}/{version}"
+
+    def _require_credentials(self) -> None:
+        if not self.settings.whatsapp_phone_number_id.strip() or not self.settings.whatsapp_access_token.strip():
+            raise MetaConfigurationError(
+                "WhatsApp Cloud API credentials are missing. "
+                "Set WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN on the backend."
+            )
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {self.settings.whatsapp_access_token}"}
+        attempts = max(1, self.settings.whatsapp_max_retries)
+        last_error: MetaAPIError | None = None
+        for attempt in range(attempts):
+            try:
+                response = self._http(method, url, headers=headers, json_body=json_body, params=params)
+            except httpx.TimeoutException as exc:
+                raise MetaAPIError(
+                    "WhatsApp request timed out before a message id was confirmed. "
+                    "It was not retried, so a patient is not sent a duplicate.",
+                    ambiguous=True,
+                ) from exc
+            except httpx.TransportError as exc:
+                last_error = MetaAPIError(
+                    "Could not reach the WhatsApp Cloud API.",
+                    retryable=True,
+                )
+                if attempt + 1 >= attempts:
+                    raise last_error from exc
+                time.sleep(self._backoff(attempt, None))
+                continue
+
+            if response.status_code < 400:
+                data = response.json()
+                if not isinstance(data, dict):
+                    raise MetaAPIError("Unexpected WhatsApp Cloud API response.")
+                return data
+
+            error = _parse_error(response)
+            last_error = error
+            if error.retryable and attempt + 1 < attempts:
+                time.sleep(self._backoff(attempt, response))
+                continue
+            raise error
+
+        raise last_error or MetaAPIError("WhatsApp request failed.")
+
+    def _http(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        json_body: dict[str, Any] | None,
+        params: dict[str, Any] | None,
+    ) -> httpx.Response:
+        if self._client is not None:
+            return self._client.request(method, url, headers=headers, json=json_body, params=params)
+        with httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+            return client.request(method, url, headers=headers, json=json_body, params=params)
+
+    @staticmethod
+    def _backoff(attempt: int, response: httpx.Response | None) -> float:
+        if response is not None:
+            retry_after = response.headers.get("retry-after")
+            if retry_after and retry_after.isdigit():
+                return min(float(retry_after), 30.0)
+        return min(2**attempt, 8)
+
+
+def _parse_error(response: httpx.Response) -> MetaAPIError:
+    message = f"WhatsApp Cloud API request failed ({response.status_code})."
+    error_code = None
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        error = body.get("error") or {}
+        if isinstance(error, dict):
+            message = str(error.get("message") or message)[:500]
+            error_code = error.get("code")
+    return MetaAPIError(
+        message,
+        status_code=response.status_code,
+        error_code=error_code if isinstance(error_code, int) else None,
+        retryable=response.status_code in _RETRYABLE_STATUS,
+    )

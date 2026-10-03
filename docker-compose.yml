@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: engagement
+      POSTGRES_PASSWORD: engagement
+      POSTGRES_DB: engagement
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U engagement -d engagement"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build: ./backend
+    env_file:
+      - ./backend/.env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://engagement:engagement@db:5432/engagement
+      ENVIRONMENT: local
+      JWT_SECRET: local-dev-jwt-secret-change-before-any-deployment
+      CORS_ORIGINS: http://localhost:5173
+      ADMIN_EMAIL: admin@clinic.local
+      ADMIN_PASSWORD: local-dev-only-change-me
+      ADMIN_NAME: Clinic Admin
+      CAMPAIGN_WORKER_ENABLED: "true"
+      STORAGE_LOCAL_PATH: /app/storage
+    ports:
+      - "8000:8000"
+    volumes:
+      - media_data:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+
+  admin:
+    build: ./admin-frontend
+    environment:
+      VITE_API_URL: http://localhost:8000
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  media_data:

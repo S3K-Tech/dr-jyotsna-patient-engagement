@@ -1,0 +1,100 @@
+from fastapi.testclient import TestClient
+
+from app.services.whatsapp.meta_whatsapp_service import SentMessage
+
+
+def _login(client: TestClient) -> dict[str, str]:
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "admin@clinic.test", "password": "local-test-password"},
+    )
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _template(client: TestClient, headers: dict[str, str]) -> str:
+    response = client.post(
+        "/api/templates",
+        headers=headers,
+        json={
+            "name": "clinic_update",
+            "language": "en",
+            "category": "MARKETING",
+            "status": "approved",
+            "meta_template_id": "999",
+            "body_preview": "Hello {{1}}",
+            "components": None,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str, opt_in: bool) -> str:
+    response = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "name": name,
+            "phone_number": phone,
+            "opt_in": opt_in,
+            "consent_source": "Front desk form" if opt_in else None,
+            "segment_slugs": ["general_ent"] if opt_in else [],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def test_campaign_skips_patients_without_opt_in(client: TestClient, monkeypatch):
+    sent: list[str] = []
+
+    def fake_send(self, **kwargs):
+        sent.append(kwargs["to_e164"])
+        return SentMessage(whatsapp_message_id=f"wamid.{kwargs['to_e164']}")
+
+    monkeypatch.setattr(
+        "app.services.campaigns.campaign_service.MetaWhatsAppService.send_template",
+        fake_send,
+    )
+    headers = _login(client)
+    template_id = _template(client, headers)
+    _patient(client, headers, "No Consent", "+14155550100", False)
+    opted = _patient(client, headers, "Opted In", "+14155550101", True)
+    client.post(f"/api/patients/{opted}/opt-out", headers=headers)
+    _patient(client, headers, "Still In", "+14155550102", True)
+
+    created = client.post(
+        "/api/campaigns",
+        headers=headers,
+        json={
+            "name": "April education",
+            "content_id": None,
+            "whatsapp_template_id": template_id,
+            "audience_type": "all_opted_in",
+        },
+    )
+    assert created.status_code == 201, created.text
+    campaign_id = created.json()["id"]
+    sent_response = client.post(f"/api/campaigns/{campaign_id}/send", headers=headers)
+    assert sent_response.status_code == 200, sent_response.text
+
+    detail = client.get(f"/api/campaigns/{campaign_id}", headers=headers)
+    body = detail.json()
+    assert body["total_recipients"] == 1
+    assert body["sent"] == 1
+    assert sent == ["+14155550102"]
+
+
+def test_segment_audience_and_opt_out(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.campaigns.campaign_service.MetaWhatsAppService.send_template",
+        lambda self, **kwargs: SentMessage(whatsapp_message_id="wamid.one"),
+    )
+    headers = _login(client)
+    template_id = _template(client, headers)
+    _patient(client, headers, "ENT Person", "+14155550110", True)
+    preview = client.get("/api/campaigns/audience-preview?audience_type=general_ent", headers=headers)
+    assert preview.json()["eligible_patients"] == 1
+    other = client.get("/api/campaigns/audience-preview?audience_type=rhinoplasty_interested", headers=headers)
+    assert other.json()["eligible_patients"] == 0
