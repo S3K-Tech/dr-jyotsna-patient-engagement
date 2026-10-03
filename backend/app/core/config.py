@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     environment: str = "local"
     log_level: str = "INFO"
 
-    database_url: str = "postgresql+psycopg://engagement:engagement@localhost:5432/engagement"
+    database_url: str = "postgresql+psycopg2://engagement:engagement@localhost:5432/engagement"
 
     jwt_secret: str = Field(default="")
     jwt_algorithm: str = "HS256"
@@ -58,6 +58,19 @@ class Settings(BaseSettings):
     campaign_poll_seconds: int = 15
     campaign_reply_window_hours: int = 168
     default_country_code: str = "91"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalise_database_url(cls, value: str) -> str:
+        """Rewrite bare postgres(ql):// URLs (e.g. from Railway) to use the
+        explicit psycopg2 driver so SQLAlchemy never falls back to psycopg2
+        detection that raises ModuleNotFoundError when psycopg2 is absent."""
+        if isinstance(value, str):
+            if value.startswith("postgres://"):
+                value = "postgresql+psycopg2://" + value[len("postgres://"):]
+            elif value.startswith("postgresql://"):
+                value = "postgresql+psycopg2://" + value[len("postgresql://"):]
+        return value
 
     @field_validator("whatsapp_api_version")
     @classmethod
