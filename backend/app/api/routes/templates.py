@@ -16,8 +16,9 @@ router = APIRouter()
 def get_templates(
     db: Session = Depends(get_db),
     _: AdminUser = Depends(get_current_user),
-) -> list[WhatsAppTemplate]:
-    return db.query(WhatsAppTemplate).order_by(WhatsAppTemplate.name.asc()).all()
+) -> list[TemplateRead]:
+    rows = db.query(WhatsAppTemplate).order_by(WhatsAppTemplate.name.asc()).all()
+    return [TemplateRead.from_orm_with_header(row) for row in rows]
 
 
 @router.post("", response_model=TemplateRead, status_code=201)
@@ -25,9 +26,9 @@ def post_template(
     body: TemplateCreate,
     db: Session = Depends(get_db),
     user: AdminUser = Depends(require_admin),
-) -> WhatsAppTemplate:
+) -> TemplateRead:
     try:
-        return register_template(
+        row = register_template(
             db,
             name=body.name,
             language=body.language,
@@ -37,16 +38,19 @@ def post_template(
             body_preview=body.body_preview,
             actor_id=user.id,
         )
+        return TemplateRead.from_orm_with_header(row)
     except CampaignError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
 
 
 @router.post("/sync", response_model=list[TemplateRead])
 def post_sync(
     db: Session = Depends(get_db),
     user: AdminUser = Depends(require_admin),
-) -> list[WhatsAppTemplate]:
+) -> list[TemplateRead]:
     try:
-        return sync_templates(db, user.id)
+        rows = sync_templates(db, user.id)
+        return [TemplateRead.from_orm_with_header(row) for row in rows]
     except MetaAPIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

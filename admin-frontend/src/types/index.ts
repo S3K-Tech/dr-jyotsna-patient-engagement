@@ -39,7 +39,10 @@ export type TemplateItem = {
   status: string;
   meta_template_id: string | null;
   body_preview: string;
+  /** Derived from Meta template components: 'none' | 'image' | 'video' | 'document' */
+  header_type: string;
 };
+
 
 export type Campaign = {
   id: string;

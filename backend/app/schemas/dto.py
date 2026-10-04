@@ -156,6 +156,23 @@ class TemplateCreate(BaseModel):
     body_preview: str = ""
 
 
+def _header_type_from_components(components) -> str:
+    """Return the header media type expected by this template.
+
+    Returns one of: 'none', 'image', 'video', 'document'.
+    """
+    if not isinstance(components, list):
+        return "none"
+    for item in components:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("type") or "").upper() == "HEADER":
+            fmt = str(item.get("format") or "").upper()
+            if fmt in {"IMAGE", "VIDEO", "DOCUMENT"}:
+                return fmt.lower()
+    return "none"
+
+
 class TemplateRead(BaseModel):
     id: str
     name: str
@@ -164,10 +181,18 @@ class TemplateRead(BaseModel):
     status: str
     meta_template_id: str | None
     body_preview: str
+    header_type: str = "none"  # 'none' | 'image' | 'video' | 'document'
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    @classmethod
+    def from_orm_with_header(cls, row: object) -> "TemplateRead":
+        components = getattr(row, "components", None)
+        data = cls.model_validate(row)
+        data.header_type = _header_type_from_components(components)
+        return data
 
 
 class CampaignCreate(BaseModel):
