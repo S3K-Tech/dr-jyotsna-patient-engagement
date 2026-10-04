@@ -2,46 +2,127 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/Layout";
 import { api, mediaUrl } from "../services/api";
-import { AUDIENCES, CATEGORIES, labelFor, type ContentItem, type TemplateItem } from "../types";
+import type { ContentItem, Patient, TemplateItem } from "../types";
 
-// Step order: Name → Template → Content → Audience → Preview → Send
-const steps = ["Name", "Template", "Content", "Audience", "Preview", "Send"];
+// ─── Constants ────────────────────────────────────────────────────────────────
 
-type ContentMode = "none" | "library" | "upload";
+const STEPS = [
+  { id: "campaign", label: "Campaign" },
+  { id: "content", label: "Content" },
+  { id: "message", label: "WhatsApp Message" },
+  { id: "patients", label: "Recipients" },
+  { id: "preview", label: "Preview" },
+  { id: "send", label: "Send" },
+];
 
-function acceptedMimes(headerType: string): string {
-  if (headerType === "image") return "image/jpeg,image/png";
-  if (headerType === "video") return "video/mp4";
-  return "image/jpeg,image/png,video/mp4";
-}
+const CAMPAIGN_TYPES: { value: string; label: string; desc: string; icon: string; audience: string }[] = [
+  {
+    value: "educational",
+    label: "Educational post",
+    desc: "Share health tips, care guides, or post-op instructions",
+    icon: "📚",
+    audience: "all_opted_in",
+  },
+  {
+    value: "clinic_update",
+    label: "Clinic update",
+    desc: "New services, holiday hours, or announcements",
+    icon: "🏥",
+    audience: "clinic_updates",
+  },
+  {
+    value: "appointment_reminder",
+    label: "Appointment reminder",
+    desc: "Follow-up or upcoming appointment reminders",
+    icon: "📅",
+    audience: "general_ent",
+  },
+  {
+    value: "marketing",
+    label: "Marketing message",
+    desc: "Promotions, events, or awareness campaigns",
+    icon: "📣",
+    audience: "all_opted_in",
+  },
+];
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
 
-function validateFile(file: File, headerType: string): string | null {
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function validateFile(file: File): string | null {
   const mime = file.type;
   const isImage = mime === "image/jpeg" || mime === "image/png";
   const isVideo = mime === "video/mp4";
   if (!isImage && !isVideo) return "Only JPG, PNG, or MP4 files are supported.";
-  if (headerType === "image" && !isImage) return "This template only supports an image header (JPG or PNG).";
-  if (headerType === "video" && !isVideo) return "This template only supports a video header (MP4).";
   if (isImage && file.size > MAX_IMAGE_BYTES) return "Image must be under 5 MB.";
   if (isVideo && file.size > MAX_VIDEO_BYTES) return "Video must be under 16 MB.";
   return null;
 }
 
-function headerTypeLabel(ht: string): string {
-  if (ht === "image") return "image (JPG/PNG)";
-  if (ht === "video") return "video (MP4)";
-  if (ht === "document") return "image or video";
-  return "";
+function isTemplateCompatible(template: TemplateItem, mediaType: "image" | "video" | "none"): boolean {
+  const ht = template.header_type;
+  if (mediaType === "none") return ht === "none";
+  if (mediaType === "image") return ht === "image" || ht === "document";
+  if (mediaType === "video") return ht === "video" || ht === "document";
+  return false;
 }
 
-function ContentThumbnail({ item }: { item: ContentItem }) {
+function friendlyHeaderLabel(ht: string): string {
+  if (ht === "image") return "Image";
+  if (ht === "video") return "Video";
+  if (ht === "document") return "Image or Video";
+  return "Text only";
+}
+
+// ─── Sub-components ────────────────────────────────────────────────────────────
+
+function StepIndicator({ step }: { step: number }) {
+  return (
+    <div className="mb-8">
+      <div className="flex items-center gap-0">
+        {STEPS.map((s, i) => (
+          <div key={s.id} className="flex items-center flex-1 last:flex-none">
+            <div className="flex flex-col items-center">
+              <div
+                className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold transition-all duration-300 ${
+                  i < step
+                    ? "bg-[#0f6e68] text-white"
+                    : i === step
+                    ? "bg-[#0f6e68] text-white ring-4 ring-[#0f6e68]/20"
+                    : "bg-stone-200 text-stone-500"
+                }`}
+              >
+                {i < step ? "✓" : i + 1}
+              </div>
+              <span
+                className={`mt-1 text-xs font-medium whitespace-nowrap ${
+                  i === step ? "text-[#0f6e68]" : i < step ? "text-stone-600" : "text-stone-400"
+                }`}
+              >
+                {s.label}
+              </span>
+            </div>
+            {i < STEPS.length - 1 && (
+              <div
+                className={`flex-1 h-0.5 mx-1 mb-4 transition-colors duration-300 ${
+                  i < step ? "bg-[#0f6e68]" : "bg-stone-200"
+                }`}
+              />
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MediaThumbnail({ item }: { item: ContentItem }) {
   const url = mediaUrl(item.preview_url);
   if (!url) {
     return (
-      <div className="flex h-20 w-20 flex-shrink-0 items-center justify-center rounded-lg bg-gray-100 text-2xl">
+      <div className="flex h-24 w-24 flex-shrink-0 items-center justify-center rounded-xl bg-stone-100 text-3xl">
         📄
       </div>
     );
@@ -49,50 +130,133 @@ function ContentThumbnail({ item }: { item: ContentItem }) {
   if (item.mime_type?.startsWith("video/")) {
     return (
       <video
-        className="h-20 w-20 flex-shrink-0 rounded-lg bg-black object-cover"
+        className="h-24 w-24 flex-shrink-0 rounded-xl bg-black object-cover"
         src={url}
         muted
         preload="metadata"
       />
     );
   }
-  return <img className="h-20 w-20 flex-shrink-0 rounded-lg object-cover" src={url} alt={item.title} />;
+  return <img className="h-24 w-24 flex-shrink-0 rounded-xl object-cover" src={url} alt={item.title} />;
 }
 
-function MediaBadge({ item }: { item: ContentItem }) {
-  const label = item.mime_type?.startsWith("video/")
-    ? "Video"
-    : item.mime_type?.startsWith("image/")
-    ? "Image"
-    : item.media_type || "Text";
-  const colour = item.mime_type?.startsWith("video/")
-    ? "bg-purple-100 text-purple-700"
-    : item.mime_type?.startsWith("image/")
-    ? "bg-blue-100 text-blue-700"
-    : "bg-gray-100 text-gray-600";
-  return <span className={"inline-block rounded-full px-2 py-0.5 text-xs font-medium " + colour}>{label}</span>;
+function WhatsAppPreview({
+  campaignName,
+  messageText,
+  selectedContent,
+  selectedTemplate,
+  recipientCount,
+}: {
+  campaignName: string;
+  messageText: string;
+  selectedContent: ContentItem | null;
+  selectedTemplate: TemplateItem | null;
+  recipientCount: number;
+}) {
+  const mediaPreviewUrl = selectedContent ? mediaUrl(selectedContent.preview_url) : null;
+  const isVideo = selectedContent?.mime_type?.startsWith("video/");
+  const bodyText = messageText || selectedTemplate?.body_preview || "(Message text will appear here)";
+
+  return (
+    <div className="mx-auto max-w-xs">
+      {/* Phone frame */}
+      <div className="rounded-3xl border-4 border-stone-800 bg-stone-800 shadow-2xl overflow-hidden">
+        {/* Status bar */}
+        <div className="bg-stone-800 px-4 pt-3 pb-1 flex justify-between items-center">
+          <span className="text-white text-xs font-medium">9:41</span>
+          <span className="text-white text-xs">●●●</span>
+        </div>
+        {/* WhatsApp header */}
+        <div className="bg-[#128C7E] px-3 py-2 flex items-center gap-2">
+          <div className="w-8 h-8 rounded-full bg-white/30 flex items-center justify-center text-white text-sm font-bold">
+            🏥
+          </div>
+          <div>
+            <p className="text-white text-xs font-semibold leading-tight">Dr. Jyotsna Jagtap</p>
+            <p className="text-white/80 text-[10px]">ENT Hospital</p>
+          </div>
+        </div>
+        {/* Chat area */}
+        <div className="bg-[#ECE5DD] min-h-48 p-3 flex flex-col gap-2">
+          {/* Timestamp */}
+          <div className="text-center">
+            <span className="bg-white/60 text-stone-500 text-[9px] px-2 py-0.5 rounded-full">Today</span>
+          </div>
+          {/* Message bubble */}
+          <div className="bg-white rounded-xl rounded-tl-none p-2.5 shadow-sm max-w-[90%] self-start">
+            {/* Media preview */}
+            {mediaPreviewUrl && (
+              <div className="rounded-lg overflow-hidden mb-2 bg-stone-200">
+                {isVideo ? (
+                  <video src={mediaPreviewUrl} className="w-full h-32 object-cover" muted preload="metadata" />
+                ) : (
+                  <img src={mediaPreviewUrl} alt="Campaign media" className="w-full h-32 object-cover" />
+                )}
+              </div>
+            )}
+            {!mediaPreviewUrl && selectedContent && (
+              <div className="rounded-lg bg-stone-100 mb-2 h-20 flex items-center justify-center text-2xl">
+                {isVideo ? "🎬" : "🖼️"}
+              </div>
+            )}
+            {/* Body text */}
+            <p className="text-stone-800 text-xs leading-relaxed whitespace-pre-wrap">{bodyText}</p>
+            {/* Footer */}
+            <div className="mt-1.5 flex items-center justify-between">
+              <span className="text-[#128C7E] text-[9px] font-medium">{campaignName || "Campaign"}</span>
+              <span className="text-stone-400 text-[9px]">✓✓</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      {/* Recipient count below phone */}
+      <div className="mt-4 text-center">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-sm font-medium text-emerald-700">
+          <span>👥</span> {recipientCount} recipient{recipientCount !== 1 ? "s" : ""}
+        </span>
+      </div>
+    </div>
+  );
 }
+
+// ─── Main Component ────────────────────────────────────────────────────────────
 
 export function CampaignCreatePage() {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
-  const [name, setName] = useState("");
-  const [templateId, setTemplateId] = useState("");
-  const [contentId, setContentId] = useState("");
-  const [contentMode, setContentMode] = useState<ContentMode>("none");
-  const [audience, setAudience] = useState("all_opted_in");
-  const [libraryItems, setLibraryItems] = useState<ContentItem[]>([]);
-  const [templates, setTemplates] = useState<TemplateItem[]>([]);
-  const [eligible, setEligible] = useState<number | null>(null);
-  const [whenAt, setWhenAt] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
 
-  const [uploadTitle, setUploadTitle] = useState("");
+  // Step 1 — Campaign
+  const [campaignName, setCampaignName] = useState("");
+  const [campaignType, setCampaignType] = useState("");
+
+  // Step 2 — Content
+  const [messageText, setMessageText] = useState("");
+  const [contentMode, setContentMode] = useState<"none" | "library" | "upload">("none");
+  const [selectedContentId, setSelectedContentId] = useState("");
+  const [libraryItems, setLibraryItems] = useState<ContentItem[]>([]);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploading, setUploading] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Step 3 — WhatsApp Template
+  const [templates, setTemplates] = useState<TemplateItem[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+
+  // Step 4 — Patients
+  const [patients, setPatients] = useState<Patient[]>([]);
+  const [selectedPatientIds, setSelectedPatientIds] = useState<Set<string>>(new Set());
+  const [patientSearch, setPatientSearch] = useState("");
+  const [loadingPatients, setLoadingPatients] = useState(false);
+
+  // Step 6 — Send
+  const [whenAt, setWhenAt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  // ── Data loading ──────────────────────────────────────────────────────────
 
   useEffect(() => {
     api<ContentItem[]>("/api/content")
@@ -104,45 +268,81 @@ export function CampaignCreatePage() {
   }, []);
 
   useEffect(() => {
-    api<{ eligible_patients: number }>(`/api/campaigns/audience-preview?audience_type=${audience}`)
-      .then((result) => setEligible(result.eligible_patients))
-      .catch(() => setEligible(null));
-  }, [audience]);
+    if (step === 3) {
+      setLoadingPatients(true);
+      const params = new URLSearchParams({ opt_in: "opted_in", limit: "200" });
+      if (patientSearch) params.set("search", patientSearch);
+      api<{ items: Patient[] }>(`/api/patients?${params.toString()}`)
+        .then((res) => setPatients(res.items))
+        .catch((err: Error) => setError(err.message))
+        .finally(() => setLoadingPatients(false));
+    }
+  }, [step, patientSearch]);
 
-  const approved = templates.filter((item) => item.status === "approved");
-  const selectedTemplate = templates.find((item) => item.id === templateId);
-  const headerType = selectedTemplate?.header_type ?? "none";
+  // ── Derived state ─────────────────────────────────────────────────────────
 
-  const compatibleLibrary = libraryItems.filter((item) => {
-    if (headerType === "none") return false;
-    if (headerType === "image") return item.mime_type?.startsWith("image/");
-    if (headerType === "video") return item.mime_type?.startsWith("video/");
-    if (headerType === "document")
-      return item.mime_type?.startsWith("image/") || item.mime_type?.startsWith("video/");
-    return false;
-  });
+  const selectedContent = libraryItems.find((item) => item.id === selectedContentId) ?? null;
+  const uploadedMediaType: "image" | "video" | "none" =
+    uploadFile?.type.startsWith("video/") ? "video" : uploadFile?.type.startsWith("image/") ? "image" : "none";
+  const attachedMediaType: "image" | "video" | "none" =
+    selectedContent
+      ? selectedContent.mime_type?.startsWith("video/")
+        ? "video"
+        : selectedContent.mime_type?.startsWith("image/")
+        ? "image"
+        : "none"
+      : contentMode === "upload" && uploadFile
+      ? uploadedMediaType
+      : "none";
 
-  const selectedContent = libraryItems.find((item) => item.id === contentId);
+  const approvedTemplates = templates.filter((t) => t.status === "approved");
+  const compatibleTemplates = approvedTemplates.filter((t) => isTemplateCompatible(t, attachedMediaType));
+  const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) ?? null;
 
-  function onTemplateChange(id: string) {
-    setTemplateId(id);
-    setContentId("");
-    setContentMode("none");
+  const eligiblePatients = patients.filter((p) => p.whatsapp_opt_in);
+  const filteredPatients = eligiblePatients.filter(
+    (p) =>
+      patientSearch === "" ||
+      p.name.toLowerCase().includes(patientSearch.toLowerCase()) ||
+      p.phone_number.includes(patientSearch)
+  );
+
+  const selectedCount = selectedPatientIds.size;
+  const allEligibleSelected = eligiblePatients.length > 0 && eligiblePatients.every((p) => selectedPatientIds.has(p.id));
+
+  // ── Actions ───────────────────────────────────────────────────────────────
+
+  function togglePatient(id: string) {
+    setSelectedPatientIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
-  function onModeChange(mode: ContentMode) {
-    setContentMode(mode);
-    if (mode !== "library") setContentId("");
-    setUploadError("");
-    setUploadFile(null);
-    setUploadTitle("");
+  function selectAllEligible() {
+    if (allEligibleSelected) {
+      setSelectedPatientIds(new Set());
+    } else {
+      setSelectedPatientIds(new Set(eligiblePatients.map((p) => p.id)));
+    }
   }
 
   async function handleUpload() {
-    if (!uploadFile) { setUploadError("Choose a file to upload."); return; }
-    const ve = validateFile(uploadFile, headerType);
-    if (ve) { setUploadError(ve); return; }
-    if (!uploadTitle.trim()) { setUploadError("Enter a title for this media."); return; }
+    if (!uploadFile) {
+      setUploadError("Please choose a file.");
+      return;
+    }
+    const ve = validateFile(uploadFile);
+    if (ve) {
+      setUploadError(ve);
+      return;
+    }
+    if (!uploadTitle.trim()) {
+      setUploadError("Please enter a name for this media.");
+      return;
+    }
     setUploading(true);
     setUploadError("");
     try {
@@ -156,13 +356,15 @@ export function CampaignCreatePage() {
       const newItem = await api<ContentItem>("/api/content", { method: "POST", body });
       const updated = await api<ContentItem[]>("/api/content");
       setLibraryItems(updated);
-      setContentId(newItem.id);
+      setSelectedContentId(newItem.id);
       setContentMode("library");
+      // Save preview URL for display
+
       setUploadFile(null);
       setUploadTitle("");
       if (fileInputRef.current) fileInputRef.current.value = "";
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Upload failed");
+      setUploadError(err instanceof Error ? err.message : "Upload failed. Please try again.");
     } finally {
       setUploading(false);
     }
@@ -172,13 +374,14 @@ export function CampaignCreatePage() {
     setBusy(true);
     setError("");
     try {
+      const type = CAMPAIGN_TYPES.find((ct) => ct.value === campaignType);
       const campaign = await api<{ id: string }>("/api/campaigns", {
         method: "POST",
         body: JSON.stringify({
-          name,
-          content_id: contentId || null,
-          whatsapp_template_id: templateId,
-          audience_type: audience,
+          name: campaignName.trim(),
+          content_id: selectedContentId || null,
+          whatsapp_template_id: selectedTemplateId,
+          audience_type: type?.audience ?? "all_opted_in",
         }),
       });
       if (mode === "now") {
@@ -197,264 +400,626 @@ export function CampaignCreatePage() {
     }
   }
 
-  function continueDisabled(): boolean {
-    if (step === 0) return !name.trim();
-    if (step === 1) return !templateId;
-    if (step === 2 && contentMode === "library") return !contentId;
-    return false;
+  // ── Navigation ────────────────────────────────────────────────────────────
+
+  function canContinue(): boolean {
+    if (step === 0) return campaignName.trim().length > 0 && campaignType !== "";
+    if (step === 1) return true; // content is optional
+    if (step === 2) return selectedTemplateId !== "";
+    if (step === 3) return selectedCount > 0;
+    if (step === 4) return true;
+    return true;
   }
 
+  function continueLabel(): string {
+    if (step === 4) return "Looks good, proceed";
+    if (step === 5) return "";
+    return "Continue →";
+  }
+
+  // ── Render ────────────────────────────────────────────────────────────────
+
   return (
-    <div>
+    <div className="max-w-3xl">
       <PageHeader title="New campaign" />
-      <ol className="mb-6 flex flex-wrap gap-2 text-sm">
-        {steps.map((label, index) => (
-          <li
-            key={label}
-            className={"rounded-full px-3 py-1 " + (index === step ? "bg-tide text-white" : "bg-white")}
-          >
-            {index + 1}. {label}
-          </li>
-        ))}
-      </ol>
-      {error && <p className="mb-4 text-clay">{error}</p>}
 
-      <section className="panel space-y-4 p-6">
+      <StepIndicator step={step} />
+
+      {error && (
+        <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      <div className="panel p-7">
+        {/* ── STEP 1: Campaign ── */}
         {step === 0 && (
-          <label className="block">
-            Campaign name
-            <input className="mt-1" value={name} onChange={(event) => setName(event.target.value)} />
-          </label>
-        )}
-
-        {step === 1 && (
-          <div className="space-y-2">
-            {approved.length === 0 && (
-              <p className="text-sm">
-                No approved templates yet. Sync them from Meta on the Templates page, or register one that Business
-                Manager has already approved.
-              </p>
-            )}
-            {approved.map((item) => (
-              <label key={item.id} className="block rounded-xl border border-line p-3 text-sm">
-                <span className="flex gap-2">
-                  <input
-                    className="w-auto"
-                    type="radio"
-                    checked={templateId === item.id}
-                    onChange={() => onTemplateChange(item.id)}
-                  />
-                  <span>
-                    <strong>{item.name}</strong> · {item.language} · {item.meta_template_id || "no Meta id"}
-                    {item.header_type !== "none" && (
-                      <span className="ml-2 inline-block rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700">
-                        {item.header_type} header
-                      </span>
-                    )}
-                    <span className="mt-1 block text-ink/70">{item.body_preview}</span>
-                  </span>
-                </span>
-              </label>
-            ))}
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="space-y-4">
-            {headerType === "none" && (
-              <div className="rounded-xl border border-line bg-gray-50 p-4 text-sm text-ink/70">
-                <span className="mr-1 text-base">ℹ️</span>
-                <strong className="text-ink">No media supported by this template.</strong> The selected WhatsApp
-                template (<em>{selectedTemplate?.name}</em>) is text-only. The campaign will be sent without any
-                media attachment.
-              </div>
-            )}
-
-            {headerType !== "none" && (
-              <>
-                <p className="text-sm text-ink/70">
-                  The selected template supports a{" "}
-                  <strong className="text-ink">{headerTypeLabel(headerType)}</strong> header.
-                </p>
-                <div className="space-y-2">
-                  <label className="flex cursor-pointer items-center gap-2 text-sm">
-                    <input className="w-auto" type="radio" checked={contentMode === "none"} onChange={() => onModeChange("none")} />
-                    No media attachment
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-sm">
-                    <input className="w-auto" type="radio" checked={contentMode === "library"} onChange={() => onModeChange("library")} />
-                    Choose from Content Library
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-sm">
-                    <input className="w-auto" type="radio" checked={contentMode === "upload"} onChange={() => onModeChange("upload")} />
-                    Upload new media
-                  </label>
-                </div>
-
-                {contentMode === "library" && (
-                  <div className="mt-2 space-y-2">
-                    {compatibleLibrary.length === 0 && (
-                      <p className="rounded-lg border border-dashed border-line p-4 text-center text-sm text-ink/60">
-                        No compatible {headerTypeLabel(headerType)} items in the Content Library yet.
-                        <br />
-                        Switch to &ldquo;Upload new media&rdquo; to add one.
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Name your campaign</h2>
+              <p className="text-sm text-stone-500">Give this campaign a clear name so you can find it later.</p>
+            </div>
+            <label className="block">
+              <span className="text-sm font-medium text-stone-700">Campaign name</span>
+              <input
+                className="mt-1.5"
+                placeholder="e.g. Post-op care tips – October"
+                value={campaignName}
+                onChange={(e) => setCampaignName(e.target.value)}
+                autoFocus
+              />
+            </label>
+            <div>
+              <p className="text-sm font-medium text-stone-700 mb-3">What kind of message is this?</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {CAMPAIGN_TYPES.map((ct) => (
+                  <button
+                    key={ct.value}
+                    type="button"
+                    onClick={() => setCampaignType(ct.value)}
+                    className={`flex items-start gap-3 rounded-xl border-2 p-4 text-left transition-all duration-150 ${
+                      campaignType === ct.value
+                        ? "border-[#0f6e68] bg-[#0f6e68]/5 shadow-sm"
+                        : "border-stone-200 bg-white hover:border-[#0f6e68]/40 hover:bg-stone-50"
+                    }`}
+                  >
+                    <span className="text-2xl leading-none mt-0.5">{ct.icon}</span>
+                    <div>
+                      <p className={`font-semibold text-sm ${campaignType === ct.value ? "text-[#0f6e68]" : "text-stone-800"}`}>
+                        {ct.label}
                       </p>
+                      <p className="text-xs text-stone-500 mt-0.5 leading-snug">{ct.desc}</p>
+                    </div>
+                    {campaignType === ct.value && (
+                      <span className="ml-auto text-[#0f6e68] text-lg flex-shrink-0">✓</span>
                     )}
-                    {compatibleLibrary.map((item) => {
-                      const selected = contentId === item.id;
-                      return (
-                        <label
-                          key={item.id}
-                          className={"flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition-colors " + (selected ? "border-tide bg-tide/5" : "border-line hover:border-tide/40 hover:bg-gray-50")}
-                        >
-                          <input className="w-auto" type="radio" checked={selected} onChange={() => setContentId(item.id)} />
-                          <ContentThumbnail item={item} />
-                          <div className="min-w-0 flex-1">
-                            <p className="font-medium leading-tight">{item.title}</p>
-                            <div className="mt-1 flex flex-wrap items-center gap-2">
-                              <MediaBadge item={item} />
-                              <span className="text-xs text-ink/50">{labelFor(CATEGORIES, item.category)}</span>
-                              {item.original_filename && (
-                                <span className="truncate text-xs text-ink/40" title={item.original_filename}>
-                                  {item.original_filename}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          {selected && (
-                            <button
-                              type="button"
-                              className="ml-auto flex-shrink-0 text-xs text-clay hover:underline"
-                              onClick={(e) => { e.preventDefault(); setContentId(""); }}
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </label>
-                      );
-                    })}
-                    {selectedContent && (
-                      <div className="rounded-lg border border-tide/30 bg-tide/5 p-3 text-sm">
-                        <p className="font-medium text-tide">✓ Selected: {selectedContent.title}</p>
-                        <p className="mt-0.5 text-xs text-ink/60">{selectedContent.original_filename || selectedContent.media_type}</p>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {contentMode === "upload" && (
-                  <div className="rounded-xl border border-line p-4 space-y-3">
-                    <h3 className="font-medium text-sm">Upload new media</h3>
-                    <label className="block text-sm">
-                      Title <span className="text-clay">*</span>
-                      <input className="mt-1" placeholder="e.g. Post-op care flyer" value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} />
-                    </label>
-                    <label className="block text-sm">
-                      File <span className="text-clay">*</span>
-                      <input
-                        ref={fileInputRef}
-                        className="mt-1 block w-full text-sm"
-                        type="file"
-                        accept={acceptedMimes(headerType)}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0] ?? null;
-                          setUploadFile(file);
-                          if (file) {
-                            const err = validateFile(file, headerType);
-                            setUploadError(err ?? "");
-                          }
-                        }}
-                      />
-                      <span className="text-xs text-ink/50">
-                        {headerType === "image" ? "Accepted: JPG, PNG (max 5 MB)" : headerType === "video" ? "Accepted: MP4 (max 16 MB)" : "Accepted: JPG, PNG (max 5 MB) · MP4 (max 16 MB)"}
-                      </span>
-                    </label>
-                    {uploadFile && (
-                      <p className="text-xs text-ink/60">Selected: <strong>{uploadFile.name}</strong> ({(uploadFile.size / 1024).toFixed(0)} KB)</p>
-                    )}
-                    {uploadError && <p className="text-sm text-clay">{uploadError}</p>}
-                    <button
-                      className="primary"
-                      type="button"
-                      disabled={uploading || !uploadFile || !uploadTitle.trim()}
-                      onClick={handleUpload}
-                    >
-                      {uploading ? "Uploading…" : "Upload & select"}
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="space-y-2">
-            {AUDIENCES.map(([value, label]) => (
-              <label key={value} className="flex gap-2 text-sm">
-                <input className="w-auto" type="radio" checked={audience === value} onChange={() => setAudience(value)} />
-                {label}
-              </label>
-            ))}
-            <p className="text-sm text-ink/70">Eligible opted-in patients: {eligible ?? "…"}</p>
-          </div>
-        )}
-
-        {step === 4 && (
-          <div className="space-y-2 text-sm">
-            <p><strong>Name.</strong> {name}</p>
-            <p>
-              <strong>Template.</strong>{" "}
-              {selectedTemplate ? `${selectedTemplate.name} (${selectedTemplate.language})` : "None selected"}
-            </p>
-            <p>
-              <strong>Media.</strong>{" "}
-              {selectedContent
-                ? `${selectedContent.title} — ${selectedContent.original_filename || selectedContent.media_type}`
-                : headerType === "none"
-                ? "No media (text-only template)"
-                : "No attachment"}
-            </p>
-            <p><strong>Audience.</strong> {labelFor(AUDIENCES, audience)} · {eligible ?? 0} eligible</p>
-            <p className="text-ink/70">
-              Only patients with an active WhatsApp opt-in are included. Opted-out patients are left out even if
-              they match the audience.
-            </p>
-            {headerType !== "none" && !contentId && (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
-                ⚠️ This template supports a {headerTypeLabel(headerType)} header but no media was attached. Meta
-                will reject the send unless the template allows an empty header.
-              </p>
-            )}
-          </div>
-        )}
-
-        {step === 5 && (
-          <div className="space-y-3">
-            <button className="primary" disabled={busy} type="button" onClick={() => submit("now")}>Send now</button>
-            <div className="flex flex-wrap items-center gap-2">
-              <input className="max-w-xs" type="datetime-local" value={whenAt} onChange={(event) => setWhenAt(event.target.value)} />
-              <button className="secondary" disabled={busy || !whenAt} type="button" onClick={() => submit("schedule")}>Schedule</button>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
 
-        <div className="flex gap-2">
-          {step > 0 && (
-            <button className="secondary" type="button" onClick={() => setStep((value) => value - 1)}>Back</button>
-          )}
-          {step < 5 && (
-            <button
-              className="primary"
-              type="button"
-              disabled={continueDisabled()}
-              onClick={() => setStep((value) => value + 1)}
-            >
-              Continue
-            </button>
-          )}
+        {/* ── STEP 2: Content ── */}
+        {step === 1 && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Write your message</h2>
+              <p className="text-sm text-stone-500">
+                Add your message text and optionally attach an image or video.
+              </p>
+            </div>
+
+            {/* Message text */}
+            <label className="block">
+              <span className="text-sm font-medium text-stone-700">Message text (optional)</span>
+              <textarea
+                className="mt-1.5 min-h-[120px]"
+                placeholder="Type your message here… e.g. Dear patient, your post-op check-up is coming up soon."
+                value={messageText}
+                onChange={(e) => setMessageText(e.target.value)}
+                rows={5}
+              />
+              <span className="text-xs text-stone-400">{messageText.length} characters</span>
+            </label>
+
+            {/* Media section */}
+            <div>
+              <p className="text-sm font-medium text-stone-700 mb-3">Attach media (optional)</p>
+              <div className="flex gap-3 flex-wrap mb-4">
+                {(["none", "library", "upload"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setContentMode(mode);
+                      if (mode !== "library") setSelectedContentId("");
+                      setUploadError("");
+                    }}
+                    className={`rounded-full px-4 py-2 text-sm font-medium border transition-all ${
+                      contentMode === mode
+                        ? "bg-[#0f6e68] text-white border-[#0f6e68]"
+                        : "bg-white text-stone-600 border-stone-200 hover:border-[#0f6e68]/40"
+                    }`}
+                  >
+                    {mode === "none" ? "No media" : mode === "library" ? "Choose from library" : "Upload new"}
+                  </button>
+                ))}
+              </div>
+
+              {/* Library picker */}
+              {contentMode === "library" && (
+                <div className="space-y-3">
+                  {libraryItems.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-stone-400">
+                      No media in your library yet. Upload something first.
+                    </div>
+                  ) : (
+                    <div className="grid gap-2 max-h-72 overflow-y-auto pr-1">
+                      {libraryItems.filter((item) => item.mime_type?.startsWith("image/") || item.mime_type?.startsWith("video/")).map((item) => {
+                        const selected = selectedContentId === item.id;
+                        return (
+                          <label
+                            key={item.id}
+                            className={`flex cursor-pointer items-center gap-3 rounded-xl border-2 p-3 transition-all ${
+                              selected
+                                ? "border-[#0f6e68] bg-[#0f6e68]/5"
+                                : "border-stone-200 hover:border-[#0f6e68]/40"
+                            }`}
+                          >
+                            <input
+                              className="w-auto flex-shrink-0"
+                              type="radio"
+                              checked={selected}
+                              onChange={() => setSelectedContentId(item.id)}
+                            />
+                            <MediaThumbnail item={item} />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-medium text-sm text-stone-800 truncate">{item.title}</p>
+                              <p className="text-xs text-stone-400 mt-0.5">
+                                {item.mime_type?.startsWith("video/") ? "🎬 Video" : "🖼️ Image"}
+                                {item.original_filename && ` · ${item.original_filename}`}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {selectedContent && (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 flex items-center gap-2 text-sm text-emerald-700">
+                      <span>✓</span>
+                      <span>Selected: <strong>{selectedContent.title}</strong></span>
+                      <button
+                        type="button"
+                        className="ml-auto text-xs underline text-stone-500 hover:text-stone-700"
+                        onClick={() => setSelectedContentId("")}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Upload new */}
+              {contentMode === "upload" && (
+                <div className="rounded-xl border-2 border-dashed border-stone-200 p-5 space-y-4 bg-stone-50">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xl">📁</span>
+                    <h3 className="font-semibold text-sm text-stone-700">Upload a photo or video</h3>
+                  </div>
+                  <label className="block text-sm">
+                    <span className="font-medium text-stone-600">Name this media</span>
+                    <input
+                      className="mt-1"
+                      placeholder="e.g. Post-op care flyer"
+                      value={uploadTitle}
+                      onChange={(e) => setUploadTitle(e.target.value)}
+                    />
+                  </label>
+
+                  {/* Drop zone */}
+                  <div
+                    className="rounded-xl border-2 border-dashed border-stone-300 bg-white p-6 text-center cursor-pointer hover:border-[#0f6e68]/60 transition-colors"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {uploadFile ? (
+                      <div className="space-y-2">
+                        {uploadFile.type.startsWith("image/") ? (
+                          <img
+                            src={URL.createObjectURL(uploadFile)}
+                            alt="Preview"
+                            className="mx-auto h-32 rounded-lg object-cover"
+                          />
+                        ) : (
+                          <div className="text-4xl">🎬</div>
+                        )}
+                        <p className="text-sm font-medium text-stone-700">{uploadFile.name}</p>
+                        <p className="text-xs text-stone-400">{(uploadFile.size / 1024).toFixed(0)} KB</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="text-4xl">⬆️</div>
+                        <p className="text-sm font-medium text-stone-600">Click to choose a file</p>
+                        <p className="text-xs text-stone-400">JPG, PNG up to 5 MB · MP4 up to 16 MB</p>
+                      </div>
+                    )}
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,video/mp4"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        setUploadFile(file);
+                        if (file) {
+                          const err = validateFile(file);
+                          setUploadError(err ?? "");
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {uploadError && <p className="text-sm text-red-600">{uploadError}</p>}
+                  <button
+                    className="primary"
+                    type="button"
+                    disabled={uploading || !uploadFile || !uploadTitle.trim()}
+                    onClick={handleUpload}
+                  >
+                    {uploading ? "Uploading…" : "Upload & use this media"}
+                  </button>
+                  <p className="text-xs text-stone-400">
+                    This will be saved to your media library automatically.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── STEP 3: WhatsApp Message ── */}
+        {step === 2 && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Choose your message type</h2>
+              <p className="text-sm text-stone-500">
+                Select the approved message format to use for this campaign.
+                {attachedMediaType !== "none" && (
+                  <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600">
+                    Showing only {attachedMediaType} compatible formats
+                  </span>
+                )}
+              </p>
+            </div>
+
+            {compatibleTemplates.length === 0 && (
+              <div className="rounded-xl border-2 border-amber-200 bg-amber-50 p-5">
+                <div className="flex items-start gap-3">
+                  <span className="text-2xl leading-none">⚠️</span>
+                  <div>
+                    <p className="font-semibold text-amber-800 text-sm">No compatible message format available</p>
+                    <p className="mt-1 text-sm text-amber-700 leading-relaxed">
+                      {attachedMediaType !== "none"
+                        ? `This type of message needs an approved WhatsApp template that supports ${attachedMediaType}. Ask your administrator to set one up in Meta.`
+                        : "No approved WhatsApp message formats found. Ask your administrator to set one up in Meta."}
+                    </p>
+                    {attachedMediaType !== "none" && (
+                      <button
+                        type="button"
+                        className="mt-3 text-xs underline text-amber-700 hover:text-amber-900"
+                        onClick={() => { setContentMode("none"); setSelectedContentId(""); setStep(1); }}
+                      >
+                        ← Go back and remove media to see text-only formats
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {compatibleTemplates.map((t) => (
+                <label
+                  key={t.id}
+                  className={`flex cursor-pointer items-start gap-3 rounded-xl border-2 p-4 transition-all ${
+                    selectedTemplateId === t.id
+                      ? "border-[#0f6e68] bg-[#0f6e68]/5"
+                      : "border-stone-200 hover:border-[#0f6e68]/40"
+                  }`}
+                >
+                  <input
+                    className="w-auto mt-0.5 flex-shrink-0"
+                    type="radio"
+                    checked={selectedTemplateId === t.id}
+                    onChange={() => setSelectedTemplateId(t.id)}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-sm text-stone-800 capitalize">
+                        {t.name.replace(/_/g, " ")}
+                      </span>
+                      {t.header_type !== "none" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600">
+                          {friendlyHeaderLabel(t.header_type)} header
+                        </span>
+                      )}
+                      <span className="text-xs text-stone-400 uppercase">{t.language}</span>
+                    </div>
+                    {t.body_preview && (
+                      <p className="mt-1.5 text-xs text-stone-500 leading-relaxed line-clamp-3">{t.body_preview}</p>
+                    )}
+                  </div>
+                  {selectedTemplateId === t.id && (
+                    <span className="text-[#0f6e68] text-lg flex-shrink-0">✓</span>
+                  )}
+                </label>
+              ))}
+            </div>
+
+            {/* Small link for advanced admins */}
+            <div className="pt-2 border-t border-stone-100">
+              <a
+                href="/templates"
+                className="text-xs text-stone-400 hover:text-stone-600 underline"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Advanced: manage WhatsApp templates →
+              </a>
+            </div>
+          </div>
+        )}
+
+        {/* ── STEP 4: Patients ── */}
+        {step === 3 && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Choose recipients</h2>
+              <p className="text-sm text-stone-500">
+                Only patients with an active WhatsApp opt-in can receive messages.
+              </p>
+            </div>
+
+            {/* Selection summary */}
+            {selectedCount > 0 && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between">
+                <span className="text-sm font-semibold text-emerald-700">
+                  👥 {selectedCount} patient{selectedCount !== 1 ? "s" : ""} selected
+                </span>
+                <button
+                  type="button"
+                  className="text-xs text-stone-500 underline hover:text-stone-700"
+                  onClick={() => setSelectedPatientIds(new Set())}
+                >
+                  Clear all
+                </button>
+              </div>
+            )}
+
+            {/* Search + Select all */}
+            <div className="flex gap-3 items-center">
+              <input
+                placeholder="Search by name or phone…"
+                value={patientSearch}
+                onChange={(e) => setPatientSearch(e.target.value)}
+                className="flex-1"
+              />
+              <button
+                type="button"
+                className="secondary whitespace-nowrap text-sm"
+                onClick={selectAllEligible}
+              >
+                {allEligibleSelected ? "Deselect all" : "Select all eligible"}
+              </button>
+            </div>
+
+            {/* Patient list */}
+            {loadingPatients ? (
+              <div className="text-center py-8 text-stone-400 text-sm">Loading patients…</div>
+            ) : filteredPatients.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-stone-400">
+                {patientSearch
+                  ? "No patients match your search."
+                  : "No patients have WhatsApp opt-in active."}
+              </div>
+            ) : (
+              <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+                {filteredPatients.map((patient) => {
+                  const isSelected = selectedPatientIds.has(patient.id);
+                  return (
+                    <label
+                      key={patient.id}
+                      className={`flex cursor-pointer items-center gap-3 rounded-xl border-2 p-3 transition-all ${
+                        isSelected
+                          ? "border-[#0f6e68] bg-[#0f6e68]/5"
+                          : "border-stone-200 hover:border-[#0f6e68]/40"
+                      }`}
+                    >
+                      <input
+                        className="w-auto flex-shrink-0"
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => togglePatient(patient.id)}
+                      />
+                      <div className="w-9 h-9 rounded-full bg-[#0f6e68]/10 flex items-center justify-center text-[#0f6e68] font-bold text-sm flex-shrink-0">
+                        {patient.name.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm text-stone-800">{patient.name}</p>
+                        <p className="text-xs text-stone-400">{patient.phone_number}</p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-xs font-medium text-emerald-600 flex-shrink-0">
+                        ✓ WhatsApp
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <p className="text-xs text-stone-400">
+              {eligiblePatients.length} patient{eligiblePatients.length !== 1 ? "s" : ""} eligible · Patients who have opted out are never included.
+            </p>
+          </div>
+        )}
+
+        {/* ── STEP 5: Preview ── */}
+        {step === 4 && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Preview your campaign</h2>
+              <p className="text-sm text-stone-500">
+                Check how your message will look to recipients before sending.
+              </p>
+            </div>
+
+            <div className="flex flex-col md:flex-row gap-8 items-start">
+              {/* WhatsApp mock */}
+              <WhatsAppPreview
+                campaignName={campaignName}
+                messageText={messageText}
+                selectedContent={selectedContent}
+                selectedTemplate={selectedTemplate}
+                recipientCount={selectedCount}
+              />
+
+              {/* Summary */}
+              <div className="flex-1 space-y-4">
+                <div className="rounded-xl border border-stone-200 overflow-hidden">
+                  {[
+                    {
+                      icon: "📋",
+                      label: "Campaign",
+                      value: campaignName,
+                    },
+                    {
+                      icon: "📣",
+                      label: "Type",
+                      value: CAMPAIGN_TYPES.find((ct) => ct.value === campaignType)?.label ?? "—",
+                    },
+                    {
+                      icon: selectedContent?.mime_type?.startsWith("video/") ? "🎬" : "🖼️",
+                      label: "Media",
+                      value: selectedContent
+                        ? selectedContent.title
+                        : contentMode === "none"
+                        ? "No media attached"
+                        : "—",
+                    },
+                    {
+                      icon: "💬",
+                      label: "Message format",
+                      value: selectedTemplate ? selectedTemplate.name.replace(/_/g, " ") : "None selected",
+                    },
+                    {
+                      icon: "👥",
+                      label: "Recipients",
+                      value: `${selectedCount} patient${selectedCount !== 1 ? "s" : ""}`,
+                    },
+                  ].map(({ icon, label, value }) => (
+                    <div key={label} className="flex items-start gap-3 border-b border-stone-100 last:border-0 px-4 py-3">
+                      <span className="text-lg leading-none mt-0.5">{icon}</span>
+                      <div>
+                        <p className="text-xs text-stone-400 font-medium uppercase tracking-wide">{label}</p>
+                        <p className="text-sm text-stone-800 font-medium mt-0.5">{value}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Warnings */}
+                {!selectedContent && selectedTemplate && selectedTemplate.header_type !== "none" && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700">
+                    ⚠️ This message format expects a {selectedTemplate.header_type}, but no media was attached. The send may fail.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── STEP 6: Send ── */}
+        {step === 5 && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Send your campaign</h2>
+              <p className="text-sm text-stone-500">
+                Review and choose when to send this message to {selectedCount} recipient{selectedCount !== 1 ? "s" : ""}.
+              </p>
+            </div>
+
+            {/* Final summary card */}
+            <div className="rounded-xl border border-stone-200 bg-stone-50 p-5 space-y-3">
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <p className="text-xs text-stone-400 font-medium uppercase tracking-wide">Campaign</p>
+                  <p className="font-semibold text-stone-800 mt-0.5">{campaignName}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-stone-400 font-medium uppercase tracking-wide">Recipients</p>
+                  <p className="font-semibold text-stone-800 mt-0.5">{selectedCount} patients</p>
+                </div>
+                <div>
+                  <p className="text-xs text-stone-400 font-medium uppercase tracking-wide">Media</p>
+                  <p className="font-semibold text-stone-800 mt-0.5">
+                    {selectedContent ? selectedContent.title : "None"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-stone-400 font-medium uppercase tracking-wide">Message type</p>
+                  <p className="font-semibold text-stone-800 mt-0.5 capitalize">
+                    {selectedTemplate ? selectedTemplate.name.replace(/_/g, " ") : "—"}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Send now */}
+            <div className="space-y-3">
+              <button
+                className="primary w-full py-3 text-base"
+                type="button"
+                disabled={busy}
+                onClick={() => submit("now")}
+              >
+                {busy ? "Sending…" : "🚀 Send now"}
+              </button>
+
+              <div className="relative flex items-center gap-3">
+                <div className="flex-1 border-t border-stone-200" />
+                <span className="text-xs text-stone-400 font-medium">or schedule for later</span>
+                <div className="flex-1 border-t border-stone-200" />
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  className="flex-1"
+                  type="datetime-local"
+                  value={whenAt}
+                  onChange={(e) => setWhenAt(e.target.value)}
+                />
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={busy || !whenAt}
+                  onClick={() => submit("schedule")}
+                >
+                  {busy ? "Saving…" : "Schedule"}
+                </button>
+              </div>
+
+              <p className="text-xs text-stone-400">
+                Only patients with active WhatsApp opt-in will receive this message.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* ── Navigation ── */}
+        <div className="mt-8 flex items-center justify-between border-t border-stone-100 pt-5">
+          <div>
+            {step > 0 && (
+              <button className="secondary" type="button" onClick={() => setStep((s) => s - 1)}>
+                ← Back
+              </button>
+            )}
+          </div>
+          <div>
+            {step < STEPS.length - 1 && (
+              <button
+                className="primary"
+                type="button"
+                disabled={!canContinue()}
+                onClick={() => setStep((s) => s + 1)}
+              >
+                {continueLabel()}
+              </button>
+            )}
+          </div>
         </div>
-      </section>
+      </div>
     </div>
   );
 }
