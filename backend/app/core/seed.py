@@ -10,6 +10,7 @@ from app.models.admin_user import AdminUser
 from app.models.enums import AdminRole
 from app.models.knowledge import KnowledgeBaseDocument
 from app.models.patient import PatientSegment
+from app.services.faq.faq_service import seed_faqs
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +135,7 @@ def seed_database(db: Session) -> None:
         if exists is None:
             db.add(KnowledgeBaseDocument(topic=topic, title=title, content=content, language="en", is_active=True))
     db.commit()
+    seed_faqs(db)
 
 
 def _seed_admin(db: Session, email: str, password: str, full_name: str) -> None:

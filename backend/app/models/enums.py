@@ -81,6 +81,21 @@ class ConversationStatus(StrEnum):
     resolved = "resolved"
 
 
+class AttentionReason(StrEnum):
+    human_requested = "human_requested"
+    faq_not_found = "faq_not_found"
+    appointment_request = "appointment_request"
+    other = "other"
+
+
+class FaqCategory(StrEnum):
+    rhinoplasty = "rhinoplasty"
+    ent = "ent"
+    consultation = "consultation"
+    clinic = "clinic"
+    appointments = "appointments"
+
+
 class MessageSender(StrEnum):
     patient = "patient"
     ai = "ai"

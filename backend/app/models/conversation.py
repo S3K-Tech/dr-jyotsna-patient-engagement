@@ -14,6 +14,10 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(32), default=ConversationStatus.open.value, index=True)
     assigned_to: Mapped[str | None] = mapped_column(ForeignKey("admin_users.id"), nullable=True)
     ai_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    attention_required: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    attention_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    faq_assisted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    auto_resolved: Mapped[bool] = mapped_column(Boolean, default=False)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

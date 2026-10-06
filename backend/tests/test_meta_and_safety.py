@@ -1,3 +1,5 @@
+import json
+
 import httpx
 
 from app.core.config import Settings
@@ -21,6 +23,41 @@ def test_personal_medical_request_is_handoff():
     assert reply.handoff is True
     assert reply.reply == HANDOFF_REPLY
     assert requires_human_handoff("what are clinic hours") is False
+
+
+def test_interactive_list_uses_graph_api():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"messages": [{"id": "wamid.list"}]})
+
+    settings = Settings(
+        jwt_secret="x" * 40,
+        whatsapp_phone_number_id="555",
+        whatsapp_access_token="super-secret-token",
+        whatsapp_api_version="v22.0",
+        whatsapp_max_retries=1,
+    )
+    service = MetaWhatsAppService(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    sent = service.send_interactive(
+        to_e164="+14155552671",
+        body="How can we help you today?",
+        kind="list",
+        list_button="Choose a topic",
+        sections=[
+            {
+                "title": "Topics",
+                "rows": [{"id": "faq:what_is_rhinoplasty", "title": "What is rhinoplasty?", "description": ""}],
+            }
+        ],
+    )
+    assert sent.whatsapp_message_id == "wamid.list"
+    body = json.loads(seen[0].read().decode())
+    assert body["type"] == "interactive"
+    assert body["interactive"]["type"] == "list"
+    assert body["interactive"]["action"]["button"] == "Choose a topic"
+    assert body["interactive"]["action"]["sections"][0]["rows"][0]["id"] == "faq:what_is_rhinoplasty"
 
 
 def test_template_send_uses_graph_api():

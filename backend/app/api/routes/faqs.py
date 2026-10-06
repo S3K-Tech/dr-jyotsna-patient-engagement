@@ -1,0 +1,127 @@
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.database import get_db
+from app.models.admin_user import AdminUser
+from app.models.faq import Faq
+from app.schemas.dto import FaqPreview, FaqPreviewMessage, FaqRead, FaqReorder, FaqUpdate, FaqWrite
+from app.services.faq.faq_service import FaqError, create_faq, delete_faq, get_faq, list_faqs, reorder_faqs, update_faq
+from app.services.faq.flow import preview_faq
+
+router = APIRouter()
+
+
+def _read(row: Faq) -> FaqRead:
+    return FaqRead(
+        id=row.id,
+        slug=row.slug,
+        category=row.category,
+        question=row.question,
+        short_label=row.short_label or "",
+        answer=row.answer,
+        keywords=list(row.keywords or []),
+        display_order=row.display_order,
+        active=row.active,
+        follow_up_slugs=list(row.follow_up_slugs or []),
+        needs_review=row.needs_review,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("", response_model=list[FaqRead])
+def get_faqs(
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> list[FaqRead]:
+    return [_read(row) for row in list_faqs(db)]
+
+
+@router.post("", response_model=FaqRead, status_code=201)
+def post_faq(
+    body: FaqWrite,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> FaqRead:
+    try:
+        faq = create_faq(db, body.model_dump())
+    except FaqError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return _read(faq)
+
+
+@router.post("/reorder", response_model=list[FaqRead])
+def post_reorder(
+    body: FaqReorder,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> list[FaqRead]:
+    try:
+        rows = reorder_faqs(db, body.ids)
+    except FaqError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return [_read(row) for row in rows]
+
+
+@router.get("/{faq_id}", response_model=FaqRead)
+def get_one(
+    faq_id: str,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> FaqRead:
+    faq = get_faq(db, faq_id)
+    if faq is None:
+        raise HTTPException(status_code=404, detail="That question was not found")
+    return _read(faq)
+
+
+@router.get("/{faq_id}/preview", response_model=FaqPreview)
+def preview(
+    faq_id: str,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> FaqPreview:
+    faq = get_faq(db, faq_id)
+    if faq is None:
+        raise HTTPException(status_code=404, detail="That question was not found")
+    parts = preview_faq(faq, list_faqs(db))
+    return FaqPreview(
+        messages=[
+            FaqPreviewMessage(
+                body=part.body,
+                options=[row.title for section in part.sections for row in section.rows],
+            )
+            for part in parts
+        ]
+    )
+
+
+@router.patch("/{faq_id}", response_model=FaqRead)
+def patch_faq(
+    faq_id: str,
+    body: FaqUpdate,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> FaqRead:
+    faq = get_faq(db, faq_id)
+    if faq is None:
+        raise HTTPException(status_code=404, detail="That question was not found")
+    try:
+        updated = update_faq(db, faq, body.model_dump(exclude_unset=True))
+    except FaqError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return _read(updated)
+
+
+@router.delete("/{faq_id}", status_code=204)
+def remove_faq(
+    faq_id: str,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> Response:
+    faq = get_faq(db, faq_id)
+    if faq is None:
+        raise HTTPException(status_code=404, detail="That question was not found")
+    delete_faq(db, faq)
+    return Response(status_code=204)

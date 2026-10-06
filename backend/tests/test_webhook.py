@@ -49,9 +49,19 @@ def _signed(body: bytes) -> dict[str, str]:
 def test_inbound_message_does_not_opt_in(client: TestClient, monkeypatch):
     from app.services.whatsapp.meta_whatsapp_service import SentMessage
 
+    counter = {"n": 0}
+
+    def send(self, **kwargs):
+        counter["n"] += 1
+        return SentMessage(whatsapp_message_id=f"wamid.reply.{counter['n']}")
+
     monkeypatch.setattr(
         "app.services.conversations.conversation_service.MetaWhatsAppService.send_text",
-        lambda self, **kwargs: SentMessage(whatsapp_message_id="wamid.reply"),
+        send,
+    )
+    monkeypatch.setattr(
+        "app.services.conversations.conversation_service.MetaWhatsAppService.send_interactive",
+        send,
     )
     payload = {
         "object": "whatsapp_business_account",

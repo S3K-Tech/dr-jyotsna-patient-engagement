@@ -6,6 +6,7 @@ from app.models.base import Base
 from app.models.campaign import Campaign, CampaignRecipient
 from app.models.content import Content
 from app.models.conversation import Conversation, ConversationMessage
+from app.models.faq import Faq
 from app.models.knowledge import KnowledgeBaseDocument
 from app.models.message import Message
 from app.models.patient import Patient, PatientOptIn, PatientSegment, PatientSegmentMembership
@@ -21,6 +22,7 @@ __all__ = [
     "Content",
     "Conversation",
     "ConversationMessage",
+    "Faq",
     "KnowledgeBaseDocument",
     "Message",
     "Patient",

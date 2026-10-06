@@ -7,15 +7,17 @@ from app.models.admin_user import AdminUser
 from app.models.conversation import Conversation
 from app.models.patient import Patient
 from app.schemas.dto import (
-    AIToggle,
+    AttentionItem,
     ConversationList,
     ConversationMessageRead,
+    ConversationOverview,
     ConversationRead,
     ReplyRequest,
 )
 from app.services.conversations.conversation_service import (
     ConversationError,
     ConversationService,
+    conversation_overview,
     get_conversation,
     list_conversations,
 )
@@ -48,6 +50,8 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         status=conversation.status,
         assigned_to=conversation.assigned_to,
         ai_enabled=conversation.ai_enabled,
+        attention_required=conversation.attention_required,
+        attention_reason=conversation.attention_reason,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
         last_message_at=conversation.last_message_at,
@@ -56,15 +60,26 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
     )
 
 
+@router.get("/overview", response_model=ConversationOverview)
+def get_overview(
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> ConversationOverview:
+    payload = conversation_overview(db)
+    payload["attention_items"] = [AttentionItem(**item) for item in payload["attention_items"]]
+    return ConversationOverview(**payload)
+
+
 @router.get("", response_model=ConversationList)
 def get_conversations(
     status: str | None = None,
+    kind: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: AdminUser = Depends(get_current_user),
 ) -> ConversationList:
-    rows, total = list_conversations(db, status, limit, offset)
+    rows, total = list_conversations(db, status, limit, offset, kind)
     return ConversationList(items=[_read(db, row, False) for row in rows], total=total)
 
 
@@ -123,18 +138,4 @@ def resolve(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation was not found")
     ConversationService().resolve(db, conversation, user.id)
-    return _read(db, get_conversation(db, conversation_id), True)
-
-
-@router.post("/{conversation_id}/ai", response_model=ConversationRead)
-def set_ai(
-    conversation_id: str,
-    body: AIToggle,
-    db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
-) -> ConversationRead:
-    conversation = get_conversation(db, conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation was not found")
-    ConversationService().set_ai_enabled(db, conversation, body.enabled, user.id)
     return _read(db, get_conversation(db, conversation_id), True)

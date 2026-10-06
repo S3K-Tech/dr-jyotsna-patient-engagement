@@ -1,7 +1,10 @@
 """Clinic knowledge and Gemini replies.
 
-The model may answer general questions from the knowledge base. It must not
-diagnose, prescribe, or make an individual treatment decision.
+The WhatsApp FAQ assistant does not call this module. Patient questions are
+answered from saved FAQ rows only.
+
+This service remains for any non-WhatsApp use. It must not diagnose, prescribe,
+or make an individual treatment decision.
 """
 
 from __future__ import annotations

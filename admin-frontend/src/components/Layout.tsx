@@ -14,6 +14,7 @@ const primaryLinks = [
 const settingsLinks = [
   { to: "/content", label: "Media library", icon: "🖼️" },
   { to: "/templates", label: "WhatsApp templates", icon: "📝" },
+  { to: "/faqs", label: "FAQ management", icon: "❓" },
 ];
 
 export function Layout() {
@@ -118,6 +119,12 @@ export function PageHeader({ title, action }: { title: string; action?: React.Re
   );
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  pending_human: "With the clinic",
+  resolved: "Resolved",
+  open: "Open",
+};
+
 export function StatusBadge({ value }: { value: string }) {
   const tone =
     value === "approved" || value === "read" || value === "sent" || value === "active" || value === "resolved"
@@ -127,7 +134,8 @@ export function StatusBadge({ value }: { value: string }) {
         : value === "pending_human" || value === "scheduled" || value === "sending"
           ? "bg-amber-100 text-amber-950"
           : "bg-stone-200 text-stone-800";
-  return <span className={`rounded-full px-2.5 py-1 text-xs font-medium uppercase tracking-wide ${tone}`}>{value.replaceAll("_", " ")}</span>;
+  const label = STATUS_LABELS[value] ?? value.replaceAll("_", " ");
+  return <span className={`rounded-full px-2.5 py-1 text-xs font-medium uppercase tracking-wide ${tone}`}>{label}</span>;
 }
 
 export function percent(value: number | null | undefined) {

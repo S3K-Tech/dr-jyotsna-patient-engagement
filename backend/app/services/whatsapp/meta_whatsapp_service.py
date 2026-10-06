@@ -88,6 +88,57 @@ class MetaWhatsAppService:
         }
         return self._send(payload)
 
+    def send_interactive(
+        self,
+        *,
+        to_e164: str,
+        body: str,
+        kind: str,
+        sections: list[dict[str, Any]],
+        list_button: str = "Choose",
+    ) -> SentMessage:
+        text = body.strip()
+        if not text:
+            raise MetaAPIError("Cannot send an empty WhatsApp message.")
+        text = text[:1024]
+        rows = _interactive_rows(sections)
+        if not rows:
+            raise MetaAPIError("WhatsApp interactive messages need at least one option.")
+        if kind == "buttons" and len(rows) <= 3 and all(len(row["title"]) <= 20 for row in rows):
+            payload = {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": to_whatsapp_recipient(to_e164),
+                "type": "interactive",
+                "interactive": {
+                    "type": "button",
+                    "body": {"text": text},
+                    "action": {
+                        "buttons": [
+                            {"type": "reply", "reply": {"id": row["id"][:256], "title": row["title"][:20]}}
+                            for row in rows[:3]
+                        ]
+                    },
+                },
+            }
+            return self._send(payload)
+        button_label = (list_button or "Choose").strip()[:20] or "Choose"
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_whatsapp_recipient(to_e164),
+            "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "body": {"text": text},
+                "action": {
+                    "button": button_label,
+                    "sections": _list_sections(sections),
+                },
+            },
+        }
+        return self._send(payload)
+
     def list_message_templates(self) -> list[dict[str, Any]]:
         waba = self.settings.whatsapp_business_account_id.strip()
         if not waba:
@@ -213,3 +264,46 @@ def _parse_error(response: httpx.Response) -> MetaAPIError:
         error_code=error_code if isinstance(error_code, int) else None,
         retryable=response.status_code in _RETRYABLE_STATUS,
     )
+
+
+def _interactive_rows(sections: list[dict[str, Any]]) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for section in sections:
+        for row in section.get("rows") or []:
+            title = " ".join(str(row.get("title") or "").split())
+            row_id = str(row.get("id") or "").strip()
+            if not title or not row_id:
+                continue
+            rows.append({"id": row_id[:200], "title": title[:24]})
+            if len(rows) >= 10:
+                return rows
+    return rows
+
+
+def _list_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    built: list[dict[str, Any]] = []
+    remaining = 10
+    for section in sections:
+        rows: list[dict[str, str]] = []
+        for row in section.get("rows") or []:
+            if remaining <= 0:
+                break
+            title = " ".join(str(row.get("title") or "").split())[:24]
+            row_id = str(row.get("id") or "").strip()[:200]
+            if not title or not row_id:
+                continue
+            item: dict[str, str] = {"id": row_id, "title": title}
+            description = " ".join(str(row.get("description") or "").split())[:72]
+            if description:
+                item["description"] = description
+            rows.append(item)
+            remaining -= 1
+        if not rows:
+            continue
+        title = " ".join(str(section.get("title") or "Options").split())[:24] or "Options"
+        built.append({"title": title, "rows": rows})
+        if remaining <= 0:
+            break
+    if not built:
+        raise MetaAPIError("WhatsApp interactive messages need at least one option.")
+    return built

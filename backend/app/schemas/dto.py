@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.enums import AudienceType, ContentCategory, TemplateStatus
+from app.models.enums import AudienceType, ContentCategory, FaqCategory, TemplateStatus
 
 
 def _email(value: str) -> str:
@@ -238,10 +238,6 @@ class ReplyRequest(BaseModel):
     body: str = Field(min_length=1, max_length=4096)
 
 
-class AIToggle(BaseModel):
-    enabled: bool
-
-
 class ConversationMessageRead(BaseModel):
     id: str
     sender: str
@@ -259,6 +255,8 @@ class ConversationRead(BaseModel):
     status: str
     assigned_to: str | None
     ai_enabled: bool
+    attention_required: bool = False
+    attention_reason: str | None = None
     created_at: datetime
     updated_at: datetime
     last_message_at: datetime | None
@@ -269,3 +267,75 @@ class ConversationRead(BaseModel):
 class ConversationList(BaseModel):
     items: list[ConversationRead]
     total: int
+
+
+class AttentionItem(BaseModel):
+    id: str
+    patient_name: str
+    patient_phone: str
+    reason: str
+    reason_label: str
+    last_message: str
+    last_message_at: datetime | None
+    status: str
+
+
+class ConversationOverview(BaseModel):
+    faq_conversations: int
+    resolved_automatically: int
+    needs_attention: int
+    human_conversations: int
+    attention_items: list[AttentionItem]
+
+
+class FaqWrite(BaseModel):
+    category: FaqCategory
+    question: str = Field(min_length=3, max_length=255)
+    short_label: str = Field(default="", max_length=24)
+    answer: str = Field(min_length=1, max_length=4000)
+    keywords: list[str] = []
+    display_order: int = 0
+    active: bool = True
+    follow_up_slugs: list[str] = []
+
+
+class FaqUpdate(BaseModel):
+    category: FaqCategory | None = None
+    question: str | None = Field(default=None, min_length=3, max_length=255)
+    short_label: str | None = Field(default=None, max_length=24)
+    answer: str | None = Field(default=None, min_length=1, max_length=4000)
+    keywords: list[str] | None = None
+    display_order: int | None = None
+    active: bool | None = None
+    follow_up_slugs: list[str] | None = None
+
+
+class FaqRead(BaseModel):
+    id: str
+    slug: str
+    category: str
+    question: str
+    short_label: str
+    answer: str
+    keywords: list[str]
+    display_order: int
+    active: bool
+    follow_up_slugs: list[str]
+    needs_review: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class FaqReorder(BaseModel):
+    ids: list[str] = Field(min_length=1)
+
+
+class FaqPreviewMessage(BaseModel):
+    body: str
+    options: list[str] = []
+
+
+class FaqPreview(BaseModel):
+    messages: list[FaqPreviewMessage]

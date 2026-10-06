@@ -1,7 +1,8 @@
 """Conversation inbox and the path from an inbound WhatsApp message to a reply.
 
-AI is secondary. Marketing opt-in is never inferred from an inbound message
-unless the patient sends an explicit opt-in keyword.
+Patient questions are answered from the clinic's saved FAQs. This path does not
+call Gemini or any other generative model. Marketing opt-in is never inferred
+from an inbound message unless the patient sends an explicit opt-in keyword.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from app.core.config import Settings, get_settings
 from app.models.base import utcnow
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.enums import (
+    AttentionReason,
     ConversationStatus,
     DeliveryStatus,
     MessageDirection,
@@ -24,8 +26,9 @@ from app.models.enums import (
 )
 from app.models.message import Message
 from app.models.patient import Patient
-from app.services.ai.gemini_ai_service import HANDOFF_REPLY, AINotConfigured, GeminiAIService
 from app.services.audit import write_audit
+from app.services.faq.faq_service import active_faqs
+from app.services.faq.flow import TurnPlan, plan_turn, sections_payload
 from app.services.patients.patient_service import (
     get_patient_by_phone,
     keyword_action,
@@ -46,10 +49,12 @@ OPT_IN_TEXT = (
     "You are opted in to WhatsApp messages from Dr. Jyotsna Jagtap's "
     "ENT Hospital & Rhinoplasty Center. Reply STOP to opt out."
 )
-HUMAN_FALLBACK = (
-    "Thank you for your message. A member of the clinic team will follow up. "
-    "This chat cannot provide a diagnosis or personal medical advice."
-)
+REASON_LABELS = {
+    AttentionReason.human_requested.value: "Patient requested human assistance",
+    AttentionReason.faq_not_found.value: "FAQ not found",
+    AttentionReason.appointment_request.value: "Appointment request",
+    AttentionReason.other.value: "Other",
+}
 
 
 class ConversationError(Exception):
@@ -80,7 +85,7 @@ class ConversationService:
             db.flush()
 
         conversation = self._conversation_for(db, patient)
-        text = extract_incoming_text(raw)
+        text, selection_id = extract_incoming(raw)
         message_type = _message_type(raw.get("type"))
         now = _from_unix(raw.get("timestamp")) or utcnow()
 
@@ -130,10 +135,10 @@ class ConversationService:
             self._send_operational(db, patient, conversation, OPT_IN_TEXT, f"reply:{wamid}")
             return
 
-        if not conversation.ai_enabled or conversation.status == ConversationStatus.pending_human.value:
+        if conversation.status == ConversationStatus.pending_human.value:
             return
 
-        self._reply_with_ai(db, patient, conversation, text, f"reply:{wamid}")
+        self._reply_with_faq(db, patient, conversation, text, selection_id, f"reply:{wamid}")
 
     def reply_as_admin(self, db: Session, conversation: Conversation, actor_id: str, body: str) -> ConversationMessage:
         text = body.strip()
@@ -164,8 +169,11 @@ class ConversationService:
     def takeover(self, db: Session, conversation: Conversation, actor_id: str) -> Conversation:
         conversation.assigned_to = actor_id
         conversation.ai_enabled = False
-        if conversation.status == ConversationStatus.resolved.value:
-            conversation.status = ConversationStatus.open.value
+        conversation.status = ConversationStatus.pending_human.value
+        conversation.attention_required = True
+        if not conversation.attention_reason:
+            conversation.attention_reason = AttentionReason.human_requested.value
+        conversation.auto_resolved = False
         conversation.updated_at = utcnow()
         write_audit(
             db,
@@ -178,25 +186,13 @@ class ConversationService:
         db.refresh(conversation)
         return conversation
 
-    def set_ai_enabled(self, db: Session, conversation: Conversation, enabled: bool, actor_id: str) -> Conversation:
-        conversation.ai_enabled = enabled
-        if enabled and conversation.status == ConversationStatus.pending_human.value:
-            conversation.status = ConversationStatus.open.value
-        conversation.updated_at = utcnow()
-        write_audit(
-            db,
-            action="conversation.ai_updated",
-            entity_type="conversation",
-            entity_id=conversation.id,
-            actor_id=actor_id,
-            details={"ai_enabled": enabled},
-        )
-        db.commit()
-        db.refresh(conversation)
-        return conversation
-
     def resolve(self, db: Session, conversation: Conversation, actor_id: str) -> Conversation:
+        was_waiting = conversation.attention_required
         conversation.status = ConversationStatus.resolved.value
+        conversation.attention_required = False
+        conversation.attention_reason = None
+        if was_waiting:
+            conversation.auto_resolved = False
         conversation.updated_at = utcnow()
         write_audit(
             db,
@@ -209,40 +205,19 @@ class ConversationService:
         db.refresh(conversation)
         return conversation
 
-    def _reply_with_ai(
+    def _reply_with_faq(
         self,
         db: Session,
         patient: Patient,
         conversation: Conversation,
         text: str,
+        selection_id: str | None,
         idempotency_key: str,
     ) -> None:
-        if self._outbound_exists(db, idempotency_key):
-            return
-        history = _history(db, conversation.id)
-        try:
-            result = GeminiAIService(self.settings).generate_reply(
-                db,
-                patient_message=text,
-                history=history,
-            )
-            reply = result.reply
-            handoff = result.handoff
-        except AINotConfigured:
-            logger.info("Gemini is not configured; escalating conversation to the clinic team")
-            reply = HUMAN_FALLBACK
-            handoff = True
-        except Exception:
-            logger.exception("Gemini request failed")
-            reply = HUMAN_FALLBACK
-            handoff = True
-
-        if handoff:
-            conversation.status = ConversationStatus.pending_human.value
-            conversation.ai_enabled = False
-            conversation.updated_at = utcnow()
-            db.commit()
-        self._send_operational(db, patient, conversation, reply, idempotency_key, ai_generated=True)
+        plan = plan_turn(text, selection_id, active_faqs(db))
+        _apply_plan(conversation, plan)
+        db.commit()
+        self._send_parts(db, patient, conversation, plan, idempotency_key)
 
     def _send_operational(
         self,
@@ -251,7 +226,6 @@ class ConversationService:
         conversation: Conversation,
         text: str,
         idempotency_key: str,
-        ai_generated: bool = False,
     ) -> None:
         if self._outbound_exists(db, idempotency_key):
             return
@@ -276,11 +250,62 @@ class ConversationService:
             conversation,
             text,
             sent.whatsapp_message_id,
-            sender=MessageSender.ai.value if ai_generated else MessageSender.system.value,
-            ai_generated=ai_generated,
+            sender=MessageSender.system.value,
+            ai_generated=False,
             idempotency_key=idempotency_key,
             actor_id=None,
         )
+
+    def _send_parts(
+        self,
+        db: Session,
+        patient: Patient,
+        conversation: Conversation,
+        plan: TurnPlan,
+        idempotency_key: str,
+    ) -> None:
+        for index, part in enumerate(plan.parts):
+            key = f"{idempotency_key}:{index}"
+            if self._outbound_exists(db, key):
+                continue
+            message_type = MessageType.text.value
+            try:
+                if part.kind == "text" or not part.sections:
+                    sent = self._deliver_text(patient.phone_number, part.body)
+                else:
+                    sent = MetaWhatsAppService(self.settings).send_interactive(
+                        to_e164=patient.phone_number,
+                        body=part.body,
+                        kind=part.kind,
+                        sections=sections_payload(part),
+                        list_button=part.list_button,
+                    )
+                    message_type = MessageType.interactive.value
+            except MetaAPIError as exc:
+                logger.warning("WhatsApp reply was not sent: %s", exc)
+                db.add(
+                    ConversationMessage(
+                        conversation_id=conversation.id,
+                        sender=MessageSender.system.value,
+                        message_type=MessageType.text.value,
+                        content=f"Reply was not sent through WhatsApp. {exc}",
+                        ai_generated=False,
+                    )
+                )
+                db.commit()
+                return
+            self._store_outbound(
+                db,
+                patient,
+                conversation,
+                part.transcript,
+                sent.whatsapp_message_id,
+                sender=MessageSender.system.value,
+                ai_generated=False,
+                idempotency_key=key,
+                actor_id=None,
+                message_type=message_type,
+            )
 
     def _deliver_text(self, phone_number: str, text: str):
         return MetaWhatsAppService(self.settings).send_text(to_e164=phone_number, body=text)
@@ -297,13 +322,14 @@ class ConversationService:
         ai_generated: bool,
         idempotency_key: str | None,
         actor_id: str | None,
+        message_type: str = MessageType.text.value,
     ) -> ConversationMessage:
         now = utcnow()
         transport = Message(
             patient_id=patient.id,
             conversation_id=conversation.id,
             direction=MessageDirection.outbound.value,
-            message_type=MessageType.text.value,
+            message_type=message_type,
             whatsapp_message_id=whatsapp_message_id,
             content=text,
             status=DeliveryStatus.sent.value,
@@ -316,7 +342,7 @@ class ConversationService:
             conversation_id=conversation.id,
             message_id=transport.id,
             sender=sender,
-            message_type=MessageType.text.value,
+            message_type=message_type,
             content=text,
             ai_generated=ai_generated,
         )
@@ -370,13 +396,83 @@ class ConversationService:
         return outbound.campaign_id if outbound else None
 
 
-def list_conversations(db: Session, status: str | None, limit: int, offset: int) -> tuple[list[Conversation], int]:
+def list_conversations(
+    db: Session,
+    status: str | None,
+    limit: int,
+    offset: int,
+    kind: str | None = None,
+) -> tuple[list[Conversation], int]:
     query = db.query(Conversation)
     if status:
         query = query.filter(Conversation.status == status)
+    if kind == "faq":
+        query = query.filter(Conversation.faq_assisted.is_(True))
+    elif kind == "attention":
+        query = query.filter(Conversation.attention_required.is_(True))
+    elif kind == "human":
+        query = query.filter(Conversation.status == ConversationStatus.pending_human.value)
     total = query.count()
     rows = query.order_by(Conversation.updated_at.desc())
     return rows.offset(offset).limit(limit).all(), total
+
+
+def conversation_overview(db: Session) -> dict:
+    faq_conversations = db.query(Conversation).filter(Conversation.faq_assisted.is_(True)).count()
+    resolved_automatically = (
+        db.query(Conversation)
+        .filter(
+            Conversation.auto_resolved.is_(True),
+            Conversation.attention_required.is_(False),
+            Conversation.status != ConversationStatus.pending_human.value,
+        )
+        .count()
+    )
+    needs_attention = db.query(Conversation).filter(Conversation.attention_required.is_(True)).count()
+    human_conversations = (
+        db.query(Conversation)
+        .filter(Conversation.status == ConversationStatus.pending_human.value)
+        .count()
+    )
+    waiting = (
+        db.query(Conversation)
+        .filter(Conversation.attention_required.is_(True))
+        .order_by(Conversation.updated_at.desc())
+        .limit(50)
+        .all()
+    )
+    items = []
+    for conversation in waiting:
+        patient = db.get(Patient, conversation.patient_id)
+        last = (
+            db.query(ConversationMessage)
+            .filter(
+                ConversationMessage.conversation_id == conversation.id,
+                ConversationMessage.sender == MessageSender.patient.value,
+            )
+            .order_by(ConversationMessage.created_at.desc())
+            .first()
+        )
+        reason = conversation.attention_reason
+        items.append(
+            {
+                "id": conversation.id,
+                "patient_name": patient.name if patient else "",
+                "patient_phone": patient.phone_number if patient else "",
+                "reason": reason or AttentionReason.other.value,
+                "reason_label": REASON_LABELS.get(reason or "", "Other"),
+                "last_message": last.content if last else "",
+                "last_message_at": last.created_at if last else conversation.last_message_at,
+                "status": conversation.status,
+            }
+        )
+    return {
+        "faq_conversations": faq_conversations,
+        "resolved_automatically": resolved_automatically,
+        "needs_attention": needs_attention,
+        "human_conversations": human_conversations,
+        "attention_items": items,
+    }
 
 
 def get_conversation(db: Session, conversation_id: str) -> Conversation | None:
@@ -397,36 +493,51 @@ def within_service_window(conversation: Conversation) -> bool:
     return datetime.now(UTC) - last < SERVICE_WINDOW
 
 
-def extract_incoming_text(raw: dict) -> str:
+def extract_incoming(raw: dict) -> tuple[str, str | None]:
     kind = raw.get("type")
     if kind == "text":
-        return str((raw.get("text") or {}).get("body") or "")
+        return str((raw.get("text") or {}).get("body") or ""), None
     if kind == "interactive":
         interactive = raw.get("interactive") or {}
         button = interactive.get("button_reply") or {}
         listing = interactive.get("list_reply") or {}
-        return str(button.get("title") or listing.get("title") or "")
+        chosen = button or listing
+        title = str(chosen.get("title") or "")
+        selection = str(chosen.get("id") or "").strip() or None
+        return title, selection
     if kind == "button":
-        return str((raw.get("button") or {}).get("text") or "")
-    return f"[{kind or 'message'}]"
+        button = raw.get("button") or {}
+        payload = str(button.get("payload") or "").strip() or None
+        return str(button.get("text") or ""), payload
+    return f"[{kind or 'message'}]", None
+
+
+def extract_incoming_text(raw: dict) -> str:
+    text, _selection = extract_incoming(raw)
+    return text
+
+
+def _apply_plan(conversation: Conversation, plan: TurnPlan) -> None:
+    conversation.faq_assisted = True
+    if plan.auto_resolved is True:
+        conversation.auto_resolved = True
+        if conversation.attention_reason == AttentionReason.faq_not_found.value:
+            conversation.attention_required = False
+            conversation.attention_reason = None
+    elif plan.auto_resolved is False:
+        conversation.auto_resolved = False
+    if plan.attention is True:
+        conversation.attention_required = True
+        conversation.attention_reason = plan.attention_reason
+    if plan.set_status:
+        conversation.status = plan.set_status
+    conversation.updated_at = utcnow()
 
 
 def _message_type(kind: str | None) -> str:
     if kind in {item.value for item in MessageType}:
         return str(kind)
     return MessageType.unknown.value
-
-
-def _history(db: Session, conversation_id: str) -> list[tuple[str, str]]:
-    rows = (
-        db.query(ConversationMessage)
-        .filter(ConversationMessage.conversation_id == conversation_id)
-        .order_by(ConversationMessage.created_at.desc())
-        .limit(8)
-        .all()
-    )
-    rows.reverse()
-    return [(row.sender, row.content) for row in rows]
 
 
 def _from_unix(value) -> datetime | None:

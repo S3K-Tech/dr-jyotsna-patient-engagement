@@ -6,6 +6,7 @@ import { CampaignCreatePage } from "./pages/CampaignCreatePage";
 import { CampaignDetailPage } from "./pages/CampaignDetailPage";
 import { CampaignsPage } from "./pages/CampaignsPage";
 import { ContentPage } from "./pages/ContentPage";
+import { FaqPage } from "./pages/FaqPage";
 import { ConversationDetailPage } from "./pages/ConversationDetailPage";
 import { ConversationsPage } from "./pages/ConversationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -37,6 +38,7 @@ export default function App() {
         <Route path="/conversations" element={<ConversationsPage />} />
         <Route path="/conversations/:id" element={<ConversationDetailPage />} />
         <Route path="/templates" element={<TemplatesPage />} />
+        <Route path="/faqs" element={<FaqPage />} />
         <Route path="/analytics" element={<AnalyticsPage />} />
       </Route>
     </Routes>

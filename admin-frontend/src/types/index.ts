@@ -71,7 +71,8 @@ export type Conversation = {
   patient_phone: string;
   status: string;
   assigned_to: string | null;
-  ai_enabled: boolean;
+  attention_required: boolean;
+  attention_reason: string | null;
   updated_at: string;
   last_message_at: string | null;
   last_inbound_at: string | null;
@@ -83,6 +84,60 @@ export type Conversation = {
     ai_generated: boolean;
     created_at: string;
   }>;
+};
+
+export type AttentionItem = {
+  id: string;
+  patient_name: string;
+  patient_phone: string;
+  reason: string;
+  reason_label: string;
+  last_message: string;
+  last_message_at: string | null;
+  status: string;
+};
+
+export type ConversationOverview = {
+  faq_conversations: number;
+  resolved_automatically: number;
+  needs_attention: number;
+  human_conversations: number;
+  attention_items: AttentionItem[];
+};
+
+export type FaqItem = {
+  id: string;
+  slug: string;
+  category: string;
+  question: string;
+  short_label: string;
+  answer: string;
+  keywords: string[];
+  display_order: number;
+  active: boolean;
+  follow_up_slugs: string[];
+  needs_review: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FaqPreview = {
+  messages: Array<{ body: string; options: string[] }>;
+};
+
+export const FAQ_CATEGORIES = [
+  ["rhinoplasty", "Rhinoplasty"],
+  ["ent", "ENT"],
+  ["consultation", "Consultation"],
+  ["clinic", "Clinic"],
+  ["appointments", "Appointments"],
+] as const;
+
+export const ATTENTION_REASONS: Record<string, string> = {
+  human_requested: "Patient requested human assistance",
+  faq_not_found: "FAQ not found",
+  appointment_request: "Appointment request",
+  other: "Other",
 };
 
 export type Overview = {
