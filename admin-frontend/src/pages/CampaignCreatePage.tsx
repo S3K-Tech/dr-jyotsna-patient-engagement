@@ -118,27 +118,7 @@ function StepIndicator({ step }: { step: number }) {
   );
 }
 
-function MediaThumbnail({ item }: { item: ContentItem }) {
-  const url = mediaUrl(item.preview_url);
-  if (!url) {
-    return (
-      <div className="flex h-24 w-24 flex-shrink-0 items-center justify-center rounded-xl bg-stone-100 text-3xl">
-        📄
-      </div>
-    );
-  }
-  if (item.mime_type?.startsWith("video/")) {
-    return (
-      <video
-        className="h-24 w-24 flex-shrink-0 rounded-xl bg-black object-cover"
-        src={url}
-        muted
-        preload="metadata"
-      />
-    );
-  }
-  return <img className="h-24 w-24 flex-shrink-0 rounded-xl object-cover" src={url} alt={item.title} />;
-}
+
 
 function WhatsAppPreview({
   campaignName,
@@ -506,7 +486,8 @@ export function CampaignCreatePage() {
             {/* Media section */}
             <div>
               <p className="text-sm font-medium text-stone-700 mb-3">Attach media (optional)</p>
-              <div className="flex gap-3 flex-wrap mb-4">
+              {/* Mode toggle pills */}
+              <div className="flex gap-2 flex-wrap mb-5">
                 {(["none", "library", "upload"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -518,8 +499,8 @@ export function CampaignCreatePage() {
                     }}
                     className={`rounded-full px-4 py-2 text-sm font-medium border transition-all ${
                       contentMode === mode
-                        ? "bg-[#0f6e68] text-white border-[#0f6e68]"
-                        : "bg-white text-stone-600 border-stone-200 hover:border-[#0f6e68]/40"
+                        ? "bg-[#0f6e68] text-white border-[#0f6e68] shadow-sm"
+                        : "bg-white text-stone-600 border-stone-200 hover:border-[#0f6e68]/50 hover:bg-stone-50"
                     }`}
                   >
                     {mode === "none" ? "No media" : mode === "library" ? "Choose from library" : "Upload new"}
@@ -527,49 +508,77 @@ export function CampaignCreatePage() {
                 ))}
               </div>
 
-              {/* Library picker */}
+              {/* ── Library picker ── */}
               {contentMode === "library" && (
                 <div className="space-y-3">
                   {libraryItems.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-stone-400">
-                      No media in your library yet. Upload something first.
+                    <div className="rounded-xl border-2 border-dashed border-stone-200 p-8 text-center">
+                      <div className="text-3xl mb-2">📂</div>
+                      <p className="text-sm font-medium text-stone-500">No media in your library yet.</p>
+                      <p className="text-xs text-stone-400 mt-1">Switch to "Upload new" to add your first image or video.</p>
                     </div>
                   ) : (
-                    <div className="grid gap-2 max-h-72 overflow-y-auto pr-1">
-                      {libraryItems.filter((item) => item.mime_type?.startsWith("image/") || item.mime_type?.startsWith("video/")).map((item) => {
-                        const selected = selectedContentId === item.id;
-                        return (
-                          <label
-                            key={item.id}
-                            className={`flex cursor-pointer items-center gap-3 rounded-xl border-2 p-3 transition-all ${
-                              selected
-                                ? "border-[#0f6e68] bg-[#0f6e68]/5"
-                                : "border-stone-200 hover:border-[#0f6e68]/40"
-                            }`}
-                          >
-                            <input
-                              className="w-auto flex-shrink-0"
-                              type="radio"
-                              checked={selected}
-                              onChange={() => setSelectedContentId(item.id)}
-                            />
-                            <MediaThumbnail item={item} />
-                            <div className="min-w-0 flex-1">
-                              <p className="font-medium text-sm text-stone-800 truncate">{item.title}</p>
-                              <p className="text-xs text-stone-400 mt-0.5">
-                                {item.mime_type?.startsWith("video/") ? "🎬 Video" : "🖼️ Image"}
-                                {item.original_filename && ` · ${item.original_filename}`}
-                              </p>
-                            </div>
-                          </label>
-                        );
-                      })}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-96 overflow-y-auto pr-1">
+                      {libraryItems
+                        .filter(
+                          (item) =>
+                            item.mime_type?.startsWith("image/") ||
+                            item.mime_type?.startsWith("video/")
+                        )
+                        .map((item) => {
+                          const selected = selectedContentId === item.id;
+                          return (
+                            <label
+                              key={item.id}
+                              className={`relative flex flex-col cursor-pointer rounded-xl border-2 overflow-hidden transition-all duration-150 ${
+                                selected
+                                  ? "border-[#0f6e68] shadow-md ring-2 ring-[#0f6e68]/20"
+                                  : "border-stone-200 hover:border-[#0f6e68]/50 hover:shadow-sm"
+                              }`}
+                            >
+                              {/* Hidden radio – entire card is the label */}
+                              <input
+                                type="radio"
+                                className="sr-only"
+                                checked={selected}
+                                onChange={() => setSelectedContentId(item.id)}
+                              />
+                              {/* Thumbnail – full-bleed inside card */}
+                              <div className="h-32 w-full bg-stone-100 overflow-hidden flex items-center justify-center">
+                                {(() => {
+                                  const url = mediaUrl(item.preview_url);
+                                  if (!url) return <span className="text-3xl">📄</span>;
+                                  if (item.mime_type?.startsWith("video/"))
+                                    return <video className="h-full w-full object-cover" src={url} muted preload="metadata" />;
+                                  return <img className="h-full w-full object-cover" src={url} alt={item.title} />;
+                                })()}
+                              </div>
+                              {/* Info row */}
+                              <div className="flex items-center gap-2 px-3 py-2.5 bg-white">
+                                <span className="text-sm flex-shrink-0">
+                                  {item.mime_type?.startsWith("video/") ? "🎬" : "🖼️"}
+                                </span>
+                                <p className="text-sm font-medium text-stone-800 truncate flex-1 min-w-0">
+                                  {item.title}
+                                </p>
+                                {selected && (
+                                  <span className="flex-shrink-0 w-5 h-5 rounded-full bg-[#0f6e68] flex items-center justify-center text-white text-xs font-bold">
+                                    ✓
+                                  </span>
+                                )}
+                              </div>
+                            </label>
+                          );
+                        })}
                     </div>
                   )}
+
                   {selectedContent && (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 flex items-center gap-2 text-sm text-emerald-700">
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 flex items-center gap-2 text-sm text-emerald-700">
                       <span>✓</span>
-                      <span>Selected: <strong>{selectedContent.title}</strong></span>
+                      <span>
+                        Selected: <strong>{selectedContent.title}</strong>
+                      </span>
                       <button
                         type="button"
                         className="ml-auto text-xs underline text-stone-500 hover:text-stone-700"
@@ -582,13 +591,14 @@ export function CampaignCreatePage() {
                 </div>
               )}
 
-              {/* Upload new */}
+              {/* ── Upload new ── */}
               {contentMode === "upload" && (
-                <div className="rounded-xl border-2 border-dashed border-stone-200 p-5 space-y-4 bg-stone-50">
+                <div className="rounded-xl border-2 border-dashed border-stone-200 bg-stone-50 p-5 space-y-4">
                   <div className="flex items-center gap-2">
                     <span className="text-xl">📁</span>
                     <h3 className="font-semibold text-sm text-stone-700">Upload a photo or video</h3>
                   </div>
+
                   <label className="block text-sm">
                     <span className="font-medium text-stone-600">Name this media</span>
                     <input
@@ -601,25 +611,32 @@ export function CampaignCreatePage() {
 
                   {/* Drop zone */}
                   <div
-                    className="rounded-xl border-2 border-dashed border-stone-300 bg-white p-6 text-center cursor-pointer hover:border-[#0f6e68]/60 transition-colors"
+                    className="rounded-xl border-2 border-dashed border-stone-300 bg-white overflow-hidden cursor-pointer hover:border-[#0f6e68]/60 transition-colors"
                     onClick={() => fileInputRef.current?.click()}
                   >
                     {uploadFile ? (
-                      <div className="space-y-2">
+                      <div className="flex flex-col items-center">
                         {uploadFile.type.startsWith("image/") ? (
                           <img
                             src={URL.createObjectURL(uploadFile)}
                             alt="Preview"
-                            className="mx-auto h-32 rounded-lg object-cover"
+                            className="w-full h-48 object-cover"
                           />
                         ) : (
-                          <div className="text-4xl">🎬</div>
+                          <div className="h-48 w-full flex flex-col items-center justify-center gap-2 bg-stone-50">
+                            <div className="text-4xl">🎬</div>
+                            <p className="text-sm font-medium text-stone-700">{uploadFile.name}</p>
+                          </div>
                         )}
-                        <p className="text-sm font-medium text-stone-700">{uploadFile.name}</p>
-                        <p className="text-xs text-stone-400">{(uploadFile.size / 1024).toFixed(0)} KB</p>
+                        <div className="w-full px-4 py-2 bg-stone-50 border-t border-stone-100 flex items-center justify-between">
+                          <p className="text-xs text-stone-500 truncate">{uploadFile.name}</p>
+                          <p className="text-xs text-stone-400 flex-shrink-0 ml-2">
+                            {(uploadFile.size / 1024).toFixed(0)} KB
+                          </p>
+                        </div>
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="h-36 flex flex-col items-center justify-center gap-2">
                         <div className="text-4xl">⬆️</div>
                         <p className="text-sm font-medium text-stone-600">Click to choose a file</p>
                         <p className="text-xs text-stone-400">JPG, PNG up to 5 MB · MP4 up to 16 MB</p>
@@ -650,9 +667,7 @@ export function CampaignCreatePage() {
                   >
                     {uploading ? "Uploading…" : "Upload & use this media"}
                   </button>
-                  <p className="text-xs text-stone-400">
-                    This will be saved to your media library automatically.
-                  </p>
+                  <p className="text-xs text-stone-400">This will be saved to your media library automatically.</p>
                 </div>
               )}
             </div>
@@ -699,43 +714,63 @@ export function CampaignCreatePage() {
               </div>
             )}
 
-            <div className="space-y-3">
-              {compatibleTemplates.map((t) => (
-                <label
-                  key={t.id}
-                  className={`flex cursor-pointer items-start gap-3 rounded-xl border-2 p-4 transition-all ${
-                    selectedTemplateId === t.id
-                      ? "border-[#0f6e68] bg-[#0f6e68]/5"
-                      : "border-stone-200 hover:border-[#0f6e68]/40"
-                  }`}
-                >
-                  <input
-                    className="w-auto mt-0.5 flex-shrink-0"
-                    type="radio"
-                    checked={selectedTemplateId === t.id}
-                    onChange={() => setSelectedTemplateId(t.id)}
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-sm text-stone-800 capitalize">
-                        {t.name.replace(/_/g, " ")}
-                      </span>
-                      {t.header_type !== "none" && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600">
-                          {friendlyHeaderLabel(t.header_type)} header
-                        </span>
-                      )}
-                      <span className="text-xs text-stone-400 uppercase">{t.language}</span>
-                    </div>
-                    {t.body_preview && (
-                      <p className="mt-1.5 text-xs text-stone-500 leading-relaxed line-clamp-3">{t.body_preview}</p>
+            <div className="space-y-2.5">
+              {compatibleTemplates.map((t) => {
+                const isSelected = selectedTemplateId === t.id;
+                return (
+                  <label
+                    key={t.id}
+                    className={`relative flex cursor-pointer rounded-xl border-2 p-4 transition-all duration-150 overflow-hidden ${
+                      isSelected
+                        ? "border-[#0f6e68] bg-[#0f6e68]/5 shadow-sm"
+                        : "border-stone-200 bg-white hover:border-[#0f6e68]/50 hover:bg-stone-50"
+                    }`}
+                  >
+                    {/* Hidden radio */}
+                    <input
+                      type="radio"
+                      className="sr-only"
+                      checked={isSelected}
+                      onChange={() => setSelectedTemplateId(t.id)}
+                    />
+                    {/* Left accent bar when selected */}
+                    {isSelected && (
+                      <div className="absolute left-0 top-0 bottom-0 w-1 rounded-l-xl bg-[#0f6e68]" />
                     )}
-                  </div>
-                  {selectedTemplateId === t.id && (
-                    <span className="text-[#0f6e68] text-lg flex-shrink-0">✓</span>
-                  )}
-                </label>
-              ))}
+                    {/* Content */}
+                    <div className="flex-1 min-w-0 pl-1">
+                      <div className="flex items-start gap-2 flex-wrap">
+                        <span className="font-semibold text-sm text-stone-800 capitalize break-words">
+                          {t.name.replace(/_/g, " ")}
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {t.header_type !== "none" && (
+                            <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600 whitespace-nowrap">
+                              {friendlyHeaderLabel(t.header_type)} header
+                            </span>
+                          )}
+                          <span className="text-xs text-stone-400 uppercase">{t.language}</span>
+                        </div>
+                      </div>
+                      {t.body_preview && (
+                        <p className="mt-2 text-xs text-stone-500 leading-relaxed line-clamp-3 break-words">
+                          {t.body_preview}
+                        </p>
+                      )}
+                    </div>
+                    {/* Check badge */}
+                    <div className="flex-shrink-0 ml-3 self-start">
+                      {isSelected ? (
+                        <span className="w-5 h-5 rounded-full bg-[#0f6e68] flex items-center justify-center text-white text-xs font-bold">
+                          ✓
+                        </span>
+                      ) : (
+                        <span className="w-5 h-5 rounded-full border-2 border-stone-300" />
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
             </div>
 
             {/* Small link for advanced admins */}

@@ -7,7 +7,7 @@ body {
   background: #f4f0e6;
 }
 
-input:not([type="checkbox"]),
+input:not([type="checkbox"]):not([type="radio"]),
 select,
 textarea {
   width: 100%;
