@@ -15,41 +15,63 @@ const STEPS = [
   { id: "send", label: "Send" },
 ];
 
-const CAMPAIGN_TYPES: { value: string; label: string; desc: string; icon: string; audience: string }[] = [
+// Broadcasts only. Appointment reminders go to one patient from their appointment, not through campaigns.
+const CAMPAIGN_TYPES: { value: string; label: string; desc: string; icon: string; example: string }[] = [
   {
     value: "educational",
     label: "Educational post",
     desc: "Share health tips, care guides, or post-op instructions",
     icon: "📚",
-    audience: "all_opted_in",
+    example: "5 things to know before rhinoplasty",
   },
   {
     value: "clinic_update",
     label: "Clinic update",
     desc: "New services, holiday hours, or announcements",
     icon: "🏥",
-    audience: "clinic_updates",
-  },
-  {
-    value: "appointment_reminder",
-    label: "Appointment reminder",
-    desc: "Follow-up or upcoming appointment reminders",
-    icon: "📅",
-    audience: "general_ent",
+    example: "The clinic will be closed on 20 October for Diwali.",
   },
   {
     value: "marketing",
     label: "Marketing message",
     desc: "Promotions, events, or awareness campaigns",
     icon: "📣",
-    audience: "all_opted_in",
+    example: "Free ENT check-up camp this Saturday, 10 am to 1 pm.",
   },
 ];
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+const MAX_MESSAGE_CHARS = 600;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const TEMPLATE_VARIABLE = /\{\{\s*(\d+)\s*\}\}/g;
+
+/** {{1}} is the patient's first name and {{2}} is the campaign message. */
+function templateVariableCount(body: string): number {
+  const indexes = Array.from(body.matchAll(TEMPLATE_VARIABLE), (match) => Number(match[1]));
+  return indexes.length ? Math.max(...indexes) : 0;
+}
+
+/** WhatsApp template values cannot contain line breaks, so they are sent as a single line. */
+function oneLine(text: string): string {
+  return text.split(/\s+/).filter(Boolean).join(" ");
+}
+
+function firstName(name: string | undefined): string {
+  return name?.trim().split(/\s+/)[0] || "there";
+}
+
+function renderTemplate(body: string, name: string, message: string): string {
+  const values = [name, oneLine(message)];
+  return body.replace(TEMPLATE_VARIABLE, (raw, index: string) => values[Number(index) - 1] || raw);
+}
+
+function friendlyTemplateName(name: string): string {
+  const spaced = name.replace(/_/g, " ").trim();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
 
 function validateFile(file: File): string | null {
   const mime = file.type;
@@ -122,20 +144,17 @@ function StepIndicator({ step }: { step: number }) {
 
 function WhatsAppPreview({
   campaignName,
-  messageText,
+  bodyText,
   selectedContent,
-  selectedTemplate,
   recipientCount,
 }: {
   campaignName: string;
-  messageText: string;
+  bodyText: string;
   selectedContent: ContentItem | null;
-  selectedTemplate: TemplateItem | null;
   recipientCount: number;
 }) {
   const mediaPreviewUrl = selectedContent ? mediaUrl(selectedContent.preview_url) : null;
   const isVideo = selectedContent?.mime_type?.startsWith("video/");
-  const bodyText = messageText || selectedTemplate?.body_preview || "(Message text will appear here)";
 
   return (
     <div className="mx-auto max-w-xs">
@@ -278,6 +297,10 @@ export function CampaignCreatePage() {
   const approvedTemplates = templates.filter((t) => t.status === "approved");
   const compatibleTemplates = approvedTemplates.filter((t) => isTemplateCompatible(t, attachedMediaType));
   const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) ?? null;
+  const selectedType = CAMPAIGN_TYPES.find((ct) => ct.value === campaignType) ?? null;
+  const templateNeedsMessage = selectedTemplate ? templateVariableCount(selectedTemplate.body_preview) >= 2 : false;
+  const messageMissing = templateNeedsMessage && oneLine(messageText) === "";
+  const messageUnused = selectedTemplate !== null && !templateNeedsMessage && oneLine(messageText) !== "";
 
   const eligiblePatients = patients.filter((p) => p.whatsapp_opt_in);
   const filteredPatients = eligiblePatients.filter(
@@ -289,6 +312,10 @@ export function CampaignCreatePage() {
 
   const selectedCount = selectedPatientIds.size;
   const allEligibleSelected = eligiblePatients.length > 0 && eligiblePatients.every((p) => selectedPatientIds.has(p.id));
+  const previewPatient = patients.find((p) => selectedPatientIds.has(p.id));
+  const previewBody = selectedTemplate
+    ? renderTemplate(selectedTemplate.body_preview, firstName(previewPatient?.name), messageText)
+    : "(Choose a WhatsApp message format to see the preview)";
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
@@ -354,14 +381,16 @@ export function CampaignCreatePage() {
     setBusy(true);
     setError("");
     try {
-      const type = CAMPAIGN_TYPES.find((ct) => ct.value === campaignType);
       const campaign = await api<{ id: string }>("/api/campaigns", {
         method: "POST",
         body: JSON.stringify({
           name: campaignName.trim(),
+          campaign_type: campaignType,
+          message_text: templateNeedsMessage ? messageText.trim() : null,
           content_id: selectedContentId || null,
           whatsapp_template_id: selectedTemplateId,
-          audience_type: type?.audience ?? "all_opted_in",
+          audience_type: "all_opted_in",
+          patient_ids: Array.from(selectedPatientIds),
         }),
       });
       if (mode === "now") {
@@ -385,7 +414,7 @@ export function CampaignCreatePage() {
   function canContinue(): boolean {
     if (step === 0) return campaignName.trim().length > 0 && campaignType !== "";
     if (step === 1) return true; // content is optional
-    if (step === 2) return selectedTemplateId !== "";
+    if (step === 2) return selectedTemplateId !== "" && !messageMissing;
     if (step === 3) return selectedCount > 0;
     if (step === 4) return true;
     return true;
@@ -466,21 +495,25 @@ export function CampaignCreatePage() {
             <div>
               <h2 className="font-display text-2xl text-stone-800 mb-1">Write your message</h2>
               <p className="text-sm text-stone-500">
-                Add your message text and optionally attach an image or video.
+                Write the topic or message for this {selectedType?.label.toLowerCase() ?? "campaign"}, and attach an image or
+                video if you have one. Each patient's first name is added automatically.
               </p>
             </div>
 
             {/* Message text */}
             <label className="block">
-              <span className="text-sm font-medium text-stone-700">Message text (optional)</span>
+              <span className="text-sm font-medium text-stone-700">Your message</span>
               <textarea
                 className="mt-1.5 min-h-[120px]"
-                placeholder="Type your message here… e.g. Dear patient, your post-op check-up is coming up soon."
+                placeholder={`e.g. ${selectedType?.example ?? "5 things to know before rhinoplasty"}`}
                 value={messageText}
+                maxLength={MAX_MESSAGE_CHARS}
                 onChange={(e) => setMessageText(e.target.value)}
-                rows={5}
+                rows={4}
               />
-              <span className="text-xs text-stone-400">{messageText.length} characters</span>
+              <span className="text-xs text-stone-400">
+                {messageText.length}/{MAX_MESSAGE_CHARS} characters · WhatsApp shows this as one paragraph, so line breaks become spaces.
+              </span>
             </label>
 
             {/* Media section */}
@@ -740,21 +773,30 @@ export function CampaignCreatePage() {
                     {/* Content */}
                     <div className="flex-1 min-w-0 pl-1">
                       <div className="flex items-start gap-2 flex-wrap">
-                        <span className="font-semibold text-sm text-stone-800 capitalize break-words">
-                          {t.name.replace(/_/g, " ")}
+                        <span className="font-semibold text-sm text-stone-800 break-words">
+                          {friendlyTemplateName(t.name)}
                         </span>
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {t.header_type !== "none" && (
                             <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600 whitespace-nowrap">
-                              {friendlyHeaderLabel(t.header_type)} header
+                              Needs {friendlyHeaderLabel(t.header_type).toLowerCase()}
+                            </span>
+                          )}
+                          {templateVariableCount(t.body_preview) >= 2 ? (
+                            <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
+                              Includes your message
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-stone-100 px-2 py-0.5 text-xs font-medium text-stone-500 whitespace-nowrap">
+                              Fixed wording
                             </span>
                           )}
                           <span className="text-xs text-stone-400 uppercase">{t.language}</span>
                         </div>
                       </div>
                       {t.body_preview && (
-                        <p className="mt-2 text-xs text-stone-500 leading-relaxed line-clamp-3 break-words">
-                          {t.body_preview}
+                        <p className="mt-2 text-xs text-stone-500 leading-relaxed whitespace-pre-line line-clamp-6 break-words">
+                          {renderTemplate(t.body_preview, "[First name]", messageText || "[Your message]")}
                         </p>
                       )}
                     </div>
@@ -773,17 +815,20 @@ export function CampaignCreatePage() {
               })}
             </div>
 
-            {/* Small link for advanced admins */}
-            <div className="pt-2 border-t border-stone-100">
-              <a
-                href="/templates"
-                className="text-xs text-stone-400 hover:text-stone-600 underline"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Advanced: manage WhatsApp templates →
-              </a>
-            </div>
+            {messageMissing && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                This format includes your message, but you haven't written one yet.{" "}
+                <button type="button" className="underline" onClick={() => setStep(1)}>
+                  ← Go back and write your message
+                </button>
+              </div>
+            )}
+            {messageUnused && (
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm text-stone-600">
+                This format has fixed wording, so the message you wrote will not be included. Choose a format marked
+                “Includes your message” to send it.
+              </div>
+            )}
           </div>
         )}
 
@@ -892,13 +937,19 @@ export function CampaignCreatePage() {
 
             <div className="flex flex-col md:flex-row gap-8 items-start">
               {/* WhatsApp mock */}
-              <WhatsAppPreview
-                campaignName={campaignName}
-                messageText={messageText}
-                selectedContent={selectedContent}
-                selectedTemplate={selectedTemplate}
-                recipientCount={selectedCount}
-              />
+              <div>
+                <WhatsAppPreview
+                  campaignName={campaignName}
+                  bodyText={previewBody}
+                  selectedContent={selectedContent}
+                  recipientCount={selectedCount}
+                />
+                {previewPatient && (
+                  <p className="mt-2 text-center text-xs text-stone-400">
+                    Shown as {previewPatient.name} will see it. Each patient sees their own first name.
+                  </p>
+                )}
+              </div>
 
               {/* Summary */}
               <div className="flex-1 space-y-4">
@@ -912,7 +963,7 @@ export function CampaignCreatePage() {
                     {
                       icon: "📣",
                       label: "Type",
-                      value: CAMPAIGN_TYPES.find((ct) => ct.value === campaignType)?.label ?? "—",
+                      value: selectedType?.label ?? "—",
                     },
                     {
                       icon: selectedContent?.mime_type?.startsWith("video/") ? "🎬" : "🖼️",
@@ -926,7 +977,7 @@ export function CampaignCreatePage() {
                     {
                       icon: "💬",
                       label: "Message format",
-                      value: selectedTemplate ? selectedTemplate.name.replace(/_/g, " ") : "None selected",
+                      value: selectedTemplate ? friendlyTemplateName(selectedTemplate.name) : "None selected",
                     },
                     {
                       icon: "👥",
@@ -985,7 +1036,7 @@ export function CampaignCreatePage() {
                 <div>
                   <p className="text-xs text-stone-400 font-medium uppercase tracking-wide">Message type</p>
                   <p className="font-semibold text-stone-800 mt-0.5 capitalize">
-                    {selectedTemplate ? selectedTemplate.name.replace(/_/g, " ") : "—"}
+                    {selectedTemplate ? friendlyTemplateName(selectedTemplate.name) : "—"}
                   </p>
                 </div>
               </div>

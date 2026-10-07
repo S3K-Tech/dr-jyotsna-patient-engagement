@@ -47,6 +47,8 @@ export type TemplateItem = {
 export type Campaign = {
   id: string;
   name: string;
+  campaign_type: string;
+  message_text: string | null;
   content_id: string | null;
   whatsapp_template_id: string | null;
   audience_type: string;
@@ -137,7 +139,15 @@ export const ATTENTION_REASONS: Record<string, string> = {
   human_requested: "Patient requested human assistance",
   faq_not_found: "FAQ not found",
   appointment_request: "Appointment request",
+  medical_question: "Personal medical question",
+  emergency: "Possible emergency",
   other: "Other",
+};
+
+export const CAMPAIGN_TYPE_LABELS: Record<string, string> = {
+  educational: "Educational post",
+  clinic_update: "Clinic update",
+  marketing: "Marketing message",
 };
 
 export type Overview = {

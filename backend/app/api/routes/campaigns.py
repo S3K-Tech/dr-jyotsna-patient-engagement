@@ -25,6 +25,8 @@ def _detail(db: Session, campaign: Campaign) -> CampaignDetail:
     return CampaignDetail(
         id=campaign.id,
         name=campaign.name,
+        campaign_type=campaign.campaign_type,
+        message_text=campaign.message_text,
         content_id=campaign.content_id,
         whatsapp_template_id=campaign.whatsapp_template_id,
         audience_type=campaign.audience_type,
@@ -74,6 +76,9 @@ def post_campaign(
             whatsapp_template_id=body.whatsapp_template_id,
             audience_type=body.audience_type.value,
             actor_id=user.id,
+            campaign_type=body.campaign_type.value,
+            message_text=body.message_text,
+            patient_ids=body.patient_ids,
         )
     except CampaignError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

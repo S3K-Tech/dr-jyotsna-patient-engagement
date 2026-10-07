@@ -95,9 +95,10 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
         return TurnPlan(parts=[_other_menu(by_slug)])
     if match.kind == "personal":
         return TurnPlan(
-            parts=[_choice_buttons(_personal_text(match.topic), include_view=True)],
+            parts=[OutPart(body=_personal_text(match.topic))],
+            set_status="pending_human",
             attention=True,
-            attention_reason="other",
+            attention_reason="medical_question",
             auto_resolved=False,
         )
     if match.kind == "emergency":
@@ -105,7 +106,7 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
             parts=[OutPart(body=EMERGENCY_TEXT)],
             set_status="pending_human",
             attention=True,
-            attention_reason="other",
+            attention_reason="emergency",
             auto_resolved=False,
         )
     if match.kind == "handoff":
@@ -133,16 +134,21 @@ def _no_match() -> TurnPlan:
     )
 
 
+PERSONAL_HANDOFF = (
+    "We've passed your question to the clinic team, and someone will get back to you. "
+    "If your symptoms are severe or getting worse, please contact the clinic or local emergency services directly."
+)
+
+
 def _personal_text(topic: str | None) -> str:
     if topic:
         return (
             f"I can share general information about {topic}, but only a clinical assessment "
-            "can determine whether you have one.\n\n"
-            "Would you like to speak with the clinic?"
+            f"can answer a personal medical question like this.\n\n{PERSONAL_HANDOFF}"
         )
     return (
         "I can share general information, but only a clinical assessment can answer a personal medical question.\n\n"
-        "Would you like to speak with the clinic?"
+        f"{PERSONAL_HANDOFF}"
     )
 
 

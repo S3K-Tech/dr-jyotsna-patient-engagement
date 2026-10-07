@@ -54,7 +54,11 @@ def create_faq(db: Session, data: dict) -> Faq:
     return faq
 
 
+REVIEWED_FIELDS = ("category", "question", "short_label", "answer", "keywords", "follow_up_slugs")
+
+
 def update_faq(db: Session, faq: Faq, data: dict) -> Faq:
+    edited_wording = any(data.get(field) is not None for field in REVIEWED_FIELDS)
     if "category" in data and data["category"] is not None:
         faq.category = data["category"]
     if "question" in data and data["question"] is not None:
@@ -71,7 +75,8 @@ def update_faq(db: Session, faq: Faq, data: dict) -> Faq:
         faq.active = bool(data["active"])
     if "follow_up_slugs" in data and data["follow_up_slugs"] is not None:
         faq.follow_up_slugs = _clean_follow_ups(db, data["follow_up_slugs"], faq.slug)
-    faq.needs_review = False
+    if edited_wording:
+        faq.needs_review = False
     db.commit()
     db.refresh(faq)
     return faq

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { PageHeader, StatusBadge, percent } from "../components/Layout";
 import { api } from "../services/api";
-import type { Campaign } from "../types";
+import { CAMPAIGN_TYPE_LABELS, type Campaign } from "../types";
 
 export function CampaignDetailPage() {
   const { id } = useParams();
@@ -33,6 +33,10 @@ export function CampaignDetailPage() {
   return (
     <div>
       <PageHeader title={campaign.name} action={<StatusBadge value={campaign.status} />} />
+      <p className="mb-2 text-sm text-ink/70">{CAMPAIGN_TYPE_LABELS[campaign.campaign_type] ?? "Campaign"}</p>
+      {campaign.message_text && (
+        <p className="mb-4 max-w-2xl rounded-xl bg-white/70 px-4 py-3 text-sm text-ink/80">“{campaign.message_text}”</p>
+      )}
       {campaign.failure_reason && <p className="mb-4 text-clay">{campaign.failure_reason}</p>}
       <div className="grid gap-4 sm:grid-cols-3">
         {stats.map(([label, value]) => (

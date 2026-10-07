@@ -39,7 +39,7 @@ _PERSONAL = re.compile(
     r"\bcan i take\b|"
     r"\bdo i have\b|"
     r"\bdo i need\b|"
-    r"\bam i a candidate\b|"
+    r"\bam i (?:a )?(?:good |suitable |right )?candidate\b|"
     r"\bis it safe for me\b|"
     r"\bfor my (case|nose|septum|condition)\b|"
     r"\bmy (scan|report|symptoms|condition|surgery|nose|septum)\b|"

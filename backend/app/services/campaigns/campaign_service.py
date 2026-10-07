@@ -22,6 +22,7 @@ from app.models.conversation import Conversation, ConversationMessage
 from app.models.enums import (
     AudienceType,
     CampaignStatus,
+    CampaignType,
     ConversationStatus,
     DeliveryStatus,
     MessageDirection,
@@ -36,7 +37,13 @@ from app.services.audit import write_audit
 from app.services.content.storage import get_storage
 from app.services.patients.patient_service import eligible_patients_query
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
-from app.services.whatsapp.template_payload import build_template_components
+from app.services.whatsapp.template_payload import (
+    body_variable_count,
+    build_template_components,
+    render_body,
+    template_body_text,
+    template_header_format,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,13 +64,29 @@ def create_campaign(
     whatsapp_template_id: str,
     audience_type: str,
     actor_id: str,
+    campaign_type: str = CampaignType.educational.value,
+    message_text: str | None = None,
+    patient_ids: list[str] | None = None,
 ) -> Campaign:
     _validate_audience(audience_type)
+    if campaign_type not in {item.value for item in CampaignType}:
+        raise CampaignError(
+            "Unknown campaign type. Appointment reminders are sent to one patient, not as a campaign."
+        )
     template = _approved_or_known_template(db, whatsapp_template_id)
-    if content_id is not None and db.get(Content, content_id) is None:
-        raise CampaignError("Content was not found.", 404)
+    content = None
+    if content_id is not None:
+        content = db.get(Content, content_id)
+        if content is None:
+            raise CampaignError("Content was not found.", 404)
+    message = (message_text or "").strip() or None
+    _validate_template_fit(template, content, message)
+    selected = _validate_selected_patients(db, patient_ids) if patient_ids is not None else None
     campaign = Campaign(
         name=name.strip(),
+        campaign_type=campaign_type,
+        message_text=message,
+        selected_patient_ids=selected,
         content_id=content_id,
         whatsapp_template_id=template.id,
         audience_type=audience_type,
@@ -78,7 +101,12 @@ def create_campaign(
         entity_type="campaign",
         entity_id=campaign.id,
         actor_id=actor_id,
-        details={"name": campaign.name, "audience_type": audience_type},
+        details={
+            "name": campaign.name,
+            "campaign_type": campaign_type,
+            "audience_type": audience_type,
+            "selected_patients": len(selected) if selected is not None else None,
+        },
     )
     db.commit()
     db.refresh(campaign)
@@ -164,7 +192,7 @@ def send_campaign(db: Session, campaign_id: str) -> None:
         db.commit()
 
         content = db.get(Content, campaign.content_id) if campaign.content_id else None
-        patients = eligible_patients_query(db, campaign.audience_type).all()
+        patients = campaign_patients_query(db, campaign).all()
         settings = get_settings()
         whatsapp = MetaWhatsAppService(settings)
         storage = get_storage(settings)
@@ -177,6 +205,13 @@ def send_campaign(db: Session, campaign_id: str) -> None:
         _finalize(db, campaign)
     finally:
         _unlock(db, lock_key)
+
+
+def campaign_patients_query(db: Session, campaign: Campaign):
+    if campaign.selected_patient_ids is None:
+        return eligible_patients_query(db, campaign.audience_type)
+    ids = [str(item) for item in campaign.selected_patient_ids]
+    return eligible_patients_query(db, AudienceType.all_opted_in.value).filter(Patient.id.in_(ids))
 
 
 def audience_count(db: Session, audience_type: str) -> int:
@@ -308,7 +343,7 @@ def _send_to_patient(
             campaign_id=campaign.id,
             direction=MessageDirection.outbound.value,
             message_type=MessageType.template.value,
-            content=template.body_preview or template.name,
+            content=_rendered_text(template, patient, campaign.message_text),
             status=DeliveryStatus.pending.value,
             idempotency_key=key,
         )
@@ -318,7 +353,7 @@ def _send_to_patient(
         db.commit()
 
     try:
-        components = build_template_components(template, patient, content, storage)
+        components = build_template_components(template, patient, content, storage, campaign.message_text)
         sent = whatsapp.send_template(
             to_e164=patient.phone_number,
             template_name=template.name,
@@ -414,6 +449,51 @@ def _mirror_message(recipient: CampaignRecipient, message: Message) -> None:
     recipient.read_at = message.read_at
     recipient.failed_at = message.failed_at
     recipient.error_message = message.error_message
+
+
+def _rendered_text(template: WhatsAppTemplate, patient: Patient, message_text: str | None) -> str:
+    try:
+        return render_body(template, patient.name, message_text) or template.name
+    except MetaAPIError:
+        return template.body_preview or template.name
+
+
+def _validate_template_fit(template: WhatsAppTemplate, content: Content | None, message_text: str | None) -> None:
+    try:
+        variables = body_variable_count(template_body_text(template))
+    except MetaAPIError as exc:
+        raise CampaignError(str(exc)) from exc
+    if variables >= 2 and not message_text:
+        raise CampaignError("This WhatsApp message format includes your campaign message. Write the message text.")
+    header = template_header_format(template)
+    if header is None:
+        return
+    if content is None or not content.storage_key:
+        raise CampaignError(f"This WhatsApp message format needs an attached {header.lower()}.")
+    mime = (content.mime_type or "").lower()
+    if header == "IMAGE" and not mime.startswith("image/"):
+        raise CampaignError("This WhatsApp message format needs an image. Attach an image instead.")
+    if header == "VIDEO" and not mime.startswith("video/"):
+        raise CampaignError("This WhatsApp message format needs a video. Attach a video instead.")
+
+
+def _validate_selected_patients(db: Session, patient_ids: list[str]) -> list[str]:
+    wanted = list(dict.fromkeys(str(item) for item in patient_ids if str(item).strip()))
+    if not wanted:
+        raise CampaignError("Choose at least one patient.")
+    eligible = {
+        row[0]
+        for row in eligible_patients_query(db, AudienceType.all_opted_in.value)
+        .filter(Patient.id.in_(wanted))
+        .with_entities(Patient.id)
+        .all()
+    }
+    skipped = [item for item in wanted if item not in eligible]
+    if skipped:
+        raise CampaignError(
+            f"{len(skipped)} selected patient(s) do not have an active WhatsApp opt-in. Remove them and try again."
+        )
+    return wanted
 
 
 def _require_sendable_template(db: Session, campaign: Campaign) -> WhatsAppTemplate:

@@ -53,6 +53,8 @@ REASON_LABELS = {
     AttentionReason.human_requested.value: "Patient requested human assistance",
     AttentionReason.faq_not_found.value: "FAQ not found",
     AttentionReason.appointment_request.value: "Appointment request",
+    AttentionReason.medical_question.value: "Personal medical question",
+    AttentionReason.emergency.value: "Possible emergency",
     AttentionReason.other.value: "Other",
 }
 

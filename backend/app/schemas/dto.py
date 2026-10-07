@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.enums import AudienceType, ContentCategory, FaqCategory, TemplateStatus
+from app.models.enums import AudienceType, CampaignType, ContentCategory, FaqCategory, TemplateStatus
 
 
 def _email(value: str) -> str:
@@ -197,9 +197,12 @@ class TemplateRead(BaseModel):
 
 class CampaignCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    campaign_type: CampaignType = CampaignType.educational
+    message_text: str | None = Field(default=None, max_length=600)
     content_id: str | None = None
     whatsapp_template_id: str
-    audience_type: AudienceType
+    audience_type: AudienceType = AudienceType.all_opted_in
+    patient_ids: list[str] | None = None
 
 
 class CampaignSchedule(BaseModel):
@@ -209,6 +212,8 @@ class CampaignSchedule(BaseModel):
 class CampaignRead(BaseModel):
     id: str
     name: str
+    campaign_type: str
+    message_text: str | None
     content_id: str | None
     whatsapp_template_id: str | None
     audience_type: str

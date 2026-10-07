@@ -38,11 +38,21 @@ def test_typed_faq_id_matches():
 def test_personal_medical_question_is_not_answered_as_fact():
     plan = plan_turn("Do I have a deviated septum?", None, FAQS)
     body = plan.parts[0].body
-    assert plan.attention_reason == "other"
+    assert plan.attention_reason == "medical_question"
     assert "deviated septum" in body
     assert "only a clinical assessment" in body
     assert "A deviated septum means" not in body
-    assert plan.set_status is None
+    assert "yes" not in body.lower().split()
+    assert plan.set_status == "pending_human"
+    assert "passed your question to the clinic team" in body
+
+
+def test_personal_suitability_and_medication_questions_go_to_the_clinic():
+    for text in ("Am I a good candidate for rhinoplasty?", "Which medicine should I take for my sinus?"):
+        plan = plan_turn(text, None, FAQS)
+        assert plan.set_status == "pending_human", text
+        assert plan.attention_reason == "medical_question", text
+        assert plan.auto_resolved is False, text
 
 
 def test_unknown_question_offers_the_clinic():
@@ -175,6 +185,91 @@ def test_unmatched_question_lands_in_needs_attention(client: TestClient, auth_he
     assert item["patient_name"] == "Rachy"
     assert item["reason_label"] == "Patient requested human assistance"
     assert "my case" in item["last_message"]
+
+
+def test_whatsapp_hi_to_answer_to_handoff_journey(client: TestClient, auth_header, monkeypatch):
+    sent: list[dict] = []
+
+    def record(self, **kwargs):
+        sent.append(kwargs)
+        return SentMessage(whatsapp_message_id=f"wamid.journey.{len(sent)}")
+
+    monkeypatch.setattr("app.services.conversations.conversation_service.MetaWhatsAppService.send_text", record)
+    monkeypatch.setattr("app.services.conversations.conversation_service.MetaWhatsAppService.send_interactive", record)
+    phone = "14155550009"
+
+    def post(message_id: str, text: str, interactive: dict | None = None) -> None:
+        raw = _payload(phone, message_id, text, interactive)
+        response = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
+        assert response.status_code == 200, response.text
+
+    post("wamid.j1", "Hi")
+    welcome = sent[-1]
+    assert welcome["body"].startswith("Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋")
+    assert "How can we help you today?" in welcome["body"]
+    assert welcome["kind"] == "list"
+    welcome_rows = [row["title"] for section in welcome["sections"] for row in section["rows"]]
+    assert welcome_rows == [
+        "What is rhinoplasty?",
+        "Who is a good candidate?",
+        "What is recovery like?",
+        "How consultation works",
+        "ENT treatments",
+        "Other question",
+    ]
+
+    post("wamid.j2", "", {"type": "list_reply", "list_reply": {"id": "faq:what_is_rhinoplasty", "title": "What is rhinoplasty?"}})
+    answer, follow_up = sent[-2], sent[-1]
+    assert answer["body"].startswith("Rhinoplasty is a surgical procedure")
+    assert follow_up["body"] == "Would you like to know more?"
+    follow_rows = [row["title"] for section in follow_up["sections"] for row in section["rows"]]
+    assert "Ask another question" in follow_rows
+    assert "Talk to the clinic" in follow_rows
+
+    post("wamid.j3", "Tell me about nose surgery")
+    assert sent[-2]["body"].startswith("Rhinoplasty is a surgical procedure")
+
+    overview = client.get("/api/conversations/overview", headers=auth_header).json()
+    assert overview["needs_attention"] == 0
+    assert overview["resolved_automatically"] == 1
+
+    post("wamid.j4", "", {"type": "button_reply", "button_reply": {"id": "action:talk", "title": "Talk to the clinic"}})
+    assert "passed your request" in sent[-1]["body"]
+    count_after_handoff = len(sent)
+
+    post("wamid.j5", "Hello?")
+    assert len(sent) == count_after_handoff
+
+    overview = client.get("/api/conversations/overview", headers=auth_header).json()
+    assert overview["needs_attention"] == 1
+    assert overview["human_conversations"] == 1
+    item = overview["attention_items"][0]
+    assert item["reason_label"] == "Patient requested human assistance"
+    assert item["status"] == "pending_human"
+    assert item["patient_phone"] == "+14155550009"
+
+
+def test_diagnosis_question_lands_in_needs_attention(client: TestClient, auth_header, monkeypatch):
+    _mock_sends(monkeypatch)
+    raw = _payload("14155550010", "wamid.in.dx", "Do I have a deviated septum?")
+    response = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
+    assert response.status_code == 200, response.text
+    body = client.get("/api/conversations/overview", headers=auth_header).json()
+    assert body["needs_attention"] == 1
+    assert body["human_conversations"] == 1
+    assert body["attention_items"][0]["reason_label"] == "Personal medical question"
+
+
+def test_turning_faq_off_keeps_needs_review(client: TestClient, auth_header):
+    faqs = client.get("/api/faqs", headers=auth_header).json()
+    assert len(faqs) == 14
+    assert all(item["needs_review"] for item in faqs)
+    target = faqs[0]
+    toggled = client.patch(f"/api/faqs/{target['id']}", headers=auth_header, json={"active": False})
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["needs_review"] is True
+    edited = client.patch(f"/api/faqs/{target['id']}", headers=auth_header, json={"answer": "Clinic-approved answer."})
+    assert edited.json()["needs_review"] is False
 
 
 def test_button_selection_uses_the_saved_answer(client: TestClient, auth_header, monkeypatch):

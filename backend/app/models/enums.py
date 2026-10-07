@@ -43,6 +43,14 @@ class MediaType(StrEnum):
     flyer = "flyer"
 
 
+class CampaignType(StrEnum):
+    """Broadcast kinds only. Appointment reminders belong to an individual patient workflow."""
+
+    educational = "educational"
+    clinic_update = "clinic_update"
+    marketing = "marketing"
+
+
 class CampaignStatus(StrEnum):
     draft = "draft"
     scheduled = "scheduled"
@@ -85,6 +93,8 @@ class AttentionReason(StrEnum):
     human_requested = "human_requested"
     faq_not_found = "faq_not_found"
     appointment_request = "appointment_request"
+    medical_question = "medical_question"
+    emergency = "emergency"
     other = "other"
 
 

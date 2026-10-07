@@ -1,16 +1,22 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utcnow
-from app.models.enums import AudienceType, CampaignStatus, DeliveryStatus
+from app.models.enums import AudienceType, CampaignStatus, CampaignType, DeliveryStatus
 
 
 class Campaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A broadcast to many opted-in patients. Appointment reminders are per-patient and do not use this table."""
+
     __tablename__ = "campaigns"
 
     name: Mapped[str] = mapped_column(String(255))
+    campaign_type: Mapped[str] = mapped_column(String(32), default=CampaignType.educational.value)
+    message_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # None means "everyone in audience_type"; a list limits the send to those patients (opt-in is still re-checked).
+    selected_patient_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
     content_id: Mapped[str | None] = mapped_column(ForeignKey("contents.id"), nullable=True)
     whatsapp_template_id: Mapped[str | None] = mapped_column(
         ForeignKey("whatsapp_templates.id"),
