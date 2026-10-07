@@ -1,7 +1,8 @@
 """Starter FAQ copy.
 
-These answers are placeholders for the clinic to review. They are general
-information only and must not be treated as a diagnosis or a personal plan.
+Every starter is seeded as needing review, so none reaches patients until an
+admin approves it. Clinic-specific answers (address, timings, phone) are blank
+on purpose and must be written by the clinic.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ class StarterFaq:
     display_order: int
     follow_up_slugs: tuple[str, ...]
     active: bool = True
+    needs_review: bool = True
 
 
 STARTER_FAQS: tuple[StarterFaq, ...] = (
@@ -177,10 +179,7 @@ STARTER_FAQS: tuple[StarterFaq, ...] = (
         category="clinic",
         question="Where is the clinic?",
         short_label="Where is the clinic?",
-        answer=(
-            "The clinic address still needs to be added to this answer. "
-            "Please ask the clinic team and they will share the current address and directions."
-        ),
+        answer="",
         keywords=("where is the clinic", "clinic address", "clinic location", "directions to the clinic"),
         display_order=10,
         follow_up_slugs=("clinic_timings", "clinic_contact"),
@@ -190,10 +189,7 @@ STARTER_FAQS: tuple[StarterFaq, ...] = (
         category="clinic",
         question="What are the clinic timings?",
         short_label="Clinic timings",
-        answer=(
-            "Clinic timings still need to be added to this answer. "
-            "Please contact the clinic and the team will confirm the current hours."
-        ),
+        answer="",
         keywords=("clinic timings", "clinic hours", "opening hours", "what are your hours"),
         display_order=20,
         follow_up_slugs=("book_appointment", "clinic_contact"),
@@ -203,23 +199,11 @@ STARTER_FAQS: tuple[StarterFaq, ...] = (
         category="clinic",
         question="How can I contact the clinic?",
         short_label="Contact the clinic",
-        answer=(
-            "The clinic phone number still needs to be added to this answer. "
-            "You can keep chatting here, or ask to speak with the clinic team."
-        ),
+        answer="",
         keywords=("contact the clinic", "phone number", "how can i contact", "call the clinic"),
         display_order=30,
         follow_up_slugs=("book_appointment", "clinic_location"),
     ),
-)
-
-
-WELCOME_MENU: tuple[tuple[str, str], ...] = (
-    ("what_is_rhinoplasty", "What is rhinoplasty?"),
-    ("good_candidate", "Who is a good candidate?"),
-    ("recovery", "What is recovery like?"),
-    ("consultation", "How consultation works"),
-    ("ent_conditions", "ENT treatments"),
 )
 
 

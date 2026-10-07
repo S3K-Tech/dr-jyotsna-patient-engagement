@@ -15,6 +15,56 @@ textarea {
   background: white;
   border-radius: 0.7rem;
   padding: 0.7rem 0.8rem;
+  transition: border-color 120ms ease, outline-color 120ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid #0f6e68;
+  outline-offset: 1px;
+  border-color: #0f6e68;
+}
+
+input.is-set,
+select.is-set {
+  border-color: #0f6e68;
+}
+
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid #0f6e68;
+  outline-offset: 2px;
+}
+
+button,
+a.primary,
+a.secondary {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, filter 120ms ease, transform 80ms ease, opacity 120ms ease;
+}
+
+button:active:not(:disabled),
+a.primary:active,
+a.secondary:active {
+  transform: translateY(1px);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+button:focus-visible,
+a.primary:focus-visible,
+a.secondary:focus-visible {
+  outline: 2px solid #0f6e68;
+  outline-offset: 2px;
+}
+
+aside button:focus-visible,
+aside a:focus-visible {
+  outline: none;
 }
 
 button.primary,
@@ -28,12 +78,32 @@ a.primary {
   text-decoration: none;
 }
 
+button.primary:hover:not(:disabled),
+a.primary:hover {
+  background: #0c5c57;
+}
+
+button.primary:active:not(:disabled),
+a.primary:active {
+  background: #0a504c;
+}
+
 button.secondary,
 a.secondary {
   border: 1px solid #d9d0c2;
   background: white;
   border-radius: 999px;
   padding: 0.7rem 1.1rem;
+}
+
+button.secondary:hover:not(:disabled),
+a.secondary:hover {
+  background: #f7f4ee;
+}
+
+button.secondary:active:not(:disabled),
+a.secondary:active {
+  background: #efe8dc;
 }
 
 .panel {

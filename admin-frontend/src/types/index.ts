@@ -78,6 +78,7 @@ export type Conversation = {
   updated_at: string;
   last_message_at: string | null;
   last_inbound_at: string | null;
+  last_patient_message: string;
   messages: Array<{
     id: string;
     sender: string;
@@ -104,6 +105,7 @@ export type ConversationOverview = {
   resolved_automatically: number;
   needs_attention: number;
   human_conversations: number;
+  resolved: number;
   attention_items: AttentionItem[];
 };
 
@@ -119,9 +121,13 @@ export type FaqItem = {
   active: boolean;
   follow_up_slugs: string[];
   needs_review: boolean;
+  answer_status: FaqAnswerStatus;
+  shown_to_patients: boolean;
   created_at: string;
   updated_at: string;
 };
+
+export type FaqAnswerStatus = "needs_answer" | "needs_review" | "approved";
 
 export type FaqPreview = {
   messages: Array<{ body: string; options: string[] }>;

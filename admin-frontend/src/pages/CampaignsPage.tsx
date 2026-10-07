@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { PageHeader, StatusBadge, when } from "../components/Layout";
+import { LoadingRow, PageHeader, StatusBadge, when } from "../components/Layout";
 import { api } from "../services/api";
 import { AUDIENCES, labelFor, type Campaign } from "../types";
 
 export function CampaignsPage() {
   const [items, setItems] = useState<Campaign[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api<Campaign[]>("/api/campaigns").then(setItems).catch((err: Error) => setError(err.message));
+    api<Campaign[]>("/api/campaigns")
+      .then(setItems)
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
   }, []);
 
   return (
@@ -27,6 +31,7 @@ export function CampaignsPage() {
             </tr>
           </thead>
           <tbody>
+            {loading && <LoadingRow cols={4} label="Loading campaigns…" />}
             {items.map((campaign) => (
               <tr key={campaign.id} className="border-t border-line">
                 <td className="px-4 py-3"><Link className="underline" to={`/campaigns/${campaign.id}`}>{campaign.name}</Link></td>
@@ -35,7 +40,7 @@ export function CampaignsPage() {
                 <td>{when(campaign.scheduled_at)}</td>
               </tr>
             ))}
-            {items.length === 0 && <tr><td className="px-4 py-6 text-ink/60" colSpan={4}>No campaigns yet.</td></tr>}
+            {!loading && items.length === 0 && <tr><td className="px-4 py-6 text-ink/60" colSpan={4}>No campaigns yet.</td></tr>}
           </tbody>
         </table>
       </div>

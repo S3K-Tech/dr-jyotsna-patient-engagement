@@ -409,18 +409,44 @@ def list_conversations(
     if status:
         query = query.filter(Conversation.status == status)
     if kind == "faq":
-        query = query.filter(Conversation.faq_assisted.is_(True))
+        query = _routine_faq(query)
     elif kind == "attention":
         query = query.filter(Conversation.attention_required.is_(True))
     elif kind == "human":
         query = query.filter(Conversation.status == ConversationStatus.pending_human.value)
+    elif kind == "resolved":
+        query = query.filter(Conversation.status == ConversationStatus.resolved.value)
     total = query.count()
     rows = query.order_by(Conversation.updated_at.desc())
     return rows.offset(offset).limit(limit).all(), total
 
 
+def _routine_faq(query):
+    """Conversations the FAQ assistant handled on its own and nobody needs to look at."""
+    return query.filter(
+        Conversation.faq_assisted.is_(True),
+        Conversation.attention_required.is_(False),
+        Conversation.status == ConversationStatus.open.value,
+    )
+
+
+def last_patient_message(db: Session, conversation_id: str) -> ConversationMessage | None:
+    return (
+        db.query(ConversationMessage)
+        .filter(
+            ConversationMessage.conversation_id == conversation_id,
+            ConversationMessage.sender == MessageSender.patient.value,
+        )
+        .order_by(ConversationMessage.created_at.desc())
+        .first()
+    )
+
+
 def conversation_overview(db: Session) -> dict:
-    faq_conversations = db.query(Conversation).filter(Conversation.faq_assisted.is_(True)).count()
+    faq_conversations = _routine_faq(db.query(Conversation)).count()
+    resolved = (
+        db.query(Conversation).filter(Conversation.status == ConversationStatus.resolved.value).count()
+    )
     resolved_automatically = (
         db.query(Conversation)
         .filter(
@@ -446,15 +472,7 @@ def conversation_overview(db: Session) -> dict:
     items = []
     for conversation in waiting:
         patient = db.get(Patient, conversation.patient_id)
-        last = (
-            db.query(ConversationMessage)
-            .filter(
-                ConversationMessage.conversation_id == conversation.id,
-                ConversationMessage.sender == MessageSender.patient.value,
-            )
-            .order_by(ConversationMessage.created_at.desc())
-            .first()
-        )
+        last = last_patient_message(db, conversation.id)
         reason = conversation.attention_reason
         items.append(
             {
@@ -473,6 +491,7 @@ def conversation_overview(db: Session) -> dict:
         "resolved_automatically": resolved_automatically,
         "needs_attention": needs_attention,
         "human_conversations": human_conversations,
+        "resolved": resolved,
         "attention_items": items,
     }
 

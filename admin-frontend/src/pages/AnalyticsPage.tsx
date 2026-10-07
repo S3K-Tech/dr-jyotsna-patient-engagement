@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { PageHeader, percent } from "../components/Layout";
+import { LoadingBlock, PageHeader, percent } from "../components/Layout";
 import { api } from "../services/api";
 import { AUDIENCES, labelFor, type Overview } from "../types";
 
@@ -16,7 +16,9 @@ export function AnalyticsPage() {
     <div>
       <PageHeader title="Analytics" />
       {error && <p className="mb-4 text-clay">{error}</p>}
+      {!data && !error && <LoadingBlock label="Loading analytics…" />}
       {data && (
+      <>
         <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {[
             ["Messages sent", String(data.messages_sent)],
@@ -30,7 +32,6 @@ export function AnalyticsPage() {
             </article>
           ))}
         </div>
-      )}
       <div className="panel overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="text-ink/60">
@@ -59,6 +60,8 @@ export function AnalyticsPage() {
           </tbody>
         </table>
       </div>
+      </>
+      )}
     </div>
   );
 }

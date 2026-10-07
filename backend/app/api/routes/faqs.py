@@ -7,9 +7,22 @@ from app.models.admin_user import AdminUser
 from app.models.faq import Faq
 from app.schemas.dto import FaqPreview, FaqPreviewMessage, FaqRead, FaqReorder, FaqUpdate, FaqWrite
 from app.services.faq.faq_service import FaqError, create_faq, delete_faq, get_faq, list_faqs, reorder_faqs, update_faq
-from app.services.faq.flow import preview_faq
+from app.services.faq.flow import OutPart, patient_ready, preview_faq, welcome_parts
+from app.services.faq.matching import answer_status, is_patient_ready
 
 router = APIRouter()
+
+
+def _preview(parts: list[OutPart]) -> FaqPreview:
+    return FaqPreview(
+        messages=[
+            FaqPreviewMessage(
+                body=part.body,
+                options=[row.title for section in part.sections for row in section.rows],
+            )
+            for part in parts
+        ]
+    )
 
 
 def _read(row: Faq) -> FaqRead:
@@ -25,6 +38,8 @@ def _read(row: Faq) -> FaqRead:
         active=row.active,
         follow_up_slugs=list(row.follow_up_slugs or []),
         needs_review=row.needs_review,
+        answer_status=answer_status(row),
+        shown_to_patients=is_patient_ready(row),
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -64,6 +79,14 @@ def post_reorder(
     return [_read(row) for row in rows]
 
 
+@router.get("/welcome-preview", response_model=FaqPreview)
+def welcome_preview(
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> FaqPreview:
+    return _preview(welcome_parts(patient_ready(list_faqs(db))))
+
+
 @router.get("/{faq_id}", response_model=FaqRead)
 def get_one(
     faq_id: str,
@@ -85,16 +108,7 @@ def preview(
     faq = get_faq(db, faq_id)
     if faq is None:
         raise HTTPException(status_code=404, detail="That question was not found")
-    parts = preview_faq(faq, list_faqs(db))
-    return FaqPreview(
-        messages=[
-            FaqPreviewMessage(
-                body=part.body,
-                options=[row.title for section in part.sections for row in section.rows],
-            )
-            for part in parts
-        ]
-    )
+    return _preview(preview_faq(faq, list_faqs(db)))
 
 
 @router.patch("/{faq_id}", response_model=FaqRead)

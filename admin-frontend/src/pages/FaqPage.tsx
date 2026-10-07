@@ -1,7 +1,7 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import { PageHeader } from "../components/Layout";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { PageHeader, LoadingBlock } from "../components/Layout";
 import { api } from "../services/api";
-import { FAQ_CATEGORIES, labelFor, type FaqItem, type FaqPreview } from "../types";
+import { FAQ_CATEGORIES, labelFor, type FaqAnswerStatus, type FaqItem, type FaqPreview } from "../types";
 
 const emptyForm = {
   category: "rhinoplasty",
@@ -11,81 +11,124 @@ const emptyForm = {
   keywords: "",
   follow_up_slugs: [] as string[],
   active: true,
+  approved: false,
 };
+
+type Filter = "all" | "shown" | "needs_answer" | "needs_review" | "off";
+
+const FILTERS: Array<[Filter, string]> = [
+  ["all", "All"],
+  ["shown", "Shown on WhatsApp"],
+  ["needs_answer", "Needs answer"],
+  ["needs_review", "Needs review"],
+  ["off", "Turned off"],
+];
+
+const STATUS_BADGE: Record<FaqAnswerStatus, [string, string]> = {
+  needs_answer: ["Needs answer", "bg-rose-100 text-rose-900"],
+  needs_review: ["Needs review", "bg-amber-100 text-amber-950"],
+  approved: ["Approved", "bg-emerald-100 text-emerald-900"],
+};
+
+function matchesFilter(item: FaqItem, filter: Filter) {
+  if (filter === "shown") return item.shown_to_patients;
+  if (filter === "needs_answer") return item.answer_status === "needs_answer";
+  if (filter === "needs_review") return item.answer_status === "needs_review";
+  if (filter === "off") return !item.active;
+  return true;
+}
+
+function hiddenReason(item: FaqItem) {
+  if (item.answer_status === "needs_answer") return "Hidden from WhatsApp until an answer is written and approved";
+  if (item.answer_status === "needs_review") return "Hidden from WhatsApp until approved";
+  if (!item.active) return "Hidden from WhatsApp because it is turned off";
+  return "";
+}
 
 export function FaqPage() {
   const [items, setItems] = useState<FaqItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
   const [editing, setEditing] = useState<FaqItem | null>(null);
   const [creating, setCreating] = useState(false);
-  const [preview, setPreview] = useState<{ question: string; data: FaqPreview } | null>(null);
+  const [preview, setPreview] = useState<{ title: string; data: FaqPreview } | null>(null);
+  const [pending, setPending] = useState<Record<string, true>>({});
+  const locks = useRef(new Set<string>());
 
   function load() {
-    api<FaqItem[]>("/api/faqs").then(setItems).catch((err: Error) => setError(err.message));
+    return api<FaqItem[]>("/api/faqs").then(setItems);
   }
 
   useEffect(() => {
-    load();
+    load()
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
   }, []);
+
+  async function run(key: string, task: () => Promise<void>) {
+    if (locks.current.has(key)) return;
+    locks.current.add(key);
+    setPending((current) => ({ ...current, [key]: true }));
+    setError("");
+    try {
+      await task();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update");
+    } finally {
+      locks.current.delete(key);
+      setPending((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+    }
+  }
+
+  const counts = useMemo(
+    () => Object.fromEntries(FILTERS.map(([value]) => [value, items.filter((item) => matchesFilter(item, value)).length])),
+    [items],
+  );
 
   const grouped = useMemo(() => {
     return FAQ_CATEGORIES.map(([value, label]) => ({
       value,
       label,
-      items: items.filter((item) => item.category === value),
+      all: items.filter((item) => item.category === value),
+      items: items.filter((item) => item.category === value && matchesFilter(item, filter)),
     })).filter((group) => group.items.length > 0);
-  }, [items]);
+  }, [items, filter]);
 
-  async function move(group: FaqItem[], index: number, direction: -1 | 1) {
+  async function move(group: FaqItem[], item: FaqItem, direction: -1 | 1) {
+    const index = group.findIndex((entry) => entry.id === item.id);
     const next = index + direction;
-    if (next < 0 || next >= group.length) return;
-    const ids = group.map((item) => item.id);
-    const swapped = [...ids];
-    [swapped[index], swapped[next]] = [swapped[next], swapped[index]];
-    setError("");
-    try {
-      const updated = await api<FaqItem[]>("/api/faqs/reorder", {
-        method: "POST",
-        body: JSON.stringify({ ids: swapped }),
-      });
-      setItems(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not reorder");
-    }
+    if (index < 0 || next < 0 || next >= group.length) return;
+    const ids = group.map((entry) => entry.id);
+    [ids[index], ids[next]] = [ids[next], ids[index]];
+    await run(`${item.id}:move:${direction}`, async () => {
+      setItems(await api<FaqItem[]>("/api/faqs/reorder", { method: "POST", body: JSON.stringify({ ids }) }));
+    });
   }
 
-  async function toggleActive(item: FaqItem) {
-    setError("");
-    try {
-      await api(`/api/faqs/${item.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ active: !item.active }),
-      });
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update");
-    }
+  async function patch(item: FaqItem, body: Record<string, unknown>, action: string) {
+    await run(`${item.id}:${action}`, async () => {
+      await api(`/api/faqs/${item.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      await load();
+    });
   }
 
   async function remove(item: FaqItem) {
     if (!window.confirm(`Delete “${item.question}”? Patients will no longer receive this answer.`)) return;
-    setError("");
-    try {
+    await run(`${item.id}:delete`, async () => {
       await api(`/api/faqs/${item.id}`, { method: "DELETE" });
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete");
-    }
+      await load();
+    });
   }
 
-  async function openPreview(item: FaqItem) {
-    setError("");
-    try {
-      const data = await api<FaqPreview>(`/api/faqs/${item.id}/preview`);
-      setPreview({ question: item.question, data });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not preview");
-    }
+  async function openPreview(title: string, path: string, key: string) {
+    await run(key, async () => {
+      setPreview({ title, data: await api<FaqPreview>(path) });
+    });
   }
 
   return (
@@ -93,61 +136,112 @@ export function FaqPage() {
       <PageHeader
         title="FAQ management"
         action={
-          <button className="primary" type="button" onClick={() => { setCreating(true); setEditing(null); }}>
-            Add FAQ
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button className="secondary" type="button" disabled={Boolean(pending.welcome)} aria-busy={Boolean(pending.welcome)} onClick={() => openPreview("Welcome message", "/api/faqs/welcome-preview", "welcome")}>
+              {pending.welcome ? "Loading…" : "Preview welcome message"}
+            </button>
+            <button className="primary" type="button" onClick={() => { setCreating(true); setEditing(null); }}>
+              Add FAQ
+            </button>
+          </div>
         }
       />
-      <p className="mb-4 max-w-2xl rounded-xl bg-amber-100 px-4 py-3 text-sm text-amber-950">
-        Starter answers are placeholders. Review and edit them before patients rely on them. The WhatsApp assistant sends only these saved answers.
+      <p className="mb-4 max-w-3xl rounded-xl bg-paper px-4 py-3 text-sm text-ink/80 ring-1 ring-line">
+        The WhatsApp assistant only sends answers saved here. Patients see a question only when it is
+        <strong> turned on</strong>, has an <strong>answer</strong>, and is <strong>approved</strong>. Everything else stays here until you finish it.
       </p>
       {error && <p className="mb-4 text-clay">{error}</p>}
+
+      <div className="mb-5 flex flex-wrap gap-2">
+        {FILTERS.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={filter === value}
+            onClick={() => setFilter(value)}
+            className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${
+              filter === value ? "border-deep bg-deep text-white" : "border-line bg-white text-ink/80 hover:bg-paper"
+            }`}
+          >
+            {label} <span className="opacity-70">({counts[value] ?? 0})</span>
+          </button>
+        ))}
+      </div>
+
       <div className="space-y-6">
         {grouped.map((group) => (
           <section key={group.value} className="panel overflow-hidden">
             <h2 className="border-b border-line px-5 py-4 font-display text-2xl">{group.label}</h2>
             <div className="divide-y divide-line">
-              {group.items.map((item, index) => (
-                <article key={item.id} className="px-5 py-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-medium">{item.question}</h3>
-                      <p className="mt-1 text-sm text-ink/70">{item.answer}</p>
-                      <p className="mt-2 text-xs text-ink/50">
-                        Button name: {item.short_label || item.question}
-                        {item.keywords.length > 0 ? ` · Words: ${item.keywords.join(", ")}` : ""}
-                      </p>
-                      <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                        {item.needs_review && (
-                          <span className="rounded-full bg-amber-100 px-2 py-1 text-amber-950">Needs review</span>
+              {group.items.map((item) => {
+                const [statusLabel, statusTone] = STATUS_BADGE[item.answer_status];
+                const position = group.all.findIndex((entry) => entry.id === item.id);
+                const reason = hiddenReason(item);
+                const rowBusy = Object.keys(pending).some((key) => key.startsWith(`${item.id}:`));
+                return (
+                  <article key={item.id} className="px-5 py-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className={`rounded-full px-2 py-1 font-medium ${statusTone}`}>{statusLabel}</span>
+                          <span className={`rounded-full px-2 py-1 ${item.active ? "bg-sky-100 text-sky-900" : "bg-stone-200 text-stone-700"}`}>
+                            {item.active ? "Active" : "Inactive"}
+                          </span>
+                          <span className="rounded-full bg-stone-100 px-2 py-1 text-stone-700">{labelFor(FAQ_CATEGORIES, item.category)}</span>
+                        </div>
+                        <h3 className="mt-2 font-medium">{item.question}</h3>
+                        {item.answer.trim() ? (
+                          <p className="mt-1 whitespace-pre-wrap text-sm text-ink/70">{item.answer}</p>
+                        ) : (
+                          <p className="mt-1 text-sm italic text-rose-800">No answer yet.</p>
                         )}
-                        <span className={`rounded-full px-2 py-1 ${item.active ? "bg-emerald-100 text-emerald-900" : "bg-stone-200 text-stone-700"}`}>
-                          {item.active ? "Shown to patients" : "Turned off"}
-                        </span>
+                        <p className={`mt-2 text-xs ${item.shown_to_patients ? "text-emerald-800" : "text-ink/60"}`}>
+                          {item.shown_to_patients ? "Shown on WhatsApp" : reason}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {item.answer_status === "needs_answer" ? (
+                          <button className="primary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
+                            Write answer
+                          </button>
+                        ) : (
+                          <button className="secondary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
+                            Edit
+                          </button>
+                        )}
+                        {item.answer_status === "needs_review" && (
+                          <button className="primary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:approve`])} onClick={() => patch(item, { approved: true }, "approve")}>
+                            {pending[`${item.id}:approve`] ? "Approving…" : "Approve"}
+                          </button>
+                        )}
+                        <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:active`])} onClick={() => patch(item, { active: !item.active }, "active")}>
+                          {pending[`${item.id}:active`] ? "Saving…" : item.active ? "Deactivate" : "Activate"}
+                        </button>
+                        <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:preview`])} onClick={() => openPreview(item.question, `/api/faqs/${item.id}/preview`, `${item.id}:preview`)}>
+                          {pending[`${item.id}:preview`] ? "Loading…" : "Preview"}
+                        </button>
+                        <button className="secondary" type="button" title="Move up" aria-busy={Boolean(pending[`${item.id}:move:-1`])} onClick={() => move(group.all, item, -1)} disabled={position === 0 || rowBusy}>
+                          {pending[`${item.id}:move:-1`] ? "…" : "↑"}
+                        </button>
+                        <button className="secondary" type="button" title="Move down" aria-busy={Boolean(pending[`${item.id}:move:1`])} onClick={() => move(group.all, item, 1)} disabled={position === group.all.length - 1 || rowBusy}>
+                          {pending[`${item.id}:move:1`] ? "…" : "↓"}
+                        </button>
+                        <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:delete`])} onClick={() => remove(item)}>
+                          {pending[`${item.id}:delete`] ? "Deleting…" : "Delete"}
+                        </button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button className="secondary" type="button" onClick={() => move(group.items, index, -1)} disabled={index === 0}>
-                        Up
-                      </button>
-                      <button className="secondary" type="button" onClick={() => move(group.items, index, 1)} disabled={index === group.items.length - 1}>
-                        Down
-                      </button>
-                      <button className="secondary" type="button" onClick={() => openPreview(item)}>Preview</button>
-                      <button className="secondary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>Edit</button>
-                      <button className="secondary" type="button" onClick={() => toggleActive(item)}>
-                        {item.active ? "Turn off" : "Turn on"}
-                      </button>
-                      <button className="secondary" type="button" onClick={() => remove(item)}>Delete</button>
-                    </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           </section>
         ))}
-        {items.length === 0 && <p className="text-ink/60">No saved answers yet.</p>}
+        {loading && items.length === 0 && <LoadingBlock label="Loading saved answers…" />}
+        {!loading && items.length === 0 && <p className="text-ink/60">No saved answers yet.</p>}
+        {items.length > 0 && grouped.length === 0 && <p className="text-ink/60">Nothing in this view.</p>}
       </div>
+
       {(creating || editing) && (
         <FaqForm
           initial={editing}
@@ -160,7 +254,7 @@ export function FaqPage() {
         <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4" onClick={() => setPreview(null)}>
           <div className="panel max-h-[90vh] w-full max-w-md overflow-auto p-6" onClick={(event) => event.stopPropagation()}>
             <p className="text-xs uppercase tracking-wide text-ink/50">WhatsApp preview</p>
-            <h2 className="mt-1 font-display text-3xl">{preview.question}</h2>
+            <h2 className="mt-1 font-display text-3xl">{preview.title}</h2>
             <div className="mt-4 space-y-3">
               {preview.data.messages.map((message, index) => (
                 <div key={index} className="rounded-2xl bg-paper p-4 text-sm">
@@ -203,8 +297,14 @@ function FaqForm({
     keywords: initial?.keywords.join(", ") ?? "",
     follow_up_slugs: initial?.follow_up_slugs ?? [],
     active: initial?.active ?? true,
+    approved: initial ? initial.answer_status === "approved" : false,
   });
   const [error, setError] = useState("");
+  const [questionError, setQuestionError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const lock = useRef(false);
+  const hasAnswer = form.answer.trim().length > 0;
+  const approved = form.approved && hasAnswer;
 
   function toggleFollowUp(slug: string) {
     setForm((current) => ({
@@ -217,7 +317,15 @@ function FaqForm({
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (lock.current) return;
+    if (!form.question.trim()) {
+      setQuestionError("Enter the question patients will see.");
+      return;
+    }
+    setQuestionError("");
     setError("");
+    lock.current = true;
+    setSaving(true);
     const payload = {
       category: form.category,
       question: form.question,
@@ -226,6 +334,7 @@ function FaqForm({
       keywords: form.keywords.split(",").map((item) => item.trim()).filter(Boolean),
       follow_up_slugs: form.follow_up_slugs,
       active: form.active,
+      approved,
     };
     try {
       if (initial) {
@@ -236,41 +345,60 @@ function FaqForm({
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save");
+      lock.current = false;
+      setSaving(false);
     }
   }
 
+  const outcome = !hasAnswer
+    ? "Saved as Needs answer. Patients will not see this question."
+    : !approved
+      ? "Saved as Needs review. Patients will not see this question until it is approved."
+      : !form.active
+        ? "Approved, but inactive. Patients will not see this question."
+        : "Patients will see this question and receive this exact answer on WhatsApp.";
+
   return (
-    <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4" onClick={onClose}>
-      <form className="panel max-h-[90vh] w-full max-w-xl space-y-3 overflow-auto p-6" onClick={(event) => event.stopPropagation()} onSubmit={onSubmit}>
+    <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4" onClick={() => { if (!saving) onClose(); }}>
+      <form className="panel max-h-[90vh] w-full max-w-2xl space-y-4 overflow-auto p-6" onClick={(event) => event.stopPropagation()} noValidate onSubmit={onSubmit}>
         <h2 className="font-display text-3xl">{initial ? "Edit FAQ" : "Add FAQ"}</h2>
-        <p className="text-sm text-ink/70">Saving replaces the starter flag. Patients will receive this wording as written.</p>
-        {error && <p className="text-clay">{error}</p>}
-        <label className="block text-sm">
-          Category
-          <select className="mt-1" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}>
-            {FAQ_CATEGORIES.map(([value, label]) => (
-              <option key={value} value={value}>{label}</option>
-            ))}
-          </select>
-        </label>
-        <label className="block text-sm">
+        {error && <p className="text-clay" role="alert">{error}</p>}
+        <label className="block text-sm font-medium">
           Question
-          <input className="mt-1" value={form.question} onChange={(event) => setForm({ ...form, question: event.target.value })} required />
+          <input className="mt-1 font-normal" value={form.question} aria-invalid={Boolean(questionError)} onChange={(event) => { setForm({ ...form, question: event.target.value }); setQuestionError(""); }} />
+          {questionError && <p className="mt-1 text-xs font-normal text-clay">{questionError}</p>}
         </label>
-        <label className="block text-sm">
-          Short button name
-          <input className="mt-1" maxLength={24} value={form.short_label} onChange={(event) => setForm({ ...form, short_label: event.target.value })} placeholder="Shown on WhatsApp, up to 24 characters" />
-        </label>
-        <label className="block text-sm">
+        <label className="block text-sm font-medium">
           Answer
-          <textarea className="mt-1 min-h-32" value={form.answer} onChange={(event) => setForm({ ...form, answer: event.target.value })} required />
+          <span className="ml-2 font-normal text-ink/60">Sent to patients exactly as written</span>
+          <textarea
+            className="mt-1 min-h-40 font-normal"
+            value={form.answer}
+            onChange={(event) => setForm({ ...form, answer: event.target.value })}
+            placeholder="Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center is located at …"
+          />
         </label>
-        <label className="block text-sm">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block text-sm font-medium">
+            Category
+            <select className="mt-1 font-normal" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}>
+              {FAQ_CATEGORIES.map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-sm font-medium">
+            Short button name
+            <input className="mt-1 font-normal" maxLength={24} value={form.short_label} onChange={(event) => setForm({ ...form, short_label: event.target.value })} placeholder="Up to 24 characters" />
+          </label>
+        </div>
+        <label className="block text-sm font-medium">
           Words patients might use
-          <input className="mt-1" value={form.keywords} onChange={(event) => setForm({ ...form, keywords: event.target.value })} placeholder="nose surgery, nose job" />
+          <input className="mt-1 font-normal" value={form.keywords} onChange={(event) => setForm({ ...form, keywords: event.target.value })} placeholder="clinic address, directions, location" />
         </label>
         <fieldset>
-          <legend className="text-sm">Related questions</legend>
+          <legend className="text-sm font-medium">Related questions</legend>
+          <p className="text-xs text-ink/60">Offered after this answer. Questions that are not shown on WhatsApp are skipped automatically.</p>
           <div className="mt-2 max-h-36 space-y-1 overflow-auto">
             {choices.filter((choice) => choice.id !== initial?.id).map((choice) => (
               <label key={choice.id} className="flex items-center gap-2 text-sm">
@@ -282,17 +410,32 @@ function FaqForm({
                 />
                 {choice.question}
                 <span className="text-ink/50">{labelFor(FAQ_CATEGORIES, choice.category)}</span>
+                {!choice.shown_to_patients && <span className="text-xs text-amber-800">not shown yet</span>}
               </label>
             ))}
           </div>
         </fieldset>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" className="h-4 w-4" checked={form.active} onChange={(event) => setForm({ ...form, active: event.target.checked })} />
-          Show this answer to patients
-        </label>
+        <div className="space-y-2 rounded-xl bg-paper p-4">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" className="h-4 w-4" checked={form.active} onChange={(event) => setForm({ ...form, active: event.target.checked })} />
+            Active
+          </label>
+          <label className={`flex items-center gap-2 text-sm ${hasAnswer ? "" : "text-ink/40"}`}>
+            <input
+              type="checkbox"
+              className="h-4 w-4"
+              checked={approved}
+              disabled={!hasAnswer}
+              onChange={(event) => setForm({ ...form, approved: event.target.checked })}
+            />
+            Reviewed and approved for patients
+            {!hasAnswer && <span className="text-xs">(write an answer first)</span>}
+          </label>
+          <p className="text-xs text-ink/70">{outcome}</p>
+        </div>
         <div className="flex gap-2">
-          <button className="primary" type="submit">Save</button>
-          <button className="secondary" type="button" onClick={onClose}>Cancel</button>
+          <button className="primary" type="submit" disabled={saving} aria-busy={saving}>{saving ? "Saving…" : "Save answer"}</button>
+          <button className="secondary" type="button" onClick={onClose} disabled={saving}>Cancel</button>
         </div>
       </form>
     </div>

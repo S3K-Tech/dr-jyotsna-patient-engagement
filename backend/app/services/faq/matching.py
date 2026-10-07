@@ -17,9 +17,33 @@ class FaqEntry(Protocol):
     follow_up_slugs: list[str]
     answer: str
     short_label: str
+    needs_review: bool
 
 
-MatchKind = Literal["faq", "menu", "other", "no_match", "handoff", "personal", "emergency"]
+MatchKind = Literal["faq", "menu", "ask", "no_match", "handoff", "personal", "emergency"]
+
+_PLACEHOLDER = re.compile(
+    r"(_{3,}|still needs? to be added|\bplaceholder\b|\bTBD\b|\bTODO\b|\[add\b)",
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_answer(answer: str | None) -> bool:
+    text = (answer or "").strip()
+    return not text or _PLACEHOLDER.search(text) is not None
+
+
+def is_patient_ready(faq: FaqEntry) -> bool:
+    """Only active, approved FAQs with a real saved answer may be shown to patients."""
+    return bool(faq.active) and not faq.needs_review and not is_placeholder_answer(faq.answer)
+
+
+def answer_status(faq: FaqEntry) -> str:
+    if is_placeholder_answer(faq.answer):
+        return "needs_answer"
+    if faq.needs_review:
+        return "needs_review"
+    return "approved"
 
 
 @dataclass(frozen=True)
@@ -101,16 +125,16 @@ def normalize(text: str) -> str:
 
 
 def decide(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Match:
-    active = [faq for faq in faqs if faq.active]
+    active = [faq for faq in faqs if is_patient_ready(faq)]
     by_slug = {faq.slug: faq for faq in active}
     selection = (selection_id or "").strip()
 
     if selection == "action:talk":
         return Match(kind="handoff", reason="human_requested")
-    if selection == "action:menu":
+    if selection in ("action:menu", "action:other"):
         return Match(kind="menu")
-    if selection == "action:other":
-        return Match(kind="other")
+    if selection == "action:ask":
+        return Match(kind="ask")
     if selection.startswith("faq:"):
         slug = selection[4:]
         if slug in by_slug:

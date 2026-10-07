@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { PageHeader, StatusBadge, percent, when } from "../components/Layout";
+import { LoadingBlock, PageHeader, StatusBadge, percent, when } from "../components/Layout";
 import { api } from "../services/api";
 import type { Overview } from "../types";
 
@@ -27,6 +27,9 @@ export function DashboardPage() {
     <div>
       <PageHeader title="Desk" action={<Link className="primary inline-block" to="/campaigns/new">New campaign</Link>} />
       {error && <p className="mb-4 text-clay">{error}</p>}
+      {!data && !error && <LoadingBlock label="Loading…" />}
+      {data && (
+      <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {cards.map(([label, value]) => (
           <article key={label} className="panel p-5">
@@ -59,12 +62,14 @@ export function DashboardPage() {
                 <td>{when(campaign.created_at)}</td>
               </tr>
             ))}
-            {data && data.recent_campaigns.length === 0 && (
+            {data.recent_campaigns.length === 0 && (
               <tr><td className="px-5 py-6 text-ink/60" colSpan={5}>No campaigns yet.</td></tr>
             )}
           </tbody>
         </table>
       </section>
+      </>
+      )}
     </div>
   );
 }

@@ -19,6 +19,7 @@ from app.services.conversations.conversation_service import (
     ConversationService,
     conversation_overview,
     get_conversation,
+    last_patient_message,
     list_conversations,
 )
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
@@ -42,6 +43,7 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
             )
             for item in ordered
         ]
+    last = last_patient_message(db, conversation.id)
     return ConversationRead(
         id=conversation.id,
         patient_id=conversation.patient_id,
@@ -56,6 +58,7 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         updated_at=conversation.updated_at,
         last_message_at=conversation.last_message_at,
         last_inbound_at=conversation.last_inbound_at,
+        last_patient_message=last.content if last else "",
         messages=messages,
     )
 

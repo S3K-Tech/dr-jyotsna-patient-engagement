@@ -1,15 +1,19 @@
-import { FormEvent, useEffect, useState } from "react";
-import { PageHeader } from "../components/Layout";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { LoadingBlock, PageHeader } from "../components/Layout";
 import { api, mediaUrl } from "../services/api";
 import { CATEGORIES, labelFor, type ContentItem } from "../types";
 
 export function ContentPage() {
   const [items, setItems] = useState<ContentItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<ContentItem | null>(null);
 
   function load() {
-    api<ContentItem[]>("/api/content").then(setItems).catch((err: Error) => setError(err.message));
+    return api<ContentItem[]>("/api/content")
+      .then(setItems)
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
   }
 
   useEffect(() => {
@@ -23,6 +27,7 @@ export function ContentPage() {
       <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
         <UploadForm onSaved={load} />
         <div className="grid gap-4 md:grid-cols-2">
+          {loading && items.length === 0 && <LoadingBlock label="Loading media…" />}
           {items.map((item) => (
             <article key={item.id} className="panel p-4">
               <p className="text-xs uppercase tracking-wide text-ink/50">{labelFor(CATEGORIES, item.category)} · {item.language}</p>
@@ -32,7 +37,7 @@ export function ContentPage() {
               <button className="secondary mt-3" type="button" onClick={() => setPreview(item)}>Preview</button>
             </article>
           ))}
-          {items.length === 0 && <p className="text-ink/60">No content yet.</p>}
+          {!loading && items.length === 0 && <p className="text-ink/60">No content yet.</p>}
         </div>
       </div>
       {preview && (
@@ -47,6 +52,7 @@ export function ContentPage() {
             ) : (
               <p className="mt-4 text-sm text-ink/60">Text content, no media file.</p>
             )}
+            <button className="secondary mt-4" type="button" onClick={() => setPreview(null)}>Close</button>
           </div>
         </div>
       )}
@@ -54,7 +60,7 @@ export function ContentPage() {
   );
 }
 
-function UploadForm({ onSaved }: { onSaved: () => void }) {
+function UploadForm({ onSaved }: { onSaved: () => void | Promise<void> }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [language, setLanguage] = useState("en");
@@ -62,9 +68,22 @@ function UploadForm({ onSaved }: { onSaved: () => void }) {
   const [mediaType, setMediaType] = useState("text");
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState("");
+  const [titleError, setTitleError] = useState("");
+  const [fileError, setFileError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const lock = useRef(false);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (lock.current) return;
+    const nextTitle = title.trim() ? "" : "Add a title.";
+    const nextFile = mediaType !== "text" && !file ? "Choose a file to upload." : "";
+    setTitleError(nextTitle);
+    setFileError(nextFile);
+    if (nextTitle || nextFile) return;
+    lock.current = true;
+    setSaving(true);
+    setError("");
     const body = new FormData();
     body.set("title", title);
     body.set("description", description);
@@ -77,16 +96,22 @@ function UploadForm({ onSaved }: { onSaved: () => void }) {
       setTitle("");
       setDescription("");
       setFile(null);
-      onSaved();
+      await onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      lock.current = false;
+      setSaving(false);
     }
   }
 
   return (
-    <form className="panel space-y-3 p-4" onSubmit={onSubmit}>
+    <form className="panel space-y-3 p-4" noValidate onSubmit={onSubmit}>
       <h2 className="font-display text-2xl">Add content</h2>
-      <input placeholder="Title" value={title} onChange={(event) => setTitle(event.target.value)} required />
+      <div>
+        <input placeholder="Title" value={title} aria-invalid={Boolean(titleError)} onChange={(event) => { setTitle(event.target.value); setTitleError(""); }} />
+        {titleError && <p className="mt-1 text-xs text-clay">{titleError}</p>}
+      </div>
       <textarea placeholder="Description" value={description} onChange={(event) => setDescription(event.target.value)} rows={4} />
       <select value={language} onChange={(event) => setLanguage(event.target.value)}>
         <option value="en">English</option>
@@ -102,9 +127,14 @@ function UploadForm({ onSaved }: { onSaved: () => void }) {
         <option value="flyer">Flyer</option>
         <option value="video">Video</option>
       </select>
-      <input type="file" accept="image/jpeg,image/png,video/mp4" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-      {error && <p className="text-sm text-clay">{error}</p>}
-      <button className="primary" type="submit">Save</button>
+      <div>
+        <input type="file" accept="image/jpeg,image/png,video/mp4" onChange={(event) => { setFile(event.target.files?.[0] ?? null); setFileError(""); }} />
+        {fileError && <p className="mt-1 text-xs text-clay">{fileError}</p>}
+      </div>
+      {error && <p className="text-sm text-clay" role="alert">{error}</p>}
+      <button className="primary" type="submit" disabled={saving} aria-busy={saving}>
+        {saving ? (file ? "Uploading…" : "Saving…") : "Save"}
+      </button>
     </form>
   );
 }

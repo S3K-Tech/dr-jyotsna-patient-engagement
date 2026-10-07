@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.faq import Faq
 from app.services.faq.content import STARTER_FAQS
+from app.services.faq.matching import is_placeholder_answer
 
 
 class FaqError(Exception):
@@ -36,17 +37,22 @@ def get_faq(db: Session, faq_id: str) -> Faq | None:
 def create_faq(db: Session, data: dict) -> Faq:
     slug = _unique_slug(db, data["question"])
     follow_ups = _clean_follow_ups(db, data.get("follow_up_slugs") or [], slug)
+    answer = (data.get("answer") or "").strip()
+    approved = data.get("approved")
+    if approved is None:
+        approved = not is_placeholder_answer(answer)
+    _check_approvable(answer, approved)
     faq = Faq(
         slug=slug,
         category=data["category"],
         question=data["question"].strip(),
         short_label=_short_label(data.get("short_label") or "", data["question"]),
-        answer=data["answer"].strip(),
+        answer=answer,
         keywords=_keywords(data.get("keywords") or []),
         display_order=int(data.get("display_order") or 0),
         active=bool(data.get("active", True)),
         follow_up_slugs=follow_ups,
-        needs_review=False,
+        needs_review=not approved,
     )
     db.add(faq)
     db.commit()
@@ -54,11 +60,7 @@ def create_faq(db: Session, data: dict) -> Faq:
     return faq
 
 
-REVIEWED_FIELDS = ("category", "question", "short_label", "answer", "keywords", "follow_up_slugs")
-
-
 def update_faq(db: Session, faq: Faq, data: dict) -> Faq:
-    edited_wording = any(data.get(field) is not None for field in REVIEWED_FIELDS)
     if "category" in data and data["category"] is not None:
         faq.category = data["category"]
     if "question" in data and data["question"] is not None:
@@ -75,8 +77,11 @@ def update_faq(db: Session, faq: Faq, data: dict) -> Faq:
         faq.active = bool(data["active"])
     if "follow_up_slugs" in data and data["follow_up_slugs"] is not None:
         faq.follow_up_slugs = _clean_follow_ups(db, data["follow_up_slugs"], faq.slug)
-    if edited_wording:
-        faq.needs_review = False
+    if data.get("approved") is not None:
+        _check_approvable(faq.answer, bool(data["approved"]))
+        faq.needs_review = not data["approved"]
+    if is_placeholder_answer(faq.answer):
+        faq.needs_review = True
     db.commit()
     db.refresh(faq)
     return faq
@@ -107,7 +112,10 @@ def reorder_faqs(db: Session, ids: list[str]) -> list[Faq]:
 
 def seed_faqs(db: Session) -> None:
     for starter in STARTER_FAQS:
-        if db.query(Faq).filter(Faq.slug == starter.slug).one_or_none() is not None:
+        existing = db.query(Faq).filter(Faq.slug == starter.slug).one_or_none()
+        if existing is not None:
+            if existing.needs_review and is_placeholder_answer(existing.answer):
+                existing.answer = ""
             continue
         db.add(
             Faq(
@@ -118,12 +126,17 @@ def seed_faqs(db: Session) -> None:
                 answer=starter.answer,
                 keywords=list(starter.keywords),
                 display_order=starter.display_order,
-                active=True,
+                active=starter.active,
                 follow_up_slugs=list(starter.follow_up_slugs),
-                needs_review=True,
+                needs_review=starter.needs_review or is_placeholder_answer(starter.answer),
             )
         )
     db.commit()
+
+
+def _check_approvable(answer: str, approved: bool) -> None:
+    if approved and is_placeholder_answer(answer):
+        raise FaqError("Write the full answer before approving it for patients.")
 
 
 def _unique_slug(db: Session, question: str) -> str:

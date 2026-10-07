@@ -237,6 +237,7 @@ export function CampaignCreatePage() {
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploading, setUploading] = useState(false);
+  const uploadLock = useRef(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -249,33 +250,48 @@ export function CampaignCreatePage() {
   const [selectedPatientIds, setSelectedPatientIds] = useState<Set<string>>(new Set());
   const [patientSearch, setPatientSearch] = useState("");
   const [loadingPatients, setLoadingPatients] = useState(false);
+  const [libraryReady, setLibraryReady] = useState(false);
+  const [templatesReady, setTemplatesReady] = useState(false);
 
   // Step 6 — Send
   const [whenAt, setWhenAt] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busyMode, setBusyMode] = useState<null | "now" | "schedule">(null);
   const [error, setError] = useState("");
+  const submitLock = useRef(false);
+  const busy = busyMode !== null;
 
   // ── Data loading ──────────────────────────────────────────────────────────
 
   useEffect(() => {
     api<ContentItem[]>("/api/content")
       .then(setLibraryItems)
-      .catch((err: Error) => setError(err.message));
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLibraryReady(true));
     api<TemplateItem[]>("/api/templates")
       .then(setTemplates)
-      .catch((err: Error) => setError(err.message));
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setTemplatesReady(true));
   }, []);
 
   useEffect(() => {
-    if (step === 3) {
-      setLoadingPatients(true);
-      const params = new URLSearchParams({ opt_in: "opted_in", limit: "200" });
-      if (patientSearch) params.set("search", patientSearch);
-      api<{ items: Patient[] }>(`/api/patients?${params.toString()}`)
-        .then((res) => setPatients(res.items))
-        .catch((err: Error) => setError(err.message))
-        .finally(() => setLoadingPatients(false));
-    }
+    if (step !== 3) return;
+    let cancelled = false;
+    setLoadingPatients(true);
+    const params = new URLSearchParams({ opt_in: "opted_in", limit: "200" });
+    if (patientSearch) params.set("search", patientSearch);
+    api<{ items: Patient[] }>(`/api/patients?${params.toString()}`)
+      .then((res) => {
+        if (!cancelled) setPatients(res.items);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPatients(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [step, patientSearch]);
 
   // ── Derived state ─────────────────────────────────────────────────────────
@@ -337,6 +353,7 @@ export function CampaignCreatePage() {
   }
 
   async function handleUpload() {
+    if (uploadLock.current) return;
     if (!uploadFile) {
       setUploadError("Please choose a file.");
       return;
@@ -350,6 +367,7 @@ export function CampaignCreatePage() {
       setUploadError("Please enter a name for this media.");
       return;
     }
+    uploadLock.current = true;
     setUploading(true);
     setUploadError("");
     try {
@@ -373,12 +391,15 @@ export function CampaignCreatePage() {
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed. Please try again.");
     } finally {
+      uploadLock.current = false;
       setUploading(false);
     }
   }
 
   async function submit(mode: "now" | "schedule") {
-    setBusy(true);
+    if (submitLock.current) return;
+    submitLock.current = true;
+    setBusyMode(mode);
     setError("");
     try {
       const campaign = await api<{ id: string }>("/api/campaigns", {
@@ -405,7 +426,8 @@ export function CampaignCreatePage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the campaign");
     } finally {
-      setBusy(false);
+      submitLock.current = false;
+      setBusyMode(null);
     }
   }
 
@@ -424,6 +446,25 @@ export function CampaignCreatePage() {
     if (step === 4) return "Looks good, proceed";
     if (step === 5) return "";
     return "Continue →";
+  }
+
+  function continueHint(): string {
+    if (canContinue()) return "";
+    if (step === 0) {
+      if (!campaignName.trim() && !campaignType) return "Add a campaign name and choose a message type.";
+      if (!campaignName.trim()) return "Add a campaign name to continue.";
+      return "Choose what kind of message this is.";
+    }
+    if (step === 2) {
+      if (!templatesReady) return "Message formats are still loading.";
+      if (!selectedTemplateId) return "Choose a WhatsApp message format to continue.";
+      if (messageMissing) return "This format needs the message you write.";
+    }
+    if (step === 3) {
+      if (loadingPatients && selectedCount === 0) return "The patient list is still loading.";
+      return "Select at least one patient to continue.";
+    }
+    return "";
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -466,6 +507,7 @@ export function CampaignCreatePage() {
                     key={ct.value}
                     type="button"
                     onClick={() => setCampaignType(ct.value)}
+                    aria-pressed={campaignType === ct.value}
                     className={`flex items-start gap-3 rounded-xl border-2 p-4 text-left transition-all duration-150 ${
                       campaignType === ct.value
                         ? "border-[#0f6e68] bg-[#0f6e68]/5 shadow-sm"
@@ -530,6 +572,7 @@ export function CampaignCreatePage() {
                       if (mode !== "library") setSelectedContentId("");
                       setUploadError("");
                     }}
+                    aria-pressed={contentMode === mode}
                     className={`rounded-full px-4 py-2 text-sm font-medium border transition-all ${
                       contentMode === mode
                         ? "bg-[#0f6e68] text-white border-[#0f6e68] shadow-sm"
@@ -544,7 +587,13 @@ export function CampaignCreatePage() {
               {/* ── Library picker ── */}
               {contentMode === "library" && (
                 <div className="space-y-3">
-                  {libraryItems.length === 0 ? (
+                  {!libraryReady ? (
+                    <div className="space-y-2 py-2" role="status">
+                      <p className="text-sm text-stone-500">Loading media…</p>
+                      <div className="h-24 animate-pulse rounded-xl bg-stone-100" />
+                      <div className="h-24 animate-pulse rounded-xl bg-stone-100" />
+                    </div>
+                  ) : libraryItems.length === 0 ? (
                     <div className="rounded-xl border-2 border-dashed border-stone-200 p-8 text-center">
                       <div className="text-3xl mb-2">📂</div>
                       <p className="text-sm font-medium text-stone-500">No media in your library yet.</p>
@@ -696,11 +745,20 @@ export function CampaignCreatePage() {
                     className="primary"
                     type="button"
                     disabled={uploading || !uploadFile || !uploadTitle.trim()}
+                    aria-busy={uploading}
                     onClick={handleUpload}
                   >
                     {uploading ? "Uploading…" : "Upload & use this media"}
                   </button>
-                  <p className="text-xs text-stone-400">This will be saved to your media library automatically.</p>
+                  <p className="text-xs text-stone-400">
+                    {uploading
+                      ? "Saving this to the media library…"
+                      : !uploadFile
+                        ? "Choose a file, then add a name."
+                        : !uploadTitle.trim()
+                          ? "Add a name so you can find this later."
+                          : "This will be saved to your media library automatically."}
+                  </p>
                 </div>
               )}
             </div>
@@ -722,7 +780,13 @@ export function CampaignCreatePage() {
               </p>
             </div>
 
-            {compatibleTemplates.length === 0 && (
+            {!templatesReady ? (
+              <div className="space-y-2" role="status">
+                <p className="text-sm text-stone-500">Loading message formats…</p>
+                <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
+                <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
+              </div>
+            ) : compatibleTemplates.length === 0 && (
               <div className="rounded-xl border-2 border-amber-200 bg-amber-50 p-5">
                 <div className="flex items-start gap-3">
                   <span className="text-2xl leading-none">⚠️</span>
@@ -864,28 +928,38 @@ export function CampaignCreatePage() {
                 placeholder="Search by name or phone…"
                 value={patientSearch}
                 onChange={(e) => setPatientSearch(e.target.value)}
-                className="flex-1"
+                className={`flex-1 ${patientSearch ? "is-set" : ""}`}
               />
               <button
                 type="button"
                 className="secondary whitespace-nowrap text-sm"
                 onClick={selectAllEligible}
+                disabled={loadingPatients || eligiblePatients.length === 0}
               >
                 {allEligibleSelected ? "Deselect all" : "Select all eligible"}
               </button>
             </div>
 
             {/* Patient list */}
-            {loadingPatients ? (
-              <div className="text-center py-8 text-stone-400 text-sm">Loading patients…</div>
-            ) : filteredPatients.length === 0 ? (
+            {loadingPatients && patients.length === 0 ? (
+              <div className="space-y-2 py-2" role="status">
+                <p className="text-sm text-stone-500">Loading patients…</p>
+                <div className="h-14 animate-pulse rounded-xl bg-stone-100" />
+                <div className="h-14 animate-pulse rounded-xl bg-stone-100" />
+                <div className="h-14 animate-pulse rounded-xl bg-stone-100" />
+              </div>
+            ) : filteredPatients.length === 0 && !loadingPatients ? (
               <div className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-stone-400">
                 {patientSearch
                   ? "No patients match your search."
                   : "No patients have WhatsApp opt-in active."}
               </div>
             ) : (
-              <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+              <div>
+                {loadingPatients && (
+                  <p className="mb-2 text-sm text-stone-500" role="status">Updating the list…</p>
+                )}
+                <div className={`max-h-80 overflow-y-auto space-y-2 pr-1 ${loadingPatients ? "opacity-60" : ""}`}>
                 {filteredPatients.map((patient) => {
                   const isSelected = selectedPatientIds.has(patient.id);
                   return (
@@ -916,6 +990,7 @@ export function CampaignCreatePage() {
                     </label>
                   );
                 })}
+                </div>
               </div>
             )}
 
@@ -1048,9 +1123,10 @@ export function CampaignCreatePage() {
                 className="primary w-full py-3 text-base"
                 type="button"
                 disabled={busy}
+                aria-busy={busyMode === "now"}
                 onClick={() => submit("now")}
               >
-                {busy ? "Sending…" : "🚀 Send now"}
+                {busyMode === "now" ? "Sending…" : "🚀 Send now"}
               </button>
 
               <div className="relative flex items-center gap-3">
@@ -1064,15 +1140,17 @@ export function CampaignCreatePage() {
                   className="flex-1"
                   type="datetime-local"
                   value={whenAt}
+                  disabled={busy}
                   onChange={(e) => setWhenAt(e.target.value)}
                 />
                 <button
                   className="secondary"
                   type="button"
                   disabled={busy || !whenAt}
+                  aria-busy={busyMode === "schedule"}
                   onClick={() => submit("schedule")}
                 >
-                  {busy ? "Saving…" : "Schedule"}
+                  {busyMode === "schedule" ? "Saving…" : "Schedule"}
                 </button>
               </div>
 
@@ -1087,21 +1165,24 @@ export function CampaignCreatePage() {
         <div className="mt-8 flex items-center justify-between border-t border-stone-100 pt-5">
           <div>
             {step > 0 && (
-              <button className="secondary" type="button" onClick={() => setStep((s) => s - 1)}>
+              <button className="secondary" type="button" disabled={busy} onClick={() => setStep((s) => s - 1)}>
                 ← Back
               </button>
             )}
           </div>
-          <div>
+          <div className="text-right">
             {step < STEPS.length - 1 && (
               <button
                 className="primary"
                 type="button"
-                disabled={!canContinue()}
+                disabled={!canContinue() || busy}
                 onClick={() => setStep((s) => s + 1)}
               >
                 {continueLabel()}
               </button>
+            )}
+            {step < STEPS.length - 1 && !canContinue() && (
+              <p className="mt-2 max-w-xs text-xs text-clay">{continueHint()}</p>
             )}
           </div>
         </div>

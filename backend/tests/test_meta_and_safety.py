@@ -44,7 +44,7 @@ def test_interactive_list_uses_graph_api():
         to_e164="+14155552671",
         body="How can we help you today?",
         kind="list",
-        list_button="Choose a topic",
+        list_button="View questions",
         sections=[
             {
                 "title": "Topics",
@@ -56,7 +56,7 @@ def test_interactive_list_uses_graph_api():
     body = json.loads(seen[0].read().decode())
     assert body["type"] == "interactive"
     assert body["interactive"]["type"] == "list"
-    assert body["interactive"]["action"]["button"] == "Choose a topic"
+    assert body["interactive"]["action"]["button"] == "View questions"
     assert body["interactive"]["action"]["sections"][0]["rows"][0]["id"] == "faq:what_is_rhinoplasty"
 
 

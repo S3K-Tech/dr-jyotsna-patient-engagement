@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { PageHeader, StatusBadge, when } from "../components/Layout";
 import { api } from "../services/api";
@@ -15,7 +15,10 @@ export function ConversationDetailPage() {
   const { id } = useParams();
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [body, setBody] = useState("");
+  const [bodyError, setBodyError] = useState("");
   const [error, setError] = useState("");
+  const [pending, setPending] = useState<null | "takeover" | "resolve" | "reply">(null);
+  const lock = useRef(false);
 
   function load() {
     api<Conversation>(`/api/conversations/${id}`).then(setConversation).catch((err: Error) => setError(err.message));
@@ -25,7 +28,10 @@ export function ConversationDetailPage() {
     load();
   }, [id]);
 
-  async function act(path: string, payload?: object) {
+  async function act(path: "takeover" | "resolve" | "reply", payload?: object) {
+    if (lock.current) return false;
+    lock.current = true;
+    setPending(path);
     setError("");
     try {
       const next = await api<Conversation>(`/api/conversations/${id}/${path}`, {
@@ -33,15 +39,25 @@ export function ConversationDetailPage() {
         body: payload ? JSON.stringify(payload) : undefined,
       });
       setConversation(next);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed");
+      return false;
+    } finally {
+      lock.current = false;
+      setPending(null);
     }
   }
 
   async function reply(event: FormEvent) {
     event.preventDefault();
-    await act("reply", { body });
-    setBody("");
+    if (!body.trim()) {
+      setBodyError("Write a reply before sending.");
+      return;
+    }
+    setBodyError("");
+    const sent = await act("reply", { body });
+    if (sent) setBody("");
   }
 
   if (!conversation) {
@@ -66,8 +82,12 @@ export function ConversationDetailPage() {
       </p>
       {error && <p className="mb-4 text-clay">{error}</p>}
       <div className="mb-4 flex flex-wrap gap-2">
-        <button className="secondary" type="button" onClick={() => act("takeover")}>Take over</button>
-        <button className="secondary" type="button" onClick={() => act("resolve")}>Mark resolved</button>
+        <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "takeover"} onClick={() => act("takeover")}>
+          {pending === "takeover" ? "Saving…" : "Take over"}
+        </button>
+        <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "resolve"} onClick={() => act("resolve")}>
+          {pending === "resolve" ? "Saving…" : "Mark resolved"}
+        </button>
       </div>
       <div className="panel space-y-3 p-4">
         {conversation.messages.map((message) => (
@@ -80,9 +100,22 @@ export function ConversationDetailPage() {
         ))}
         {conversation.messages.length === 0 && <p className="text-sm text-ink/60">No messages stored.</p>}
       </div>
-      <form className="mt-4 flex gap-2" onSubmit={reply}>
-        <input value={body} onChange={(event) => setBody(event.target.value)} placeholder="Reply in the open 24-hour window" />
-        <button className="primary" type="submit">Send</button>
+      <form className="mt-4 space-y-2" onSubmit={reply}>
+        <div className="flex gap-2">
+          <input
+            value={body}
+            aria-invalid={Boolean(bodyError)}
+            onChange={(event) => {
+              setBody(event.target.value);
+              setBodyError("");
+            }}
+            placeholder="Reply in the open 24-hour window"
+          />
+          <button className="primary" type="submit" disabled={pending !== null} aria-busy={pending === "reply"}>
+            {pending === "reply" ? "Sending…" : "Send"}
+          </button>
+        </div>
+        {bodyError && <p className="text-xs text-clay">{bodyError}</p>}
       </form>
     </div>
   );

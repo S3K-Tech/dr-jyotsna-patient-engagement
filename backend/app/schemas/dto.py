@@ -266,6 +266,7 @@ class ConversationRead(BaseModel):
     updated_at: datetime
     last_message_at: datetime | None
     last_inbound_at: datetime | None
+    last_patient_message: str = ""
     messages: list[ConversationMessageRead] = []
 
 
@@ -290,6 +291,7 @@ class ConversationOverview(BaseModel):
     resolved_automatically: int
     needs_attention: int
     human_conversations: int
+    resolved: int = 0
     attention_items: list[AttentionItem]
 
 
@@ -297,22 +299,24 @@ class FaqWrite(BaseModel):
     category: FaqCategory
     question: str = Field(min_length=3, max_length=255)
     short_label: str = Field(default="", max_length=24)
-    answer: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(default="", max_length=4000)
     keywords: list[str] = []
     display_order: int = 0
     active: bool = True
     follow_up_slugs: list[str] = []
+    approved: bool | None = None
 
 
 class FaqUpdate(BaseModel):
     category: FaqCategory | None = None
     question: str | None = Field(default=None, min_length=3, max_length=255)
     short_label: str | None = Field(default=None, max_length=24)
-    answer: str | None = Field(default=None, min_length=1, max_length=4000)
+    answer: str | None = Field(default=None, max_length=4000)
     keywords: list[str] | None = None
     display_order: int | None = None
     active: bool | None = None
     follow_up_slugs: list[str] | None = None
+    approved: bool | None = None
 
 
 class FaqRead(BaseModel):
@@ -327,6 +331,8 @@ class FaqRead(BaseModel):
     active: bool
     follow_up_slugs: list[str]
     needs_review: bool
+    answer_status: str
+    shown_to_patients: bool
     created_at: datetime
     updated_at: datetime
 

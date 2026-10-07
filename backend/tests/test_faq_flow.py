@@ -1,42 +1,154 @@
 import hashlib
 import hmac
 import json
+from dataclasses import replace
 
 from fastapi.testclient import TestClient
 
 from app.services.faq.content import STARTER_FAQS
-from app.services.faq.flow import plan_turn
-from app.services.faq.matching import decide
+from app.services.faq.flow import MAX_LIST_ROWS, plan_turn
+from app.services.faq.matching import decide, is_patient_ready
 from app.services.whatsapp.meta_whatsapp_service import SentMessage
 
 
-FAQS = list(STARTER_FAQS)
+APPROVED = [replace(faq, needs_review=False) for faq in STARTER_FAQS]
+READY = [faq for faq in APPROVED if faq.answer.strip()]
+UNANSWERED_SLUGS = {"clinic_location", "clinic_timings", "clinic_contact"}
+
+
+def _titles(part) -> list[str]:
+    return [row.title for section in part.sections for row in section.rows]
+
+
+def _ids(parts) -> list[str]:
+    return [row.id for part in parts for section in part.sections for row in section.rows]
 
 
 def test_exact_question_matches_saved_faq():
-    match = decide("What is rhinoplasty?", None, FAQS)
+    match = decide("What is rhinoplasty?", None, APPROVED)
     assert match.kind == "faq"
     assert match.faq_slug == "what_is_rhinoplasty"
 
 
 def test_keyword_maps_nose_surgery_to_rhinoplasty():
-    match = decide("tell me about nose surgery", None, FAQS)
+    match = decide("tell me about nose surgery", None, APPROVED)
     assert match.kind == "faq"
     assert match.faq_slug == "what_is_rhinoplasty"
 
 
 def test_button_id_wins_over_typed_text():
-    match = decide("hello there", "faq:recovery", FAQS)
+    match = decide("hello there", "faq:recovery", APPROVED)
     assert match.faq_slug == "recovery"
 
 
 def test_typed_faq_id_matches():
-    match = decide("what_is_rhinoplasty", None, FAQS)
+    match = decide("what_is_rhinoplasty", None, APPROVED)
     assert match.faq_slug == "what_is_rhinoplasty"
 
 
+def test_starter_clinic_faqs_ship_without_answers():
+    starters = {faq.slug: faq for faq in STARTER_FAQS}
+    for slug in UNANSWERED_SLUGS:
+        assert starters[slug].answer == ""
+    assert not any(is_patient_ready(faq) for faq in STARTER_FAQS)
+
+
+def test_needs_review_faq_is_never_matched_or_listed():
+    unreviewed = list(STARTER_FAQS)
+    assert decide("What is rhinoplasty?", None, unreviewed).kind == "no_match"
+    assert decide("", "faq:what_is_rhinoplasty", unreviewed).kind == "no_match"
+    plan = plan_turn("Hi", None, unreviewed)
+    assert not any(row_id.startswith("faq:") for row_id in _ids(plan.parts))
+
+
+def test_unanswered_placeholder_and_inactive_faqs_are_not_exposed():
+    base = {faq.slug: faq for faq in APPROVED}
+    faqs = [
+        *READY,
+        base["clinic_location"],
+        replace(base["clinic_timings"], answer="Clinic timings still need to be added to this answer."),
+        replace(base["clinic_contact"], answer="Call us on ________."),
+        replace(base["what_is_rhinoplasty"], slug="inactive_one", active=False),
+    ]
+    plan = plan_turn("Hi", None, faqs)
+    ids = _ids(plan.parts)
+    for slug in (*UNANSWERED_SLUGS, "inactive_one"):
+        assert f"faq:{slug}" not in ids
+
+    typed = plan_turn("Where is the clinic?", None, faqs)
+    assert "Where is the clinic?" not in [part.body for part in typed.parts]
+    assert not any("still need" in part.body for part in typed.parts)
+
+    tapped = plan_turn("", "faq:clinic_location", faqs)
+    assert tapped.parts[0].body.startswith("Hi! Welcome")
+
+
+def test_fallback_shows_every_approved_faq_without_nested_menus():
+    plan = plan_turn("I want to know something", None, APPROVED)
+    assert plan.attention is None
+    first = plan.parts[0]
+    assert first.body.startswith("Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋")
+    assert "How can we help you today?" in first.body
+
+    ids = _ids(plan.parts)
+    assert sorted(i for i in ids if i.startswith("faq:")) == sorted(f"faq:{faq.slug}" for faq in READY)
+    assert "action:ask" in ids
+    assert "action:talk" in ids
+    assert "action:other" not in ids
+
+    every_title = [title for part in plan.parts for title in _titles(part)]
+    banned = ("Other question", "See more saved answers", "More questions", "Choose a topic")
+    for phrase in banned:
+        assert phrase not in every_title
+        assert all(phrase not in part.list_button for part in plan.parts)
+    for part in plan.parts:
+        assert sum(len(section.rows) for section in part.sections) <= MAX_LIST_ROWS
+
+
+def test_small_faq_set_fits_in_one_list_with_actions():
+    plan = plan_turn("Hi", None, READY[:4])
+    assert len(plan.parts) == 1
+    assert plan.parts[0].kind == "list"
+    titles = _titles(plan.parts[0])
+    assert titles[-2:] == ["Ask another question", "Talk to the clinic"]
+    assert len(titles) == 6
+
+
+def test_large_faq_set_splits_into_consecutive_lists_not_nested_menus():
+    many = [
+        replace(READY[0], slug=f"extra_{index}", question=f"Extra question {index}?", short_label="", display_order=index)
+        for index in range(25)
+    ]
+    plan = plan_turn("Hi", None, many)
+    assert plan.parts[0].body.startswith("Hi! Welcome")
+    ids = _ids(plan.parts)
+    assert sorted(i for i in ids if i.startswith("faq:")) == sorted(f"faq:extra_{index}" for index in range(25))
+    assert ids.count("action:talk") == 1
+    for part in plan.parts:
+        assert sum(len(section.rows) for section in part.sections) <= MAX_LIST_ROWS
+    assert len(plan.parts) == 3
+    assert _titles(plan.parts[-1])[-2:] == ["Ask another question", "Talk to the clinic"]
+
+    full = plan_turn("Hi", None, many[:20])
+    assert len(full.parts) == 3
+    assert full.parts[-1].kind == "buttons"
+    assert _titles(full.parts[-1]) == ["Ask another question", "Talk to the clinic"]
+
+
+def test_no_approved_faqs_still_offers_the_clinic():
+    plan = plan_turn("Hi", None, list(STARTER_FAQS))
+    assert len(plan.parts) == 1
+    assert _titles(plan.parts[0]) == ["Ask another question", "Talk to the clinic"]
+
+
+def test_ask_another_question_from_welcome_prompts_for_typing():
+    plan = plan_turn("Ask another question", "action:ask", APPROVED)
+    assert plan.parts[0].body.startswith("Sure. Please type your question")
+    assert plan.attention is None
+
+
 def test_personal_medical_question_is_not_answered_as_fact():
-    plan = plan_turn("Do I have a deviated septum?", None, FAQS)
+    plan = plan_turn("Do I have a deviated septum?", None, APPROVED)
     body = plan.parts[0].body
     assert plan.attention_reason == "medical_question"
     assert "deviated septum" in body
@@ -49,48 +161,51 @@ def test_personal_medical_question_is_not_answered_as_fact():
 
 def test_personal_suitability_and_medication_questions_go_to_the_clinic():
     for text in ("Am I a good candidate for rhinoplasty?", "Which medicine should I take for my sinus?"):
-        plan = plan_turn(text, None, FAQS)
+        plan = plan_turn(text, None, APPROVED)
         assert plan.set_status == "pending_human", text
         assert plan.attention_reason == "medical_question", text
         assert plan.auto_resolved is False, text
 
 
-def test_unknown_question_offers_the_clinic():
-    plan = plan_turn("what is the wifi password", None, FAQS)
-    assert plan.attention_reason == "faq_not_found"
-    assert "don't have an answer" in plan.parts[0].body
-    titles = [row.title for section in plan.parts[0].sections for row in section.rows]
-    assert "Talk to clinic" in titles
-    assert "View FAQs" in titles
+def test_unknown_question_shows_welcome_list_and_clinic_option():
+    plan = plan_turn("what is the wifi password", None, APPROVED)
+    assert plan.attention is None
+    assert plan.set_status is None
+    assert plan.parts[0].body.startswith("Hi! Welcome")
+    ids = _ids(plan.parts)
+    assert "action:talk" in ids
+    assert "faq:what_is_rhinoplasty" in ids
 
 
-def test_greeting_shows_welcome_options():
-    plan = plan_turn("Hi", None, FAQS)
-    assert "Welcome to Dr. Jyotsna Jagtap" in plan.parts[0].body
-    titles = [row.title for section in plan.parts[0].sections for row in section.rows]
-    assert titles[:5] == [
-        "What is rhinoplasty?",
-        "Who is a good candidate?",
-        "What is recovery like?",
-        "How consultation works",
-        "ENT treatments",
-    ]
-    assert "Other question" in titles
-
-
-def test_faq_answer_is_stored_text_and_offers_follow_ups():
-    plan = plan_turn("What is rhinoplasty?", None, FAQS)
-    assert plan.parts[0].body.startswith("Rhinoplasty is a surgical procedure")
+def test_faq_answer_is_stored_text_and_offers_approved_follow_ups():
+    plan = plan_turn("What is rhinoplasty?", None, APPROVED)
+    assert plan.parts[0].body == next(f.answer for f in APPROVED if f.slug == "what_is_rhinoplasty")
     assert plan.auto_resolved is True
-    titles = [row.title for section in plan.parts[1].sections for row in section.rows]
+    follow = plan.parts[1]
+    assert follow.body == "Would you like to know more?"
+    titles = _titles(follow)
     assert "Who is a good candidate?" in titles
     assert "What is recovery like?" in titles
-    assert "Talk to the clinic" in titles
-    assert "Ask another question" in titles
+    assert titles[-2:] == ["Ask another question", "Talk to the clinic"]
+
+
+def test_unanswered_related_questions_are_dropped_from_follow_up():
+    plan = plan_turn("How do I book an appointment?", None, APPROVED)
+    follow_ids = [row.id for section in plan.parts[1].sections for row in section.rows]
+    assert "faq:clinic_timings" not in follow_ids
+    assert "faq:clinic_contact" not in follow_ids
+    assert follow_ids == ["action:menu", "action:talk"]
+    assert plan.parts[1].kind == "buttons"
+
+
+def test_ask_another_after_answer_shows_the_list_again():
+    plan = plan_turn("Ask another question", "action:menu", APPROVED)
+    assert not plan.parts[0].body.startswith("Hi! Welcome")
+    assert "faq:what_is_rhinoplasty" in _ids(plan.parts)
 
 
 def test_talk_to_clinic_is_a_handoff():
-    plan = plan_turn("please talk to the clinic about my case", None, FAQS)
+    plan = plan_turn("please talk to the clinic about my case", None, APPROVED)
     assert plan.set_status == "pending_human"
     assert plan.attention_reason == "human_requested"
     assert "passed your request" in plan.parts[0].body
@@ -127,22 +242,119 @@ def _payload(phone: str, message_id: str, text: str, interactive: dict | None = 
     return json.dumps(body).encode()
 
 
-def _mock_sends(monkeypatch):
-    counter = {"n": 0}
+def _record_sends(monkeypatch) -> list[dict]:
+    sent: list[dict] = []
 
-    def send(self, **kwargs):
-        counter["n"] += 1
-        return SentMessage(whatsapp_message_id=f"wamid.faq.{counter['n']}")
+    def record(self, **kwargs):
+        sent.append(kwargs)
+        return SentMessage(whatsapp_message_id=f"wamid.out.{len(sent)}")
 
-    monkeypatch.setattr(
-        "app.services.conversations.conversation_service.MetaWhatsAppService.send_text",
-        send,
+    monkeypatch.setattr("app.services.conversations.conversation_service.MetaWhatsAppService.send_text", record)
+    monkeypatch.setattr("app.services.conversations.conversation_service.MetaWhatsAppService.send_interactive", record)
+    return sent
+
+
+def _approve_answered(client: TestClient, auth_header) -> list[dict]:
+    approved = []
+    for item in client.get("/api/faqs", headers=auth_header).json():
+        if item["answer_status"] == "needs_answer":
+            continue
+        response = client.patch(f"/api/faqs/{item['id']}", headers=auth_header, json={"approved": True})
+        assert response.status_code == 200, response.text
+        approved.append(response.json())
+    return approved
+
+
+def _sent_ids(messages: list[dict]) -> list[str]:
+    return [row["id"] for message in messages for section in message.get("sections") or [] for row in section["rows"]]
+
+
+def test_seeded_faqs_are_hidden_until_approved(client: TestClient, auth_header, monkeypatch):
+    faqs = client.get("/api/faqs", headers=auth_header).json()
+    assert len(faqs) == 14
+    assert not any(item["shown_to_patients"] for item in faqs)
+    statuses = {item["slug"]: item["answer_status"] for item in faqs}
+    for slug in UNANSWERED_SLUGS:
+        assert statuses[slug] == "needs_answer"
+    assert statuses["what_is_rhinoplasty"] == "needs_review"
+
+    sent = _record_sends(monkeypatch)
+    raw = _payload("14155550020", "wamid.in.hidden", "Hi")
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert not any(row_id.startswith("faq:") for row_id in _sent_ids(sent))
+
+
+def test_unanswered_faq_cannot_be_approved_or_reach_whatsapp(client: TestClient, auth_header, monkeypatch):
+    _approve_answered(client, auth_header)
+    location = next(item for item in client.get("/api/faqs", headers=auth_header).json() if item["slug"] == "clinic_location")
+    refused = client.patch(f"/api/faqs/{location['id']}", headers=auth_header, json={"approved": True})
+    assert refused.status_code == 400
+
+    sent = _record_sends(monkeypatch)
+    for message_id, text, interactive in (
+        ("wamid.u1", "Hi", None),
+        ("wamid.u2", "Where is the clinic?", None),
+        ("wamid.u3", "", {"type": "list_reply", "list_reply": {"id": "faq:clinic_location", "title": "Where is the clinic?"}}),
+    ):
+        raw = _payload("14155550021", message_id, text, interactive)
+        assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert "faq:clinic_location" not in _sent_ids(sent)
+    assert "faq:clinic_timings" not in _sent_ids(sent)
+    assert "faq:what_is_rhinoplasty" in _sent_ids(sent)
+    assert not any("still need" in message["body"] for message in sent)
+
+
+def test_admin_answer_and_approve_exposes_faq(client: TestClient, auth_header, monkeypatch):
+    location = next(item for item in client.get("/api/faqs", headers=auth_header).json() if item["slug"] == "clinic_location")
+    answer = "Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center is located at 12 MG Road, Pune."
+    saved = client.patch(f"/api/faqs/{location['id']}", headers=auth_header, json={"answer": answer})
+    assert saved.json()["answer_status"] == "needs_review"
+    assert saved.json()["shown_to_patients"] is False
+    approved = client.patch(f"/api/faqs/{location['id']}", headers=auth_header, json={"approved": True})
+    assert approved.json()["answer_status"] == "approved"
+    assert approved.json()["shown_to_patients"] is True
+
+    sent = _record_sends(monkeypatch)
+    raw = _payload(
+        "14155550022",
+        "wamid.in.location",
+        "",
+        {"type": "list_reply", "list_reply": {"id": "faq:clinic_location", "title": "Where is the clinic?"}},
     )
-    monkeypatch.setattr(
-        "app.services.conversations.conversation_service.MetaWhatsAppService.send_interactive",
-        send,
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert sent[0]["body"] == answer
+    assert sent[1]["body"] == "Would you like to know more?"
+
+
+def test_create_faq_without_answer_needs_answer(client: TestClient, auth_header):
+    created = client.post(
+        "/api/faqs",
+        headers=auth_header,
+        json={"category": "clinic", "question": "Is parking available?", "answer": ""},
     )
-    return counter
+    assert created.status_code == 201, created.text
+    assert created.json()["answer_status"] == "needs_answer"
+    assert created.json()["shown_to_patients"] is False
+
+
+def test_turning_faq_off_hides_it_and_keeps_approval(client: TestClient, auth_header):
+    approved = _approve_answered(client, auth_header)
+    target = approved[0]
+    toggled = client.patch(f"/api/faqs/{target['id']}", headers=auth_header, json={"active": False})
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["answer_status"] == "approved"
+    assert toggled.json()["shown_to_patients"] is False
+
+
+def test_welcome_preview_lists_only_ready_faqs(client: TestClient, auth_header):
+    _approve_answered(client, auth_header)
+    preview = client.get("/api/faqs/welcome-preview", headers=auth_header)
+    assert preview.status_code == 200, preview.text
+    messages = preview.json()["messages"]
+    assert messages[0]["body"].startswith("Hi! Welcome")
+    options = [option for message in messages for option in message["options"]]
+    assert "Where is the clinic?" not in options
+    assert "What is rhinoplasty?" in options
 
 
 def test_webhook_answers_from_faq_without_gemini(client: TestClient, auth_header, monkeypatch):
@@ -150,7 +362,8 @@ def test_webhook_answers_from_faq_without_gemini(client: TestClient, auth_header
         raise AssertionError("Gemini must not answer patient FAQs")
 
     monkeypatch.setattr("app.services.ai.gemini_ai_service.GeminiAIService.generate_reply", forbidden)
-    _mock_sends(monkeypatch)
+    _approve_answered(client, auth_header)
+    _record_sends(monkeypatch)
     raw = _payload("14155552671", "wamid.in.rhino", "What is rhinoplasty?")
     response = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
     assert response.status_code == 200, response.text
@@ -172,8 +385,20 @@ def test_webhook_answers_from_faq_without_gemini(client: TestClient, auth_header
     assert "ai" not in senders
 
 
+def test_unknown_general_question_does_not_flood_needs_attention(client: TestClient, auth_header, monkeypatch):
+    _approve_answered(client, auth_header)
+    sent = _record_sends(monkeypatch)
+    raw = _payload("14155550030", "wamid.in.general", "I want to know something")
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert sent[0]["body"].startswith("Hi! Welcome")
+    assert "action:talk" in _sent_ids(sent)
+    body = client.get("/api/conversations/overview", headers=auth_header).json()
+    assert body["needs_attention"] == 0
+    assert body["faq_conversations"] == 1
+
+
 def test_unmatched_question_lands_in_needs_attention(client: TestClient, auth_header, monkeypatch):
-    _mock_sends(monkeypatch)
+    _record_sends(monkeypatch)
     raw = _payload("14155550002", "wamid.in.unknown", "I have another question about my case.")
     response = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
     assert response.status_code == 200, response.text
@@ -181,21 +406,18 @@ def test_unmatched_question_lands_in_needs_attention(client: TestClient, auth_he
     body = overview.json()
     assert body["needs_attention"] == 1
     assert body["human_conversations"] == 1
+    assert body["faq_conversations"] == 0
     item = body["attention_items"][0]
     assert item["patient_name"] == "Rachy"
     assert item["reason_label"] == "Patient requested human assistance"
     assert "my case" in item["last_message"]
+    human = client.get("/api/conversations?kind=human", headers=auth_header).json()["items"]
+    assert "my case" in human[0]["last_patient_message"]
 
 
 def test_whatsapp_hi_to_answer_to_handoff_journey(client: TestClient, auth_header, monkeypatch):
-    sent: list[dict] = []
-
-    def record(self, **kwargs):
-        sent.append(kwargs)
-        return SentMessage(whatsapp_message_id=f"wamid.journey.{len(sent)}")
-
-    monkeypatch.setattr("app.services.conversations.conversation_service.MetaWhatsAppService.send_text", record)
-    monkeypatch.setattr("app.services.conversations.conversation_service.MetaWhatsAppService.send_interactive", record)
+    approved = _approve_answered(client, auth_header)
+    sent = _record_sends(monkeypatch)
     phone = "14155550009"
 
     def post(message_id: str, text: str, interactive: dict | None = None) -> None:
@@ -204,22 +426,18 @@ def test_whatsapp_hi_to_answer_to_handoff_journey(client: TestClient, auth_heade
         assert response.status_code == 200, response.text
 
     post("wamid.j1", "Hi")
-    welcome = sent[-1]
+    welcome = sent[0]
     assert welcome["body"].startswith("Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋")
     assert "How can we help you today?" in welcome["body"]
     assert welcome["kind"] == "list"
-    welcome_rows = [row["title"] for section in welcome["sections"] for row in section["rows"]]
-    assert welcome_rows == [
-        "What is rhinoplasty?",
-        "Who is a good candidate?",
-        "What is recovery like?",
-        "How consultation works",
-        "ENT treatments",
-        "Other question",
-    ]
+    assert welcome["list_button"] == "View questions"
+    welcome_ids = _sent_ids(sent)
+    assert sorted(i for i in welcome_ids if i.startswith("faq:")) == sorted(f"faq:{item['slug']}" for item in approved)
+    assert "action:other" not in welcome_ids
+    welcome_count = len(sent)
 
     post("wamid.j2", "", {"type": "list_reply", "list_reply": {"id": "faq:what_is_rhinoplasty", "title": "What is rhinoplasty?"}})
-    answer, follow_up = sent[-2], sent[-1]
+    answer, follow_up = sent[welcome_count], sent[welcome_count + 1]
     assert answer["body"].startswith("Rhinoplasty is a surgical procedure")
     assert follow_up["body"] == "Would you like to know more?"
     follow_rows = [row["title"] for section in follow_up["sections"] for row in section["rows"]]
@@ -250,7 +468,7 @@ def test_whatsapp_hi_to_answer_to_handoff_journey(client: TestClient, auth_heade
 
 
 def test_diagnosis_question_lands_in_needs_attention(client: TestClient, auth_header, monkeypatch):
-    _mock_sends(monkeypatch)
+    _record_sends(monkeypatch)
     raw = _payload("14155550010", "wamid.in.dx", "Do I have a deviated septum?")
     response = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
     assert response.status_code == 200, response.text
@@ -260,20 +478,12 @@ def test_diagnosis_question_lands_in_needs_attention(client: TestClient, auth_he
     assert body["attention_items"][0]["reason_label"] == "Personal medical question"
 
 
-def test_turning_faq_off_keeps_needs_review(client: TestClient, auth_header):
-    faqs = client.get("/api/faqs", headers=auth_header).json()
-    assert len(faqs) == 14
-    assert all(item["needs_review"] for item in faqs)
-    target = faqs[0]
-    toggled = client.patch(f"/api/faqs/{target['id']}", headers=auth_header, json={"active": False})
-    assert toggled.status_code == 200, toggled.text
-    assert toggled.json()["needs_review"] is True
-    edited = client.patch(f"/api/faqs/{target['id']}", headers=auth_header, json={"answer": "Clinic-approved answer."})
-    assert edited.json()["needs_review"] is False
-
-
 def test_button_selection_uses_the_saved_answer(client: TestClient, auth_header, monkeypatch):
-    _mock_sends(monkeypatch)
+    _approve_answered(client, auth_header)
+    custom = "Clinic-approved rhinoplasty answer, edited by the team."
+    rhino = next(item for item in client.get("/api/faqs", headers=auth_header).json() if item["slug"] == "what_is_rhinoplasty")
+    client.patch(f"/api/faqs/{rhino['id']}", headers=auth_header, json={"answer": custom, "approved": True})
+    sent = _record_sends(monkeypatch)
     raw = _payload(
         "14155550003",
         "wamid.in.button",
@@ -282,8 +492,9 @@ def test_button_selection_uses_the_saved_answer(client: TestClient, auth_header,
     )
     response = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
     assert response.status_code == 200, response.text
+    assert sent[0]["body"] == custom
     listed = client.get("/api/conversations?kind=faq", headers=auth_header)
     conversation_id = listed.json()["items"][0]["id"]
     detail = client.get(f"/api/conversations/{conversation_id}", headers=auth_header)
     contents = "\n".join(item["content"] for item in detail.json()["messages"])
-    assert "Rhinoplasty is a surgical procedure" in contents
+    assert custom in contents

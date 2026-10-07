@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { PageHeader, StatusBadge, when } from "../components/Layout";
 import { api } from "../services/api";
@@ -19,10 +19,13 @@ export function PatientDetailPage() {
   const [patient, setPatient] = useState<Patient | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [source, setSource] = useState("Front desk");
+  const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
+  const [pending, setPending] = useState<null | "opt-in" | "opt-out">(null);
+  const lock = useRef(false);
 
   function load() {
-    Promise.all([api<Patient>(`/api/patients/${id}`), api<History>(`/api/patients/${id}/history`)])
+    return Promise.all([api<Patient>(`/api/patients/${id}`), api<History>(`/api/patients/${id}/history`)])
       .then(([nextPatient, nextHistory]) => {
         setPatient(nextPatient);
         setHistory(nextHistory);
@@ -34,12 +37,24 @@ export function PatientDetailPage() {
     load();
   }, [id]);
 
-  async function opt(path: string, body?: object) {
+  async function opt(path: "opt-in" | "opt-out", body?: object) {
+    if (lock.current) return;
+    if (path === "opt-in" && !source.trim()) {
+      setSourceError("Say where this consent was collected.");
+      return;
+    }
+    lock.current = true;
+    setPending(path);
+    setSourceError("");
+    setError("");
     try {
       await api(`/api/patients/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined });
-      load();
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      lock.current = false;
+      setPending(null);
     }
   }
 
@@ -71,10 +86,24 @@ export function PatientDetailPage() {
           ) : (
             <p className="text-sm">No WhatsApp consent on file.</p>
           )}
-          <input value={source} onChange={(event) => setSource(event.target.value)} />
+          <div>
+            <input
+              value={source}
+              aria-invalid={Boolean(sourceError)}
+              onChange={(event) => {
+                setSource(event.target.value);
+                setSourceError("");
+              }}
+            />
+            {sourceError && <p className="mt-1 text-xs text-clay">{sourceError}</p>}
+          </div>
           <div className="flex gap-2">
-            <button className="primary" type="button" onClick={() => opt("opt-in", { consent_source: source })}>Record opt-in</button>
-            <button className="secondary" type="button" onClick={() => opt("opt-out")}>Record opt-out</button>
+            <button className="primary" type="button" disabled={pending !== null} aria-busy={pending === "opt-in"} onClick={() => opt("opt-in", { consent_source: source })}>
+              {pending === "opt-in" ? "Saving…" : "Record opt-in"}
+            </button>
+            <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "opt-out"} onClick={() => opt("opt-out")}>
+              {pending === "opt-out" ? "Saving…" : "Record opt-out"}
+            </button>
           </div>
         </section>
       </div>
