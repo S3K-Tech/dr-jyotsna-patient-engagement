@@ -414,24 +414,35 @@ def _record_campaign_thread(db: Session, patient: Patient, message: Message, tem
 
 
 def _finalize(db: Session, campaign: Campaign) -> None:
+    refresh_campaign_outcome(db, campaign)
+    campaign.completed_at = utcnow()
+    db.commit()
+
+
+def refresh_campaign_outcome(db: Session, campaign: Campaign) -> None:
+    """Derive campaign status from its recipients. Meta can report a failure after it accepted the send."""
     recipients = db.query(CampaignRecipient).filter(CampaignRecipient.campaign_id == campaign.id).all()
     if not recipients:
         campaign.status = CampaignStatus.failed.value
         campaign.failure_reason = "No eligible opted-in patients for this audience."
     else:
-        statuses = {row.status for row in recipients}
-        if statuses <= {DeliveryStatus.failed.value}:
+        failed = [row for row in recipients if row.status == DeliveryStatus.failed.value]
+        pending = [row for row in recipients if row.status == DeliveryStatus.pending.value]
+        if len(failed) == len(recipients):
             campaign.status = CampaignStatus.failed.value
             campaign.failure_reason = "Every recipient failed."
+            error = next((row.error_message for row in failed if row.error_message), None)
+            if error:
+                campaign.failure_reason += f" WhatsApp reported: {error}"
         else:
             campaign.status = CampaignStatus.sent.value
-            if DeliveryStatus.failed.value in statuses or DeliveryStatus.pending.value in statuses:
-                campaign.failure_reason = "Some recipients were not confirmed as sent."
-            else:
-                campaign.failure_reason = None
-    campaign.completed_at = utcnow()
+            problems = []
+            if failed:
+                problems.append(f"{len(failed)} of {len(recipients)} recipients failed.")
+            if pending:
+                problems.append("Some recipients were not confirmed as sent.")
+            campaign.failure_reason = " ".join(problems) or None
     campaign.updated_at = utcnow()
-    db.commit()
 
 
 def _fail_campaign(db: Session, campaign: Campaign, reason: str) -> None:

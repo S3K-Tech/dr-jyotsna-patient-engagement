@@ -12,10 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.models.base import utcnow
-from app.models.campaign import CampaignRecipient
-from app.models.enums import STATUS_RANK, DeliveryStatus
+from app.models.campaign import Campaign, CampaignRecipient
+from app.models.enums import STATUS_RANK, CampaignStatus, DeliveryStatus
 from app.models.message import Message
 from app.models.webhook_event import WebhookEvent
+from app.services.campaigns.campaign_service import refresh_campaign_outcome
 from app.services.conversations.conversation_service import ConversationService
 from app.services.whatsapp.signatures import verify_meta_signature
 
@@ -123,6 +124,16 @@ class WhatsAppWebhookService:
             )
             if recipient.message_id is None:
                 recipient.message_id = message.id
+            self._refresh_campaign(db, recipient.campaign_id)
+
+    @staticmethod
+    def _refresh_campaign(db: Session, campaign_id: str) -> None:
+        campaign = db.get(Campaign, campaign_id)
+        # A campaign still sending is finalised by the send loop once every recipient is attempted.
+        if campaign is None or campaign.status not in {CampaignStatus.sent.value, CampaignStatus.failed.value}:
+            return
+        db.flush()
+        refresh_campaign_outcome(db, campaign)
 
     def _store(
         self,
@@ -217,5 +228,12 @@ def _status_error(status: dict[str, Any]) -> tuple[str | None, str | None]:
         return None, None
     error = errors[0]
     code = error.get("code")
-    message = error.get("title") or error.get("message")
-    return (str(code) if code is not None else None, str(message)[:500] if message else None)
+    title = str(error.get("title") or error.get("message") or "").strip()
+    error_data = error.get("error_data") if isinstance(error.get("error_data"), dict) else {}
+    details = str(error_data.get("details") or "").strip()
+    parts = [title or "WhatsApp delivery failed"]
+    if code is not None:
+        parts[0] += f" ({code})"
+    if details and details != title:
+        parts.append(details)
+    return (str(code) if code is not None else None, ": ".join(parts)[:500])

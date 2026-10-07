@@ -278,3 +278,114 @@ def test_campaign_validation(client: TestClient, auth_header, meta):
     assert without_consent.status_code == 400
     assert "opt-in" in without_consent.json()["detail"]
     assert meta == []
+
+
+def _status_webhook(client: TestClient, wamid: str, status: str, errors: list[dict] | None = None):
+    import hashlib
+    import hmac
+    import json
+
+    entry = {"id": wamid, "status": status, "timestamp": "1791360262", "recipient_id": "14155550241"}
+    if errors:
+        entry["errors"] = errors
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{"changes": [{"field": "messages", "value": {"statuses": [entry]}}]}],
+    }
+    raw = json.dumps(payload).encode()
+    digest = hmac.new(b"test-app-secret", raw, hashlib.sha256).hexdigest()
+    response = client.post(
+        "/api/webhooks/whatsapp",
+        content=raw,
+        headers={"X-Hub-Signature-256": f"sha256={digest}", "Content-Type": "application/json"},
+    )
+    assert response.status_code == 200, response.text
+
+
+MEDIA_404 = [
+    {
+        "code": 131053,
+        "title": "Media upload error",
+        "message": "Media upload error",
+        "error_data": {"details": "Downloading media from weblink failed with http code 404, status message Not Found"},
+    }
+]
+
+
+def _send_promotion(client: TestClient, headers: dict, patient_ids: list[str]) -> str:
+    templates = _templates(client, headers)
+    created = client.post(
+        "/api/campaigns",
+        headers=headers,
+        json={
+            "name": "New opening in Juhu",
+            "campaign_type": "marketing",
+            "whatsapp_template_id": templates["clinic_promotion"]["id"],
+            "patient_ids": patient_ids,
+        },
+    )
+    assert created.status_code == 201, created.text
+    campaign_id = created.json()["id"]
+    sent = client.post(f"/api/campaigns/{campaign_id}/send", headers=headers)
+    assert sent.status_code == 200, sent.text
+    return campaign_id
+
+
+def _recipient(campaign_id: str, patient_id: str):
+    from app.core.database import SessionLocal
+    from app.models.campaign import CampaignRecipient
+
+    db = SessionLocal()
+    try:
+        return (
+            db.query(CampaignRecipient)
+            .filter(CampaignRecipient.campaign_id == campaign_id, CampaignRecipient.patient_id == patient_id)
+            .one()
+        )
+    finally:
+        db.close()
+
+
+def test_failed_webhook_after_meta_accepted_marks_recipient_and_campaign_failed(
+    client: TestClient, auth_header, meta
+):
+    patient = _patient(client, auth_header, "Rachy", "+14155550241")
+    campaign_id = _send_promotion(client, auth_header, [patient])
+
+    before = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
+    assert before["status"] == "sent"
+    assert before["sent"] == 1
+    assert before["failure_reason"] is None
+
+    _status_webhook(client, "wamid.campaign.1", "failed", MEDIA_404)
+
+    after = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
+    assert after["status"] == "failed"
+    assert after["sent"] == 0
+    assert after["failed"] == 1
+    assert "131053" in after["failure_reason"]
+    assert "http code 404" in after["failure_reason"]
+
+    recipient = _recipient(campaign_id, patient)
+    assert recipient.status == "failed"
+    assert recipient.failed_at is not None
+    assert recipient.error_message == (
+        "Media upload error (131053): Downloading media from weblink failed with http code 404, "
+        "status message Not Found"
+    )
+
+
+def test_partial_webhook_failure_keeps_campaign_sent_with_failed_count(client: TestClient, auth_header, meta):
+    first = _patient(client, auth_header, "First", "+14155550251")
+    second = _patient(client, auth_header, "Second", "+14155550252")
+    campaign_id = _send_promotion(client, auth_header, [first, second])
+    wamids = {payload["to"]: f"wamid.campaign.{index}" for index, payload in enumerate(meta, start=1)}
+
+    _status_webhook(client, wamids["14155550251"], "delivered")
+    _status_webhook(client, wamids["14155550252"], "failed", MEDIA_404)
+
+    detail = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
+    assert detail["status"] == "sent"
+    assert detail["delivered"] == 1
+    assert detail["failed"] == 1
+    assert detail["failure_reason"] == "1 of 2 recipients failed."

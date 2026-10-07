@@ -15,6 +15,7 @@ from app.core.database import SessionLocal, get_db
 from app.core.logging import configure_logging
 from app.core.seed import seed_database
 from app.models.admin_user import AdminUser
+from app.services.content.storage import LocalMediaStorage, StorageError, get_storage
 from app.workers.campaign_worker import campaign_worker_loop
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ async def lifespan(app: FastAPI):
     configure_logging()
     settings = get_settings()
     settings.validate_runtime()
+    _check_media_storage()
     db = SessionLocal()
     try:
         seed_database(db)
@@ -38,6 +40,23 @@ async def lifespan(app: FastAPI):
     stop.set()
     if worker is not None:
         await worker
+
+
+def _check_media_storage() -> None:
+    """Uploads must survive redeploys; on Railway that requires a volume mounted at this path."""
+    try:
+        storage = get_storage()
+    except (StorageError, OSError) as exc:
+        logger.error("Media storage is unavailable: %s", exc)
+        return
+    if not isinstance(storage, LocalMediaStorage):
+        return
+    try:
+        storage.check_writable()
+    except StorageError as exc:
+        logger.error("%s Uploads will fail until this is fixed.", exc)
+        return
+    logger.info("Media storage ready at %s (%d files).", storage.root.resolve(), storage.file_count())
 
 
 def create_app() -> FastAPI:

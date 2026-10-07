@@ -9,7 +9,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN mkdir -p storage \
+ENV STORAGE_LOCAL_PATH=/app/storage
+RUN mkdir -p /app/storage \
     && useradd --create-home appuser \
     && chown -R appuser:appuser /app
 

@@ -46,7 +46,10 @@ class LocalMediaStorage(MediaStorage):
         self.root = root
         self.public_base_url = public_base_url.rstrip("/")
         self.max_bytes = max_bytes
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
     def save(self, data: bytes, filename: str, mime_type: str) -> StoredObject:
         if len(data) > self.max_bytes:
@@ -59,13 +62,31 @@ class LocalMediaStorage(MediaStorage):
             raise StorageError("File extension does not match its type.")
         key = f"{uuid.uuid4().hex}{suffix}"
         target = self.root / key
-        target.write_bytes(data)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        except OSError as exc:
+            raise StorageError(
+                f"Media storage at {self.root} is not writable. Check the volume mount and its permissions."
+            ) from exc
         return StoredObject(key=key, mime_type=mime_type, original_filename=Path(filename).name)
+
+    def check_writable(self) -> None:
+        probe = self.root / f".write-check-{uuid.uuid4().hex}"
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            probe.write_bytes(b"")
+            probe.unlink()
+        except OSError as exc:
+            raise StorageError(f"Media storage at {self.root} is not writable: {exc.strerror or exc}") from exc
+
+    def file_count(self) -> int:
+        return sum(1 for item in self.root.iterdir() if item.is_file() and not item.name.startswith("."))
 
     def path_for(self, key: str) -> Path:
         safe = Path(key).name
         path = self.root / safe
-        if not path.is_file():
+        if safe.startswith(".") or not path.is_file():
             raise StorageError("Media file was not found.")
         return path
 
