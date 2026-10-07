@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { Button, Eyebrow, SectionIntro } from "../components/Site";
+import { clinic } from "../data/clinic";
 
 const contactFaqs = [
   [
@@ -94,29 +95,51 @@ export function ContactPage() {
           <Eyebrow light>Clinic contact</Eyebrow>
           <h2>Dr. Jyotsna Jagtap’s ENT Hospital &amp; Rhinoplasty Center</h2>
           <p>
-            Exact contact information will be published only after verification by the clinic.
+            Reach the clinic desk for rhinoplasty and ENT appointment coordination in Thane West.
           </p>
         </div>
         <dl>
           <div>
             <dt>Location</dt>
-            <dd>Thane West · Mumbai Metropolitan Region</dd>
+            <dd>{clinic.region}</dd>
           </div>
           <div>
             <dt>Clinic address</dt>
-            <dd>[Verified clinic address required]</dd>
+            <dd>{clinic.address}</dd>
           </div>
           <div>
             <dt>Primary phone</dt>
-            <dd>[Verified clinic phone required]</dd>
+            <dd>
+              <a href={`tel:${clinic.phonePrimaryTel}`}>{clinic.phones[0]}</a>
+              <br />
+              <a href={`tel:${clinic.phoneSecondaryTel}`}>{clinic.phones[1]}</a>
+            </dd>
+          </div>
+          <div>
+            <dt>Email</dt>
+            <dd>
+              <a href={`mailto:${clinic.email}`}>{clinic.email}</a>
+            </dd>
           </div>
           <div>
             <dt>WhatsApp</dt>
-            <dd>[Verified clinic WhatsApp required]</dd>
+            <dd>
+              <a href={clinic.whatsappUrl} target="_blank" rel="noreferrer">
+                {clinic.phones[0]}
+              </a>
+              <br />
+              <small>Clinic mobile published for patient contact</small>
+            </dd>
           </div>
           <div>
             <dt>Appointment hours</dt>
-            <dd>[Verified appointment hours required]</dd>
+            <dd>
+              Hospital: {clinic.hospitalHours}
+              <br />
+              Consultation: {clinic.consultationHours}
+              <br />
+              {clinic.sundayNote}
+            </dd>
           </div>
         </dl>
       </section>

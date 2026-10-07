@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { clinic } from "../data/clinic";
 
 export type ButtonProps = {
   children: React.ReactNode;
@@ -30,21 +31,33 @@ export function Eyebrow({
 
 export function Mark() {
   return (
-    <span className="mark" aria-hidden="true">
-      <span>J</span>
-    </span>
+    <img
+      className="brand-logo"
+      src={clinic.images.logo}
+      alt="Dr. Jyotsna Jagtap's ENT Hospital and Rhinoplasty Center"
+    />
   );
 }
 
 export function PhotoPlaceholder({
   label,
   className = "",
+  src,
 }: {
   label: string;
   className?: string;
+  src?: string;
 }) {
+  if (src) {
+    return (
+      <div className={`real-photo real-photo--filled ${className}`.trim()} role="img" aria-label={label}>
+        <img src={src} alt={label} />
+      </div>
+    );
+  }
+
   return (
-    <div className={`real-photo ${className}`} role="img" aria-label={label}>
+    <div className={`real-photo ${className}`.trim()} role="img" aria-label={label}>
       <span>{label}</span>
     </div>
   );
@@ -96,17 +109,14 @@ function Header() {
   return (
     <header className="site-header">
       <div className="utility">
-        <span>Thane West · Mumbai Metropolitan Region</span>
-        <span>Clinic desk · [Verified phone number]</span>
+        <span>{clinic.locationShort}</span>
+        <a href={`tel:${clinic.phonePrimaryTel}`}>Clinic desk · {clinic.phones[0]}</a>
+        <a href={`mailto:${clinic.email}`}>{clinic.email}</a>
         <span>EN&nbsp;&nbsp; हिंदी&nbsp;&nbsp; मराठी</span>
       </div>
       <div className="nav-shell">
         <Link className="brand" to="/" aria-label="Dr. Jyotsna Jagtap home">
           <Mark />
-          <span>
-            <strong>Dr. Jyotsna Jagtap</strong>
-            <small>ENT Hospital &amp; Rhinoplasty Center</small>
-          </span>
         </Link>
         <nav className="desktop-nav" aria-label="Primary navigation">
           <button
@@ -198,10 +208,6 @@ function Footer() {
       <div className="site-footer__primary">
         <div className="footer__brand">
           <Mark />
-          <div>
-            <strong>Dr. Jyotsna Jagtap</strong>
-            <span>ENT Hospital &amp; Rhinoplasty Center</span>
-          </div>
         </div>
         <p>
           A specialist practice for rhinoplasty, facial plastic surgery and advanced ENT care in
@@ -226,7 +232,9 @@ function Footer() {
           <strong>Dr. Jyotsna</strong>
           <Link to="/about">Professional profile</Link>
           <Link to="/learn">Dr. Jyotsna Explains</Link>
-          <span>[Publications pending verification]</span>
+          <a href={clinic.instagram} target="_blank" rel="noreferrer">
+            Instagram
+          </a>
         </div>
         <div>
           <strong>Patient support</strong>
@@ -236,9 +244,9 @@ function Footer() {
         </div>
         <div>
           <strong>Clinical details</strong>
-          <span>MMC Reg. No. 82635</span>
-          <span>[Verified clinic phone]</span>
-          <span>[Verified appointment hours]</span>
+          <span>{clinic.mmc}</span>
+          <a href={`tel:${clinic.phonePrimaryTel}`}>{clinic.phones[0]}</a>
+          <span>{clinic.consultationHours}</span>
         </div>
       </div>
       <div className="site-footer__legal">
@@ -252,29 +260,53 @@ function Footer() {
 function MobileActions() {
   return (
     <nav className="mobile-actions" aria-label="Quick actions">
-      <a href="tel:+910000000000">Call</a>
-      <Link to="/contact">WhatsApp</Link>
+      <a href={`tel:${clinic.phonePrimaryTel}`}>Call</a>
+      <a href={clinic.whatsappUrl} target="_blank" rel="noreferrer">
+        WhatsApp
+      </a>
       <Link to="/consultation/rhinoplasty">Start Consultation</Link>
     </nav>
   );
 }
 
-export function BeforeAfter({ caseLabel = "Case 07 · Clinical documentation" }) {
+export function BeforeAfter({
+  caseLabel = "Case 01 · Clinical documentation",
+  beforeSrc,
+  afterSrc,
+}: {
+  caseLabel?: string;
+  beforeSrc?: string;
+  afterSrc?: string;
+}) {
   const [position, setPosition] = useState(52);
+  const hasImages = Boolean(beforeSrc && afterSrc);
 
   return (
     <div className="case-comparison">
       <div
-        className="before-after"
+        className={`before-after${hasImages ? " before-after--photos" : ""}`}
         style={{ "--position": `${position}%` } as React.CSSProperties}
       >
-        <div className="before-after__panel before-after__before">
-          <span>Before</span>
-          <p>Approved patient image</p>
-        </div>
-        <div className="before-after__panel before-after__after">
-          <span>After</span>
-        </div>
+        {hasImages ? (
+          <>
+            <img className="before-after__photo" src={beforeSrc} alt="" />
+            <div className="before-after__panel before-after__after">
+              <img className="before-after__photo" src={afterSrc} alt="" />
+              <span>After</span>
+            </div>
+            <span className="before-after__label before-after__label--before">Before</span>
+          </>
+        ) : (
+          <>
+            <div className="before-after__panel before-after__before">
+              <span>Before</span>
+              <p>Approved patient image</p>
+            </div>
+            <div className="before-after__panel before-after__after">
+              <span>After</span>
+            </div>
+          </>
+        )}
         <div className="before-after__divider" aria-hidden="true">
           <span>↔</span>
         </div>
@@ -360,8 +392,12 @@ export function ConsultationCTA({
       <div>
         <p>{copy}</p>
         <div className="button-row">
-          <Button variant="light">{action}</Button>
-          <Button variant="text">WhatsApp Our Team</Button>
+          <Button href="/consultation/rhinoplasty" variant="light">
+            {action}
+          </Button>
+          <Button href={clinic.whatsappUrl} variant="text">
+            WhatsApp Our Team
+          </Button>
         </div>
       </div>
     </section>

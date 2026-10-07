@@ -7,6 +7,7 @@ import {
   PreserveToggle,
   SectionIntro,
 } from "../components/Site";
+import { clinic, featuredCase } from "../data/clinic";
 
 export function HomePage() {
   return (
@@ -18,40 +19,44 @@ export function HomePage() {
           <p className="flagship-hero__philosophy">Where Form and Function Work Together</p>
           <p className="flagship-hero__body">
             An individualized surgical approach shaped by anatomy, natural facial harmony and
-            functional breathing.
+            functional breathing at {clinic.name}, {clinic.locationShort}.
           </p>
           <div className="button-row">
-            <Button>Start Your Rhinoplasty Consultation</Button>
+            <Button href="/consultation/rhinoplasty">Start Your Rhinoplasty Consultation</Button>
             <Button variant="text" href="/rhinoplasty">
               Explore the Clinical Approach
             </Button>
           </div>
           <div className="flagship-hero__credentials">
-            <span>MS (ENT), DNB (ENT), DORL</span>
-            <span>MMC Reg. No. 82635</span>
+            <span>{clinic.qualifications}</span>
+            <span>{clinic.mmc}</span>
           </div>
         </div>
         <div className="flagship-hero__media">
           <PhotoPlaceholder
-            className="real-photo--portrait"
-            label="Approved authority portrait of Dr. Jyotsna"
+            className="real-photo--portrait real-photo--hero"
+            label="Dr. Jyotsna Jagtap in clinic"
+            src={clinic.images.portrait}
           />
-          <span className="photo-direction">Direct · calm · assured · natural light</span>
         </div>
       </section>
 
-      <section className="proof-strip" aria-label="Clinical experience">
+      <section className="proof-strip proof-strip--contact" aria-label="Clinic contact">
         <article>
-          <strong>25+</strong>
-          <span>Years of surgical experience</span>
+          <strong>Thane West</strong>
+          <span>Kapurbawdi · Krishna Tower · Above Sanman Hotel</span>
         </article>
         <article>
-          <strong>1,000+</strong>
-          <span>Rhinoplasty surgeries</span>
+          <strong>
+            <a href={`tel:${clinic.phonePrimaryTel}`}>+91 91674 31556</a>
+          </strong>
+          <span>
+            Clinic desk · <a href={`mailto:${clinic.email}`}>{clinic.email}</a>
+          </span>
         </article>
         <article>
-          <strong>Stuttgart</strong>
-          <span>Specialist training in Germany</span>
+          <strong>Mon–Sat</strong>
+          <span>11:00 AM–2:00 PM · 6:30 PM–9:00 PM · Sunday closed</span>
         </article>
       </section>
 
@@ -83,7 +88,9 @@ export function HomePage() {
                 Structured pathways for sinus care, microscopic ear surgery, audiology, vertigo,
                 allergy and pediatric ENT.
               </p>
-              <Button variant="secondary">Explore ENT Care</Button>
+              <Button href="/ent" variant="secondary">
+                Explore ENT Care
+              </Button>
             </div>
           </article>
         </div>
@@ -107,18 +114,26 @@ export function HomePage() {
             <SectionIntro
               eyebrow="Real outcomes · Clinical documentation"
               title="Every result begins with different anatomy."
-              copy="Before-and-after imagery is presented with matched views, patient consent and no outcome-changing retouching."
+              copy="Before-and-after imagery is presented with matched views and no outcome-changing retouching. Individual results vary."
             />
-            <Button href="/rhinoplasty#cases" variant="secondary">
+            <Button href="/rhinoplasty/cases" variant="secondary">
               View Clinical Case Library
             </Button>
           </div>
-          <BeforeAfter />
+          <BeforeAfter
+            caseLabel={featuredCase.label}
+            beforeSrc={clinic.images.caseBefore}
+            afterSrc={clinic.images.caseAfter}
+          />
         </div>
       </section>
 
       <section className="doctor-feature" id="doctor">
-        <PhotoPlaceholder label="Approved consultation photography" />
+        <PhotoPlaceholder
+          className="real-photo--consultation"
+          label="Dr. Jyotsna Jagtap during patient consultation"
+          src={clinic.images.consultation}
+        />
         <div>
           <Eyebrow>Dr. Jyotsna Jagtap</Eyebrow>
           <h2>Clinical judgement before technique.</h2>
@@ -129,15 +144,15 @@ export function HomePage() {
           <dl>
             <div>
               <dt>Qualifications</dt>
-              <dd>MS (ENT), DNB (ENT), DORL</dd>
+              <dd>{clinic.qualifications}</dd>
             </div>
             <div>
               <dt>Registration</dt>
-              <dd>MMC Reg. No. 82635</dd>
+              <dd>{clinic.mmc}</dd>
             </div>
             <div>
-              <dt>International training</dt>
-              <dd>Rhinoplasty &amp; Facial Plastic Surgery · Stuttgart, Germany</dd>
+              <dt>Clinic</dt>
+              <dd>{clinic.locationShort}</dd>
             </div>
           </dl>
         </div>

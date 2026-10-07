@@ -5,6 +5,7 @@ import {
   PhotoPlaceholder,
   SectionIntro,
 } from "../components/Site";
+import { clinic } from "../data/clinic";
 
 const expertise = [
   "Rhinoplasty",
@@ -27,20 +28,21 @@ export function AboutPage() {
       <section className="profile-hero">
         <PhotoPlaceholder
           className="real-photo--portrait"
-          label="Approved professional portrait of Dr. Jyotsna"
+          label="Dr. Jyotsna Jagtap professional portrait"
+          src={clinic.images.portrait}
         />
         <div>
           <Eyebrow>Dr. Jyotsna Jagtap · ENT &amp; Rhinoplasty Surgeon</Eyebrow>
           <h1>Experience guided by clinical judgement.</h1>
           <p>
             A specialist surgical practice integrating nasal form, breathing function and advanced
-            ENT care with a precise, individualized approach.
+            ENT care with a precise, individualized approach at {clinic.name}.
           </p>
           <div className="profile-hero__credentials">
-            <span>MS (ENT), DNB (ENT), DORL</span>
-            <span>MMC Registration No. 82635</span>
+            <span>{clinic.qualifications}</span>
+            <span>{clinic.mmc}</span>
           </div>
-          <Button>Start a Private Consultation</Button>
+          <Button href="/consultation/rhinoplasty">Start a Private Consultation</Button>
         </div>
       </section>
 
@@ -73,7 +75,10 @@ export function AboutPage() {
             </div>
             <div>
               <dt>Additional credentials</dt>
-              <dd>[Verified credentials and source documentation required]</dd>
+              <dd>
+                Immediate past president, AOI Thane branch · Founder member, ARSI (Association of
+                Rhinoplasty Surgeons of India)
+              </dd>
             </div>
           </dl>
         </div>
@@ -106,24 +111,29 @@ export function AboutPage() {
         />
         <div className="career-timeline">
           {[
-            ["01", "Medical education", "MS (ENT), DNB (ENT), DORL", "[Dates require verification]"],
+            [
+              "01",
+              "Medical education",
+              "MS (ENT) · Sion Hospital",
+              "Postgraduation completed in 2000 · Dr. S. G. Joshi memorial prize for MS thesis",
+            ],
             [
               "02",
-              "Specialist training",
-              "Rhinoplasty & Facial Plastic Surgery · Stuttgart, Germany",
-              "[Institution and dates require verification]",
+              "Specialist practice",
+              "ENT Hospital & Rhinoplasty Center, Thane West",
+              "Practice established since 2001",
             ],
             [
               "03",
-              "Specialist practice",
-              "ENT, rhinoplasty and facial plastic surgery",
-              "[Career milestones require verification]",
+              "Professional leadership",
+              "AOI Thane · ARSI",
+              "Immediate past president, AOI Thane branch · Founder member, ARSI",
             ],
             [
               "04",
-              "Medical participation",
-              "[Teaching, faculty and leadership details]",
-              "[Sources require verification]",
+              "Teaching",
+              "Rhinoplasty surgical workshops",
+              "Teaches and demonstrates rhinoplasty skills for ENT colleagues and junior doctors",
             ],
           ].map(([number, label, title, meta]) => (
             <article key={number}>
@@ -152,7 +162,11 @@ export function AboutPage() {
       </section>
 
       <section className="clinical-approach">
-        <PhotoPlaceholder label="Approved consultation photography" />
+        <PhotoPlaceholder
+          className="real-photo--consultation"
+          label="Dr. Jyotsna Jagtap during clinical consultation"
+          src={clinic.images.consultation}
+        />
         <div>
           <SectionIntro
             eyebrow="Clinical approach"

@@ -7,6 +7,7 @@ import {
   PreserveToggle,
   SectionIntro,
 } from "../components/Site";
+import { clinic, featuredCase } from "../data/clinic";
 
 const approaches = [
   ["01", "Primary Rhinoplasty", "An individualized first-time procedure addressing form, function or both."],
@@ -33,7 +34,10 @@ export function RhinoplastyPage() {
             </Button>
           </div>
         </div>
-        <PhotoPlaceholder label="Approved rhinoplasty consultation photography" />
+        <PhotoPlaceholder
+          label="Rhinoplasty surgery at the clinic"
+          src={clinic.images.surgery}
+        />
       </section>
 
       <section className="principle-banner">
@@ -79,9 +83,13 @@ export function RhinoplastyPage() {
           <SectionIntro
             eyebrow="Clinical case system"
             title="Outcomes documented with restraint."
-            copy="Cases use consistent views and factual follow-up details. Approved patient photography is required before publication."
+            copy="Selected cases from the clinic’s documented rhinoplasty results. Individual anatomy and healing vary."
           />
-          <BeforeAfter caseLabel="Case placeholder · Category and follow-up to verify" />
+          <BeforeAfter
+            caseLabel={featuredCase.label}
+            beforeSrc={clinic.images.caseBefore}
+            afterSrc={clinic.images.caseAfter}
+          />
         </div>
       </section>
 

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Button, ConsultationCTA, Eyebrow, SectionIntro } from "../components/Site";
+import { clinic, featuredCase } from "../data/clinic";
 
 type Case = {
   id: string;
@@ -8,50 +9,19 @@ type Case = {
   concern: string;
   followUp: string;
   patient: "Female" | "Male";
+  beforeSrc?: string;
+  afterSrc?: string;
 };
 
 const cases: Case[] = [
   {
-    id: "07",
-    category: "Revision Rhinoplasty",
-    concern: "Structural asymmetry",
-    followUp: "6 months post-op",
-    patient: "Female",
-  },
-  {
-    id: "12",
-    category: "Primary Rhinoplasty",
-    concern: "Dorsal profile concern",
-    followUp: "[Follow-up to verify]",
-    patient: "Female",
-  },
-  {
-    id: "18",
-    category: "Crooked Nose",
-    concern: "Post-traumatic deviation",
-    followUp: "[Follow-up to verify]",
-    patient: "Male",
-  },
-  {
-    id: "23",
-    category: "Septorhinoplasty",
-    concern: "Form and airway assessment",
-    followUp: "[Follow-up to verify]",
-    patient: "Male",
-  },
-  {
-    id: "31",
-    category: "Revision Rhinoplasty",
-    concern: "Support and breathing concern",
-    followUp: "[Follow-up to verify]",
-    patient: "Female",
-  },
-  {
-    id: "36",
-    category: "Post-Traumatic Deformity",
-    concern: "Alignment after injury",
-    followUp: "[Follow-up to verify]",
-    patient: "Male",
+    id: featuredCase.id,
+    category: featuredCase.category,
+    concern: featuredCase.concern,
+    followUp: featuredCase.followUp,
+    patient: featuredCase.patient,
+    beforeSrc: clinic.images.caseBefore,
+    afterSrc: clinic.images.caseAfter,
   },
 ];
 
@@ -66,19 +36,23 @@ const primaryFilters = [
 ];
 
 function CaseCard({ item }: { item: Case }) {
+  const hasPhotos = Boolean(item.beforeSrc && item.afterSrc);
+
   return (
     <article className="archive-card">
       <Link to={`/rhinoplasty/cases/case-${item.id}`} aria-label={`View clinical case ${item.id}`}>
-        <div className="archive-card__visual">
-          <div>
+        <div className={`archive-card__visual${hasPhotos ? " archive-card__visual--photos" : ""}`}>
+          <div
+            style={hasPhotos ? { backgroundImage: `url(${item.beforeSrc})` } : undefined}
+          >
             <span>Before</span>
-            <small>Approved image</small>
+            {!hasPhotos && <small>Approved image</small>}
           </div>
-          <div>
+          <div style={hasPhotos ? { backgroundImage: `url(${item.afterSrc})` } : undefined}>
             <span>After</span>
-            <small>Approved image</small>
+            {!hasPhotos && <small>Approved image</small>}
           </div>
-          <span className="archive-card__consent">Patient consent required</span>
+          {!hasPhotos && <span className="archive-card__consent">Patient consent required</span>}
         </div>
         <div className="archive-card__body">
           <div className="archive-card__heading">
@@ -113,7 +87,9 @@ export function CaseLibraryPage() {
     () =>
       cases.filter(
         (item) =>
-          (category === "All Cases" || item.category === category) &&
+          (category === "All Cases" ||
+            item.category === category ||
+            (category === "Dorsal Hump" && item.concern.toLowerCase().includes("dorsal"))) &&
           (patient === "All" || item.patient === patient),
       ),
     [category, patient],
@@ -128,13 +104,10 @@ export function CaseLibraryPage() {
         </div>
         <div>
           <p>
-            Explore rhinoplasty cases by clinical category. Images are presented with consistent
-            views, factual follow-up details and no outcome-changing retouching.
+            Explore selected rhinoplasty cases from the clinic. Images are presented with
+            consistent clinical views and no outcome-changing retouching.
           </p>
-          <span>
-            Prototype archive · All images and case details require medical review and patient
-            consent
-          </span>
+          <span>Additional verified cases will be added as approved patient documentation becomes available</span>
         </div>
       </section>
 
@@ -175,7 +148,7 @@ export function CaseLibraryPage() {
 
       <section className="archive-results" aria-live="polite">
         <div className="archive-results__meta">
-          <span>{filteredCases.length} case records</span>
+          <span>{filteredCases.length} case record{filteredCases.length === 1 ? "" : "s"}</span>
           <span>Sorted by case number</span>
         </div>
         {filteredCases.length > 0 ? (

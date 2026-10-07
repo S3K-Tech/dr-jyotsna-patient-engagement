@@ -6,6 +6,7 @@ import {
   PhotoPlaceholder,
   SectionIntro,
 } from "../components/Site";
+import { clinic } from "../data/clinic";
 
 const services = [
   ["01", "Sinus & Airway", "Nasal obstruction, chronic sinus symptoms and airway evaluation.", "/ent/sinus-airway"],
@@ -30,11 +31,14 @@ export function EntCarePage() {
           <Button>Book ENT Appointment</Button>
         </div>
         <div className="ent-hero__diagnostic">
-          <PhotoPlaceholder label="Approved diagnostic equipment photography" />
+          <PhotoPlaceholder
+            label="ENT and rhinoplasty clinical instruments"
+            src={clinic.images.instruments}
+          />
           <div>
             <span>Clinical infrastructure</span>
-            <strong>[Verified diagnostic facilities]</strong>
-            <p>Equipment and accreditation claims require production verification.</p>
+            <strong>Specialist ENT &amp; rhinoplasty instrumentation</strong>
+            <p>Assessment pathways for sinus, ear, hearing, balance and allergy concerns.</p>
           </div>
         </div>
       </section>

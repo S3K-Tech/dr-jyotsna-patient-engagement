@@ -5,6 +5,7 @@ import {
   PhotoPlaceholder,
   SectionIntro,
 } from "../components/Site";
+import { clinic } from "../data/clinic";
 
 const journey = [
   ["01", "Initial enquiry", "Share the concern and your current location with the clinic team."],
@@ -27,7 +28,11 @@ export function OutstationPage() {
           </p>
           <Button>Connect with Our Outstation Support Desk</Button>
         </div>
-        <PhotoPlaceholder label="Approved consultation or clinic arrival photography" />
+        <PhotoPlaceholder
+          className="real-photo--consultation"
+          label="Clinic consultation at Dr. Jyotsna ENT Hospital"
+          src={clinic.images.consultation}
+        />
       </section>
 
       <section className="outstation-principle">
