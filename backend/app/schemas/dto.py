@@ -2,7 +2,15 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.enums import AudienceType, CampaignType, ContentCategory, FaqCategory, TemplateStatus
+from app.models.enums import (
+    AppointmentStatus,
+    AppointmentType,
+    AudienceType,
+    CampaignType,
+    ContentCategory,
+    FaqCategory,
+    TemplateStatus,
+)
 
 
 def _email(value: str) -> str:
@@ -350,3 +358,41 @@ class FaqPreviewMessage(BaseModel):
 
 class FaqPreview(BaseModel):
     messages: list[FaqPreviewMessage]
+
+
+class AppointmentCreate(BaseModel):
+    patient_id: str = Field(min_length=1, max_length=36)
+    appointment_type: AppointmentType
+    start_time: datetime
+    end_time: datetime
+    notes: str = Field(default="", max_length=4000)
+    status: AppointmentStatus = AppointmentStatus.scheduled
+
+
+class AppointmentUpdate(BaseModel):
+    patient_id: str | None = Field(default=None, min_length=1, max_length=36)
+    appointment_type: AppointmentType | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    notes: str | None = Field(default=None, max_length=4000)
+    status: AppointmentStatus | None = None
+
+
+class AppointmentRead(BaseModel):
+    id: str
+    patient_id: str
+    patient_name: str
+    patient_phone: str
+    appointment_type: str
+    start_time: datetime
+    end_time: datetime
+    status: str
+    notes: str
+    calendar_event_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AppointmentList(BaseModel):
+    items: list[AppointmentRead]
+    total: int

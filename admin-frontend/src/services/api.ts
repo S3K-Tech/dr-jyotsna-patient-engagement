@@ -45,6 +45,35 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return response.json() as Promise<T>;
 }
 
+export function friendlyError(err: unknown, fallback: string) {
+  if (!(err instanceof ApiError)) {
+    return fallback;
+  }
+  const raw = err.message.trim();
+  if (!raw || raw === "Internal Server Error" || raw === "Unprocessable Entity") {
+    return fallback;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      const messages = parsed
+        .map((item) => {
+          if (!item || typeof item !== "object" || !("msg" in item)) return "";
+          const msg = (item as { msg: unknown }).msg;
+          return typeof msg === "string" ? msg.replace(/^Value error,\s*/i, "") : "";
+        })
+        .filter(Boolean);
+      if (messages.length > 0) return messages.join(" ");
+    }
+  } catch {
+    // The API already returned a sentence.
+  }
+  if (raw.startsWith("{") || raw.startsWith("[")) {
+    return fallback;
+  }
+  return raw;
+}
+
 export function mediaUrl(preview: string | null) {
   if (!preview) return null;
   if (preview.startsWith("http")) return preview;

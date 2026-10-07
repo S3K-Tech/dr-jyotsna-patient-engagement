@@ -52,6 +52,14 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
       <path d="M9 13h6M9 17h6" />
     </>
   ),
+  calendar: (
+    <>
+      <rect x="3" y="4" width="18" height="18" rx="2" />
+      <path d="M16 2v4" />
+      <path d="M8 2v4" />
+      <path d="M3 10h18" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -87,6 +95,7 @@ const navItem = (isActive: boolean) =>
 // Primary navigation — daily workflow items
 const primaryLinks = [
   { to: "/patients", label: "Patients", icon: "user" },
+  { to: "/appointments", label: "Appointments", icon: "calendar" },
   { to: "/campaigns", label: "Campaigns", icon: "megaphone" },
   { to: "/conversations", label: "Conversations", icon: "message" },
   { to: "/analytics", label: "Analytics", icon: "chart" },

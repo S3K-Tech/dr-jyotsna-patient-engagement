@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
+import { AppointmentStatus } from "../components/AppointmentStatus";
 import { PageHeader, StatusBadge, when } from "../components/Layout";
-import { api } from "../services/api";
-import type { Patient } from "../types";
+import { api, friendlyError } from "../services/api";
+import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment, type Patient } from "../types";
 
 type History = {
   messages: Array<{
@@ -14,10 +15,51 @@ type History = {
   }>;
 };
 
+function splitAppointments(items: Appointment[]) {
+  const now = Date.now();
+  const active = new Set(["scheduled", "confirmed", "rescheduled"]);
+  const upcoming = items
+    .filter((item) => active.has(item.status) && new Date(item.start_time).getTime() >= now)
+    .sort((a, b) => a.start_time.localeCompare(b.start_time));
+  const upcomingIds = new Set(upcoming.map((item) => item.id));
+  const past = items
+    .filter((item) => !upcomingIds.has(item.id))
+    .sort((a, b) => b.start_time.localeCompare(a.start_time));
+  return { upcoming, past };
+}
+
+function AppointmentList({ items, empty }: { items: Appointment[]; empty: string }) {
+  if (items.length === 0) {
+    return <p className="mt-2 text-sm text-ink/60">{empty}</p>;
+  }
+  return (
+    <ul className="mt-2 space-y-3 text-sm">
+      {items.map((item) => (
+        <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+          <div>
+            <p className="font-medium">{appointmentTypeLabel(item.appointment_type)}</p>
+            <p className="text-ink/70">
+              {formatVisitDate(item.start_time)} · {formatVisitTime(item.start_time)}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <AppointmentStatus value={item.status} />
+            <Link className="underline" to={`/appointments/${item.id}`}>
+              View
+            </Link>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function PatientDetailPage() {
   const { id } = useParams();
   const [patient, setPatient] = useState<Patient | null>(null);
   const [history, setHistory] = useState<History | null>(null);
+  const [appointments, setAppointments] = useState<Appointment[] | null>(null);
+  const [appointmentsError, setAppointmentsError] = useState("");
   const [source, setSource] = useState("Front desk");
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
@@ -35,6 +77,23 @@ export function PatientDetailPage() {
 
   useEffect(() => {
     load();
+  }, [id]);
+
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    setAppointments(null);
+    setAppointmentsError("");
+    api<{ items: Appointment[] }>(`/api/appointments?patient_id=${id}`)
+      .then((result) => {
+        if (active) setAppointments(result.items);
+      })
+      .catch((err: unknown) => {
+        if (active) setAppointmentsError(friendlyError(err, "Appointments could not be loaded."));
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   async function opt(path: "opt-in" | "opt-out", body?: object) {
@@ -107,6 +166,19 @@ export function PatientDetailPage() {
           </div>
         </section>
       </div>
+      <section className="panel mt-4 p-5">
+        <h2 className="font-display text-2xl">Appointments</h2>
+        {appointmentsError && <p className="mt-3 text-sm text-clay">{appointmentsError}</p>}
+        {!appointments && !appointmentsError && <p className="mt-3 text-sm text-ink/60">Loading appointments…</p>}
+        {appointments && (
+          <>
+            <h3 className="mt-4 text-sm font-medium">Upcoming appointments</h3>
+            <AppointmentList items={splitAppointments(appointments).upcoming} empty="No upcoming appointments." />
+            <h3 className="mt-5 text-sm font-medium">Past appointments</h3>
+            <AppointmentList items={splitAppointments(appointments).past} empty="No past appointments." />
+          </>
+        )}
+      </section>
       <section className="panel mt-4 p-5">
         <h2 className="font-display text-2xl">Communication history</h2>
         <ul className="mt-3 space-y-3 text-sm">

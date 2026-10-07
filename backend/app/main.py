@@ -8,7 +8,18 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.api.routes import analytics, auth, campaigns, content, conversations, faqs, patients, templates, webhooks
+from app.api.routes import (
+    analytics,
+    appointments,
+    auth,
+    campaigns,
+    content,
+    conversations,
+    faqs,
+    patients,
+    templates,
+    webhooks,
+)
 from app.api.routes.content import media_response
 from app.core.config import get_settings
 from app.core.database import SessionLocal, get_db
@@ -75,6 +86,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
     app.include_router(patients.router, prefix="/api/patients", tags=["patients"])
+    app.include_router(appointments.router, prefix="/api/appointments", tags=["appointments"])
     app.include_router(content.router, prefix="/api/content", tags=["content"])
     app.include_router(campaigns.router, prefix="/api/campaigns", tags=["campaigns"])
     app.include_router(templates.router, prefix="/api/templates", tags=["templates"])

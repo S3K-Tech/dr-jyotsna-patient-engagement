@@ -121,6 +121,22 @@ class TemplateStatus(StrEnum):
     unknown = "unknown"
 
 
+class AppointmentType(StrEnum):
+    ent_consultation = "ent_consultation"
+    rhinoplasty_consultation = "rhinoplasty_consultation"
+    follow_up = "follow_up"
+    other = "other"
+
+
+class AppointmentStatus(StrEnum):
+    scheduled = "scheduled"
+    confirmed = "confirmed"
+    rescheduled = "rescheduled"
+    cancelled = "cancelled"
+    completed = "completed"
+    no_show = "no_show"
+
+
 STATUS_RANK = {
     DeliveryStatus.pending: 0,
     DeliveryStatus.sent: 1,

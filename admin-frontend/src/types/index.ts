@@ -190,3 +190,55 @@ export const AUDIENCES = [
 export function labelFor(options: readonly (readonly [string, string])[], value: string) {
   return options.find(([key]) => key === value)?.[1] ?? value;
 }
+
+export type Appointment = {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  patient_phone: string;
+  appointment_type: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  notes: string;
+  calendar_event_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export const APPOINTMENT_TYPES = [
+  ["ent_consultation", "ENT consultation"],
+  ["rhinoplasty_consultation", "Rhinoplasty consultation"],
+  ["follow_up", "Follow-up"],
+  ["other", "Other"],
+] as const;
+
+export const APPOINTMENT_STATUS_LABELS: Record<string, string> = {
+  scheduled: "Scheduled",
+  confirmed: "Confirmed",
+  rescheduled: "Rescheduled",
+  cancelled: "Cancelled",
+  completed: "Completed",
+  no_show: "No show",
+};
+
+export type AppointmentView = "all" | "today" | "upcoming" | "completed" | "cancelled";
+
+export function appointmentTypeLabel(value: string) {
+  return labelFor(APPOINTMENT_TYPES, value);
+}
+
+export function formatVisitDate(value: string) {
+  return new Date(value).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+export function formatVisitTime(value: string) {
+  return new Date(value).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
