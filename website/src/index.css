@@ -3464,7 +3464,8 @@ footer > p {
   border-left: 1px solid var(--color-mist);
 }
 
-.symptom-grid button {
+.symptom-grid button,
+.symptom-grid a {
   min-height: 100px;
   padding: 24px;
   display: grid;
@@ -3477,20 +3478,109 @@ footer > p {
   color: var(--color-charcoal);
   background: transparent;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 
-.symptom-grid button:hover {
+.symptom-grid button:hover,
+.symptom-grid a:hover {
   background: var(--color-stone);
 }
 
-.symptom-grid button > span {
+.symptom-grid button > span,
+.symptom-grid a > span {
   color: var(--color-grey);
   font-size: 9px;
 }
 
 .symptom-grid strong {
   font: 500 21px/1.2 var(--font-display);
+}
+
+.ent-pathway-list {
+  border-top: 1px solid var(--color-mist);
+}
+
+.ent-pathway {
+  scroll-margin-top: 140px;
+  padding: 36px 0;
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 18px 64px;
+  border-bottom: 1px solid var(--color-mist);
+}
+
+.ent-pathway__header {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 20px;
+  align-items: baseline;
+}
+
+.ent-pathway__header span {
+  color: var(--color-grey);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+
+.ent-pathway__header h2 {
+  margin: 0;
+  font: 500 32px/1.1 var(--font-display);
+}
+
+.ent-pathway > p {
+  margin: 0;
+  max-width: 520px;
+  color: var(--color-grey);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.ent-pathway__focus {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+
+.ent-pathway__focus li {
+  padding-left: 16px;
+  position: relative;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ent-pathway__focus li::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  position: absolute;
+  top: 0.55em;
+  left: 0;
+  border-radius: 50%;
+  background: var(--color-charcoal);
+}
+
+.ent-pathway__aside {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+}
+
+.ent-pathway__cta {
+  justify-self: start;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+  color: var(--color-charcoal);
+}
+
+.ent-pathway__cta:hover {
+  opacity: 0.7;
 }
 
 .ent-process {
@@ -3830,10 +3920,22 @@ footer > p {
     grid-template-columns: 1fr;
   }
 
-  .symptom-grid button {
+  .symptom-grid button,
+  .symptom-grid a {
     min-height: 92px;
     padding: 20px 16px;
     grid-template-columns: 36px 1fr auto;
+  }
+
+  .ent-pathway {
+    scroll-margin-top: 100px;
+    padding: 28px 0;
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+
+  .ent-pathway__header h2 {
+    font-size: 26px;
   }
 
   .ent-process {
