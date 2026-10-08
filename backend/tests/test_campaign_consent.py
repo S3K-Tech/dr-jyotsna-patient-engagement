@@ -37,13 +37,17 @@ def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str,
         json={
             "name": name,
             "phone_number": phone,
-            "opt_in": opt_in,
-            "consent_source": "Front desk form" if opt_in else None,
+            "opt_in": True,
+            "consent_source": "In clinic",
             "segment_slugs": ["general_ent"] if opt_in else [],
         },
     )
     assert response.status_code == 201, response.text
-    return response.json()["id"]
+    patient_id = response.json()["id"]
+    if not opt_in:
+        opted_out = client.post(f"/api/patients/{patient_id}/opt-out", headers=headers)
+        assert opted_out.status_code == 200, opted_out.text
+    return patient_id
 
 
 def test_campaign_skips_patients_without_opt_in(client: TestClient, monkeypatch):

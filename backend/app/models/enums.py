@@ -137,6 +137,22 @@ class AppointmentStatus(StrEnum):
     no_show = "no_show"
 
 
+class ReminderWindow(StrEnum):
+    """How far before the visit the WhatsApp utility reminder is due."""
+
+    hours_24 = "24h"
+    hours_2 = "2h"
+
+
+class ReminderStatus(StrEnum):
+    """Local reminder lifecycle. Delivery detail after send comes from Message.status."""
+
+    scheduled = "scheduled"
+    sent = "sent"
+    failed = "failed"
+    not_applicable = "not_applicable"
+
+
 STATUS_RANK = {
     DeliveryStatus.pending: 0,
     DeliveryStatus.sent: 1,

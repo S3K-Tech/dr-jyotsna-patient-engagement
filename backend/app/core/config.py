@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     campaign_reply_window_hours: int = 168
     default_country_code: str = "91"
 
+    # Approved Meta UTILITY template for appointment reminders (not campaigns).
+    whatsapp_appointment_reminder_template_name: str = ""
+    whatsapp_appointment_reminder_template_language: str = "en"
+    clinic_display_name: str = "Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center"
+
     @field_validator("database_url", mode="before")
     @classmethod
     def _normalise_database_url(cls, value: str) -> str:

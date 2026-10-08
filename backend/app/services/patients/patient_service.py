@@ -151,21 +151,22 @@ def create_patient(
     phone = normalize_phone(phone_number)
     if get_patient_by_phone(db, phone):
         raise PatientError("A patient with this phone number already exists.", 409)
+    if not opt_in:
+        raise PatientError("WhatsApp consent is required to add a patient.")
+    if not consent_source or not consent_source.strip():
+        raise PatientError("Record where WhatsApp consent was collected.")
     patient = Patient(name=name.strip(), phone_number=phone, email=email, status=PatientStatus.active.value)
     db.add(patient)
     db.flush()
     _set_segments(db, patient, segment_slugs)
-    if opt_in:
-        if not consent_source or not consent_source.strip():
-            raise PatientError("Record where WhatsApp consent was collected.")
-        record_opt_in(db, patient, consent_source.strip(), actor_id)
+    record_opt_in(db, patient, consent_source.strip(), actor_id)
     write_audit(
         db,
         action="patient.created",
         entity_type="patient",
         entity_id=patient.id,
         actor_id=actor_id,
-        details={"opt_in": opt_in},
+        details={"opt_in": True},
     )
     db.commit()
     db.refresh(patient)

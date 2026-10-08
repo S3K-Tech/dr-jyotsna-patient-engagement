@@ -106,11 +106,18 @@ export function PatientsPage() {
   );
 }
 
+const CONSENT_SOURCES = [
+  "In clinic",
+  "Website",
+  "WhatsApp",
+  "Phone",
+  "Other",
+] as const;
+
 function CreatePatient({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [optIn, setOptIn] = useState(false);
   const [source, setSource] = useState("");
   const [segments, setSegments] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -125,7 +132,7 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
     if (lock.current) return;
     const nextName = name.trim() ? "" : "Enter the patient's name.";
     const nextPhone = phone.trim() ? "" : "Enter a phone number.";
-    const nextSource = optIn && !source.trim() ? "Say where this consent was collected." : "";
+    const nextSource = source.trim() ? "" : "Select where WhatsApp consent was collected.";
     setNameError(nextName);
     setPhoneError(nextPhone);
     setSourceError(nextSource);
@@ -140,8 +147,8 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
           name,
           phone_number: phone,
           email: email || null,
-          opt_in: optIn,
-          consent_source: optIn ? source : null,
+          opt_in: true,
+          consent_source: source,
           segment_slugs: segments,
         }),
       });
@@ -161,7 +168,10 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
     <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4">
       <form className="panel max-h-[90vh] w-full max-w-lg space-y-3 overflow-auto p-6" noValidate onSubmit={onSubmit}>
         <h2 className="font-display text-3xl">Add patient</h2>
-        <p className="text-sm text-ink/70">A phone number is not WhatsApp consent. Opt in only when the patient has agreed.</p>
+        <div className="rounded-xl border border-line bg-paper px-3 py-2 text-sm text-ink/80">
+          <p>WhatsApp consent is required to add a patient.</p>
+          <p>Add only patients who have already agreed to receive WhatsApp messages.</p>
+        </div>
         <div>
           <input placeholder="Name" value={name} aria-invalid={Boolean(nameError)} onChange={(event) => { setName(event.target.value); setNameError(""); }} />
           {nameError && <p className="mt-1 text-xs text-clay">{nameError}</p>}
@@ -171,7 +181,26 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
           {phoneError && <p className="mt-1 text-xs text-clay">{phoneError}</p>}
         </div>
         <input placeholder="Email (optional)" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+        <div>
+          <select
+            className={source ? "is-set" : ""}
+            value={source}
+            aria-invalid={Boolean(sourceError)}
+            aria-label="Where was WhatsApp consent collected?"
+            onChange={(event) => {
+              setSource(event.target.value);
+              setSourceError("");
+            }}
+          >
+            <option value="">Where was consent collected?</option>
+            {CONSENT_SOURCES.map((item) => (
+              <option key={item} value={item}>{item}</option>
+            ))}
+          </select>
+          {sourceError && <p className="mt-1 text-xs text-clay">{sourceError}</p>}
+        </div>
         <div className="space-y-1 text-sm">
+          <p className="text-ink/60">Interests / preferences (optional)</p>
           {AUDIENCES.filter(([value]) => value !== "all_opted_in").map(([value, label]) => (
             <label key={value} className="flex items-center gap-2">
               <input className="w-auto" type="checkbox" checked={segments.includes(value)} onChange={() => toggle(value)} />
@@ -179,16 +208,6 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
             </label>
           ))}
         </div>
-        <label className="flex items-center gap-2 text-sm">
-          <input className="w-auto" type="checkbox" checked={optIn} onChange={(event) => setOptIn(event.target.checked)} />
-          Patient explicitly opted in to WhatsApp
-        </label>
-        {optIn && (
-          <div>
-            <input placeholder="Where was consent collected?" value={source} aria-invalid={Boolean(sourceError)} onChange={(event) => { setSource(event.target.value); setSourceError(""); }} />
-            {sourceError && <p className="mt-1 text-xs text-clay">{sourceError}</p>}
-          </div>
-        )}
         {error && <p className="text-sm text-clay" role="alert">{error}</p>}
         <div className="flex gap-2">
           <button className="primary" type="submit" disabled={saving} aria-busy={saving}>{saving ? "Saving…" : "Save"}</button>

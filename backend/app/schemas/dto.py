@@ -57,8 +57,8 @@ class PatientCreate(BaseModel):
     phone_number: str = Field(min_length=8, max_length=20)
     email: str | None = None
     segment_slugs: list[str] = []
-    opt_in: bool = False
-    consent_source: str | None = Field(default=None, max_length=120)
+    opt_in: bool = True
+    consent_source: str = Field(min_length=1, max_length=120)
 
     @field_validator("email")
     @classmethod
@@ -67,10 +67,18 @@ class PatientCreate(BaseModel):
             return None
         return _email(value)
 
+    @field_validator("consent_source")
+    @classmethod
+    def clean_consent_source(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("consent_source is required")
+        return cleaned
+
     @model_validator(mode="after")
-    def consent_is_explicit(self):
-        if self.opt_in and not (self.consent_source and self.consent_source.strip()):
-            raise ValueError("consent_source is required when opt_in is true")
+    def consent_is_required(self):
+        if not self.opt_in:
+            raise ValueError("WhatsApp consent is required to add a patient")
         allowed = {item.value for item in AudienceType if item != AudienceType.all_opted_in}
         unknown = [slug for slug in self.segment_slugs if slug not in allowed]
         if unknown:
@@ -378,6 +386,15 @@ class AppointmentUpdate(BaseModel):
     status: AppointmentStatus | None = None
 
 
+class AppointmentReminderRead(BaseModel):
+    window: str
+    status: str
+    scheduled_for: datetime | None = None
+    sent_at: datetime | None = None
+    error_message: str | None = None
+    whatsapp_message_id: str | None = None
+
+
 class AppointmentRead(BaseModel):
     id: str
     patient_id: str
@@ -391,6 +408,7 @@ class AppointmentRead(BaseModel):
     calendar_event_id: str | None
     created_at: datetime
     updated_at: datetime
+    reminders: list[AppointmentReminderRead] = []
 
 
 class AppointmentList(BaseModel):

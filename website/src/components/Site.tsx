@@ -121,17 +121,18 @@ function Header() {
         <nav className="desktop-nav" aria-label="Primary navigation">
           <button
             type="button"
+            className={location.pathname.startsWith("/rhinoplasty") ? "active" : ""}
             aria-expanded={rhinoplastyOpen}
             aria-controls="rhinoplasty-menu"
             onClick={() => setRhinoplastyOpen(!rhinoplastyOpen)}
           >
             Rhinoplasty <span aria-hidden="true">{rhinoplastyOpen ? "−" : "+"}</span>
           </button>
-          <Link to="/ent">ENT Care</Link>
-          <Link to="/rhinoplasty/cases">Patient Stories</Link>
-          <Link to="/about">About Dr. Jyotsna</Link>
-          <Link to="/learn">Learn</Link>
-          <Link to="/contact">Contact</Link>
+          <NavLink to="/ent">ENT Care</NavLink>
+          <NavLink to="/rhinoplasty/cases">Patient Stories</NavLink>
+          <NavLink end to="/about">About Dr. Jyotsna</NavLink>
+          <NavLink end to="/learn">Learn</NavLink>
+          <NavLink end to="/contact">Contact</NavLink>
         </nav>
         <Link className="header-cta" to="/consultation/rhinoplasty">
           Start Consultation <span aria-hidden="true">↗</span>
@@ -166,16 +167,16 @@ function Header() {
       )}
       {mobileOpen && (
         <nav className="mobile-menu" id="mobile-menu" aria-label="Mobile navigation">
-          <Link to="/rhinoplasty">Rhinoplasty overview</Link>
-          <Link to="/rhinoplasty/preservation">Preservation Rhinoplasty</Link>
-          <Link to="/rhinoplasty/revision">Revision Rhinoplasty</Link>
-          <Link to="/rhinoplasty/cases">Clinical Case Library</Link>
-          <Link to="/ent">ENT Care</Link>
-          <Link to="/about">About Dr. Jyotsna</Link>
-          <Link to="/learn">Dr. Jyotsna Explains</Link>
-          <Link to="/outstation">Outstation Patients</Link>
-          <Link to="/contact">Contact</Link>
-          <Link to="/consultation/rhinoplasty">Start Consultation</Link>
+          <NavLink end to="/rhinoplasty">Rhinoplasty overview</NavLink>
+          <NavLink end to="/rhinoplasty/preservation">Preservation Rhinoplasty</NavLink>
+          <NavLink end to="/rhinoplasty/revision">Revision Rhinoplasty</NavLink>
+          <NavLink to="/rhinoplasty/cases">Clinical Case Library</NavLink>
+          <NavLink to="/ent">ENT Care</NavLink>
+          <NavLink end to="/about">About Dr. Jyotsna</NavLink>
+          <NavLink end to="/learn">Dr. Jyotsna Explains</NavLink>
+          <NavLink end to="/outstation">Outstation Patients</NavLink>
+          <NavLink end to="/contact">Contact</NavLink>
+          <NavLink end to="/consultation/rhinoplasty">Start Consultation</NavLink>
         </nav>
       )}
     </header>

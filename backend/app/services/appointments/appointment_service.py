@@ -86,6 +86,9 @@ def create_appointment(
         actor_id=actor_id,
         details={"patient_id": patient.id, "status": visit_status, "appointment_type": kind},
     )
+    from app.services.appointments.reminder_service import ensure_reminders
+
+    ensure_reminders(db, appointment)
     db.commit()
     return _reload(db, appointment.id)
 
@@ -155,6 +158,7 @@ def update_appointment(
     if "notes" in changes and changes["notes"] is not None:
         appointment.notes = str(changes["notes"]).strip()
 
+    previous_start = _as_utc(appointment.start_time)
     start = appointment.start_time
     end = appointment.end_time
     if "start_time" in changes and changes["start_time"] is not None:
@@ -169,6 +173,7 @@ def update_appointment(
     appointment.start_time = start
     appointment.end_time = end
     appointment.updated_at = utcnow()
+    start_changed = previous_start != start
 
     if calendar is not None and appointment.calendar_event_id:
         patient = _patient(db, appointment.patient_id)
@@ -187,6 +192,12 @@ def update_appointment(
         actor_id=actor_id,
         details={"status": appointment.status},
     )
+    from app.services.appointments.reminder_service import ensure_reminders, mark_reminders_not_applicable
+
+    if appointment.status in {"cancelled", "completed", "no_show"}:
+        mark_reminders_not_applicable(db, appointment.id)
+    else:
+        ensure_reminders(db, appointment, start_changed=start_changed)
     db.commit()
     return _reload(db, appointment.id)
 
@@ -210,6 +221,9 @@ def cancel_appointment(
         entity_id=appointment.id,
         actor_id=actor_id,
     )
+    from app.services.appointments.reminder_service import mark_reminders_not_applicable
+
+    mark_reminders_not_applicable(db, appointment.id)
     db.commit()
     return _reload(db, appointment.id)
 

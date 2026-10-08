@@ -28,6 +28,7 @@ from app.core.seed import seed_database
 from app.models.admin_user import AdminUser
 from app.services.content.storage import LocalMediaStorage, StorageError, get_storage
 from app.workers.campaign_worker import campaign_worker_loop
+from app.workers.reminder_worker import reminder_worker_loop
 
 logger = logging.getLogger(__name__)
 
@@ -44,13 +45,14 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
     stop = asyncio.Event()
-    worker = None
+    workers: list[asyncio.Task] = []
     if settings.campaign_worker_enabled:
-        worker = asyncio.create_task(campaign_worker_loop(stop))
+        workers.append(asyncio.create_task(campaign_worker_loop(stop)))
+        workers.append(asyncio.create_task(reminder_worker_loop(stop)))
     yield
     stop.set()
-    if worker is not None:
-        await worker
+    if workers:
+        await asyncio.gather(*workers, return_exceptions=True)
 
 
 def _check_media_storage() -> None:

@@ -191,6 +191,15 @@ export function labelFor(options: readonly (readonly [string, string])[], value:
   return options.find(([key]) => key === value)?.[1] ?? value;
 }
 
+export type AppointmentReminder = {
+  window: "24h" | "2h" | string;
+  status: "Scheduled" | "Sent" | "Delivered" | "Failed" | "Not applicable" | string;
+  scheduled_for: string | null;
+  sent_at: string | null;
+  error_message: string | null;
+  whatsapp_message_id: string | null;
+};
+
 export type Appointment = {
   id: string;
   patient_id: string;
@@ -204,6 +213,7 @@ export type Appointment = {
   calendar_event_id: string | null;
   created_at: string;
   updated_at: string;
+  reminders?: AppointmentReminder[];
 };
 
 export const APPOINTMENT_TYPES = [

@@ -1,0 +1,477 @@
+"""Schedule and send WhatsApp UTILITY appointment reminders.
+
+Uses MetaWhatsAppService and Message delivery tracking. Does not use campaigns.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from datetime import timedelta
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import Settings, get_settings
+from app.core.database import SessionLocal
+from app.models.appointment import Appointment
+from app.models.appointment_reminder import AppointmentReminder
+from app.models.base import utcnow
+from app.models.enums import (
+    DeliveryStatus,
+    MessageDirection,
+    MessageType,
+    ReminderStatus,
+    ReminderWindow,
+    TemplateStatus,
+)
+from app.models.message import Message
+from app.models.patient import Patient
+from app.models.whatsapp import WhatsAppTemplate
+from app.services.appointments.appointment_service import UPCOMING_STATUSES, _as_utc
+from app.services.appointments.reminder_template import build_reminder_components, render_reminder_body
+from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
+
+logger = logging.getLogger(__name__)
+
+REMINDER_OFFSETS = {
+    ReminderWindow.hours_24.value: timedelta(hours=24),
+    ReminderWindow.hours_2.value: timedelta(hours=2),
+}
+
+TERMINAL_APPOINTMENT_STATUSES = {
+    "cancelled",
+    "completed",
+    "no_show",
+}
+
+DISPLAY_SCHEDULED = "Scheduled"
+DISPLAY_SENT = "Sent"
+DISPLAY_DELIVERED = "Delivered"
+DISPLAY_FAILED = "Failed"
+DISPLAY_NOT_APPLICABLE = "Not applicable"
+
+
+class ReminderError(Exception):
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def ensure_reminders(
+    db: Session,
+    appointment: Appointment,
+    *,
+    start_changed: bool = False,
+) -> list[AppointmentReminder]:
+    """Create or refresh unsent reminder rows for an appointment.
+
+    A window whose due time is already past when first armed (or after the visit
+    time moves) becomes ``not_applicable``. Rows already ``scheduled`` and due
+    stay armed so the worker can send them.
+    """
+    start = _as_utc(appointment.start_time)
+    now = utcnow()
+    rows: list[AppointmentReminder] = []
+    for window, offset in REMINDER_OFFSETS.items():
+        row = (
+            db.query(AppointmentReminder)
+            .filter(
+                AppointmentReminder.appointment_id == appointment.id,
+                AppointmentReminder.window == window,
+            )
+            .one_or_none()
+        )
+        created = row is None
+        if row is None:
+            row = AppointmentReminder(
+                appointment_id=appointment.id,
+                window=window,
+                scheduled_for=start - offset,
+                status=ReminderStatus.scheduled.value,
+            )
+            db.add(row)
+            db.flush()
+        rows.append(row)
+
+        if _already_sent(db, row):
+            continue
+
+        row.scheduled_for = start - offset
+        due = _as_utc(row.scheduled_for)
+
+        if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now:
+            row.status = ReminderStatus.not_applicable.value
+            row.error_message = None
+            continue
+
+        if due > now:
+            row.status = ReminderStatus.scheduled.value
+            row.error_message = None
+            continue
+
+        # Due time already passed for this start_time.
+        if created or start_changed:
+            row.status = ReminderStatus.not_applicable.value
+            row.error_message = None
+        elif row.status in {ReminderStatus.scheduled.value, ReminderStatus.failed.value}:
+            # Still waiting on the worker or a manual retry.
+            pass
+        else:
+            row.status = ReminderStatus.not_applicable.value
+            row.error_message = None
+
+    db.flush()
+    return rows
+
+
+def _already_sent(db: Session, row: AppointmentReminder) -> bool:
+    if row.status != ReminderStatus.sent.value or not row.message_id:
+        return False
+    message = row.message or db.get(Message, row.message_id)
+    return bool(message and message.whatsapp_message_id)
+
+
+def mark_reminders_not_applicable(db: Session, appointment_id: str) -> None:
+    rows = (
+        db.query(AppointmentReminder)
+        .filter(
+            AppointmentReminder.appointment_id == appointment_id,
+            AppointmentReminder.status.in_(
+                (ReminderStatus.scheduled.value, ReminderStatus.failed.value)
+            ),
+        )
+        .all()
+    )
+    for row in rows:
+        if row.message_id:
+            continue
+        row.status = ReminderStatus.not_applicable.value
+        row.error_message = None
+    db.flush()
+
+
+def list_reminders(db: Session, appointment_id: str) -> list[AppointmentReminder]:
+    return (
+        db.query(AppointmentReminder)
+        .options(joinedload(AppointmentReminder.message))
+        .filter(AppointmentReminder.appointment_id == appointment_id)
+        .order_by(AppointmentReminder.scheduled_for.asc())
+        .all()
+    )
+
+
+def display_status(reminder: AppointmentReminder) -> str:
+    if reminder.status == ReminderStatus.not_applicable.value:
+        return DISPLAY_NOT_APPLICABLE
+    if reminder.status == ReminderStatus.failed.value:
+        return DISPLAY_FAILED
+    if reminder.status == ReminderStatus.scheduled.value:
+        return DISPLAY_SCHEDULED
+    message = reminder.message
+    if message is not None:
+        if message.status in {DeliveryStatus.delivered.value, DeliveryStatus.read.value}:
+            return DISPLAY_DELIVERED
+        if message.status == DeliveryStatus.failed.value:
+            return DISPLAY_FAILED
+        if message.status in {DeliveryStatus.sent.value, DeliveryStatus.pending.value}:
+            return DISPLAY_SENT
+    if reminder.status == ReminderStatus.sent.value:
+        return DISPLAY_SENT
+    return DISPLAY_SCHEDULED
+
+
+def process_due_reminders() -> None:
+    db = SessionLocal()
+    try:
+        now = utcnow()
+        # Arm reminders for upcoming appointments that predate this feature.
+        upcoming = (
+            db.query(Appointment)
+            .filter(
+                Appointment.start_time > now,
+                Appointment.status.in_(tuple(UPCOMING_STATUSES)),
+            )
+            .limit(200)
+            .all()
+        )
+        for appointment in upcoming:
+            ensure_reminders(db, appointment)
+        db.commit()
+
+        due_ids = [
+            row[0]
+            for row in (
+                db.query(AppointmentReminder.id)
+                .join(Appointment, Appointment.id == AppointmentReminder.appointment_id)
+                .filter(
+                    AppointmentReminder.status == ReminderStatus.scheduled.value,
+                    AppointmentReminder.scheduled_for <= now,
+                    Appointment.start_time > now,
+                    Appointment.status.in_(tuple(UPCOMING_STATUSES)),
+                )
+                .order_by(AppointmentReminder.scheduled_for.asc())
+                .limit(100)
+                .all()
+            )
+        ]
+    finally:
+        db.close()
+
+    for reminder_id in due_ids:
+        try:
+            run_reminder_send(reminder_id)
+        except Exception:
+            logger.exception("Appointment reminder send failed for %s", reminder_id)
+
+
+def run_reminder_send(reminder_id: str) -> None:
+    db = SessionLocal()
+    try:
+        send_reminder(db, reminder_id)
+    finally:
+        db.close()
+
+
+def send_reminder(
+    db: Session,
+    reminder_id: str,
+    *,
+    force: bool = False,
+    settings: Settings | None = None,
+    whatsapp: MetaWhatsAppService | None = None,
+) -> AppointmentReminder:
+    settings = settings or get_settings()
+    lock_key = _lock_key(reminder_id)
+    if not _try_lock(db, lock_key):
+        reminder = db.get(AppointmentReminder, reminder_id)
+        if reminder is None:
+            raise ReminderError("That reminder was not found.", 404)
+        return reminder
+
+    try:
+        reminder = (
+            db.query(AppointmentReminder)
+            .options(joinedload(AppointmentReminder.message))
+            .filter(AppointmentReminder.id == reminder_id)
+            .one_or_none()
+        )
+        if reminder is None:
+            raise ReminderError("That reminder was not found.", 404)
+
+        appointment = (
+            db.query(Appointment)
+            .options(joinedload(Appointment.patient))
+            .filter(Appointment.id == reminder.appointment_id)
+            .one_or_none()
+        )
+        if appointment is None:
+            raise ReminderError("That appointment was not found.", 404)
+
+        if appointment.status in TERMINAL_APPOINTMENT_STATUSES:
+            reminder.status = ReminderStatus.not_applicable.value
+            reminder.error_message = None
+            db.commit()
+            return reminder
+
+        now = utcnow()
+        start = _as_utc(appointment.start_time)
+        due = _as_utc(reminder.scheduled_for)
+        if start <= now:
+            reminder.status = ReminderStatus.not_applicable.value
+            reminder.error_message = None
+            db.commit()
+            return reminder
+
+        if reminder.status == ReminderStatus.sent.value and reminder.message_id:
+            message = reminder.message or db.get(Message, reminder.message_id)
+            if message and message.whatsapp_message_id:
+                return reminder
+
+        if reminder.status == ReminderStatus.not_applicable.value and not force:
+            return reminder
+
+        if not force and due > now:
+            return reminder
+
+        patient = appointment.patient
+        if patient is None:
+            patient = db.get(Patient, appointment.patient_id)
+        if patient is None or not (patient.phone_number or "").strip():
+            _fail_reminder(db, reminder, "Patient has no WhatsApp number on file.")
+            return reminder
+
+        template = _resolve_template(db, settings)
+        if template is None:
+            _fail_reminder(
+                db,
+                reminder,
+                "Appointment reminder template is not configured or not approved. "
+                "Set WHATSAPP_APPOINTMENT_REMINDER_TEMPLATE_NAME to an approved Meta UTILITY template.",
+            )
+            return reminder
+
+        key = idempotency_key(appointment.id, reminder.window)
+        existing = db.query(Message).filter(Message.idempotency_key == key).one_or_none()
+        if existing and existing.whatsapp_message_id:
+            reminder.message_id = existing.id
+            reminder.status = ReminderStatus.sent.value
+            reminder.sent_at = existing.sent_at or utcnow()
+            reminder.error_message = None
+            db.commit()
+            return reminder
+
+        if existing and existing.status == DeliveryStatus.pending.value and not existing.whatsapp_message_id:
+            reminder.message_id = existing.id
+            reminder.status = ReminderStatus.failed.value
+            reminder.error_message = (
+                "A previous attempt did not confirm a WhatsApp message id. "
+                "It was not retried automatically."
+            )
+            db.commit()
+            return reminder
+
+        client = whatsapp or MetaWhatsAppService(settings)
+        body_text = render_reminder_body(
+            template,
+            patient=patient,
+            appointment=appointment,
+            clinic_name=settings.clinic_display_name,
+        )
+        if existing is None:
+            existing = Message(
+                patient_id=patient.id,
+                campaign_id=None,
+                direction=MessageDirection.outbound.value,
+                message_type=MessageType.template.value,
+                content=body_text,
+                status=DeliveryStatus.pending.value,
+                idempotency_key=key,
+            )
+            db.add(existing)
+            db.flush()
+            reminder.message_id = existing.id
+            db.commit()
+
+        try:
+            components = build_reminder_components(
+                template,
+                patient=patient,
+                appointment=appointment,
+                clinic_name=settings.clinic_display_name,
+            )
+            sent = client.send_template(
+                to_e164=patient.phone_number,
+                template_name=template.name,
+                language_code=template.language,
+                components=components or None,
+            )
+        except MetaAPIError as exc:
+            existing.error_message = str(exc)[:500]
+            if exc.ambiguous:
+                reminder.status = ReminderStatus.failed.value
+                reminder.error_message = str(exc)[:500]
+            else:
+                existing.status = DeliveryStatus.failed.value
+                existing.failed_at = utcnow()
+                reminder.status = ReminderStatus.failed.value
+                reminder.error_message = str(exc)[:500]
+            db.commit()
+            return reminder
+
+        now = utcnow()
+        existing.whatsapp_message_id = sent.whatsapp_message_id
+        existing.status = DeliveryStatus.sent.value
+        existing.sent_at = now
+        existing.error_message = None
+        existing.content = body_text
+        reminder.message_id = existing.id
+        reminder.status = ReminderStatus.sent.value
+        reminder.sent_at = now
+        reminder.error_message = None
+        db.commit()
+        db.refresh(reminder)
+        return reminder
+    finally:
+        _unlock(db, lock_key)
+
+
+def send_reminder_now(
+    db: Session,
+    appointment: Appointment,
+    window: str,
+    *,
+    settings: Settings | None = None,
+    whatsapp: MetaWhatsAppService | None = None,
+) -> AppointmentReminder:
+    if window not in REMINDER_OFFSETS:
+        raise ReminderError("Choose a 24h or 2h reminder.")
+    ensure_reminders(db, appointment)
+    db.commit()
+    reminder = (
+        db.query(AppointmentReminder)
+        .filter(
+            AppointmentReminder.appointment_id == appointment.id,
+            AppointmentReminder.window == window,
+        )
+        .one_or_none()
+    )
+    if reminder is None:
+        raise ReminderError("That reminder was not found.", 404)
+    if appointment.status in TERMINAL_APPOINTMENT_STATUSES:
+        raise ReminderError("Reminders are not sent for cancelled, completed, or no-show appointments.")
+    if _as_utc(appointment.start_time) <= utcnow():
+        raise ReminderError("Reminders are not sent after the appointment start time.")
+    if reminder.status == ReminderStatus.sent.value and reminder.message_id:
+        message = db.get(Message, reminder.message_id)
+        if message and message.whatsapp_message_id:
+            raise ReminderError("That reminder was already sent.", 409)
+    # Re-open a clean session path for locking/send after the pre-checks above.
+    return send_reminder(db, reminder.id, force=True, settings=settings, whatsapp=whatsapp)
+
+
+def idempotency_key(appointment_id: str, window: str) -> str:
+    return f"appointment:{appointment_id}:reminder:{window}"
+
+
+def _resolve_template(db: Session, settings: Settings) -> WhatsAppTemplate | None:
+    name = settings.whatsapp_appointment_reminder_template_name.strip()
+    language = settings.whatsapp_appointment_reminder_template_language.strip() or "en"
+    if not name:
+        return None
+    row = (
+        db.query(WhatsAppTemplate)
+        .filter(
+            WhatsAppTemplate.name == name,
+            WhatsAppTemplate.language == language,
+            WhatsAppTemplate.status == TemplateStatus.approved.value,
+        )
+        .one_or_none()
+    )
+    return row
+
+
+def _fail_reminder(db: Session, reminder: AppointmentReminder, message: str) -> None:
+    reminder.status = ReminderStatus.failed.value
+    reminder.error_message = message[:500]
+    db.commit()
+
+
+def _lock_key(reminder_id: str) -> int:
+    digest = hashlib.sha256(f"reminder:{reminder_id}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") & 0x7FFFFFFFFFFFFFFF
+
+
+def _try_lock(db: Session, key: int) -> bool:
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return True
+    return bool(db.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar())
+
+
+def _unlock(db: Session, key: int) -> None:
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+    db.commit()

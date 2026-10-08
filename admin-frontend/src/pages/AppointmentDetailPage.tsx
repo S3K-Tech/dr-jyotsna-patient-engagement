@@ -4,7 +4,17 @@ import { AppointmentForm } from "../components/AppointmentForm";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { PageHeader } from "../components/Layout";
 import { api, friendlyError } from "../services/api";
-import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment } from "../types";
+import {
+  appointmentTypeLabel,
+  formatVisitDate,
+  formatVisitTime,
+  type Appointment,
+  type AppointmentReminder,
+} from "../types";
+
+function reminderFor(appointment: Appointment, window: string): AppointmentReminder | undefined {
+  return (appointment.reminders || []).find((item) => item.window === window);
+}
 
 export function AppointmentDetailPage() {
   const { id } = useParams();
@@ -13,7 +23,7 @@ export function AppointmentDetailPage() {
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [pending, setPending] = useState<null | "complete" | "cancel">(null);
+  const [pending, setPending] = useState<null | "complete" | "cancel" | "remind-24h" | "remind-2h">(null);
   const lock = useRef(false);
 
   function load() {
@@ -69,12 +79,40 @@ export function AppointmentDetailPage() {
     }
   }
 
+  async function sendReminder(window: "24h" | "2h") {
+    if (lock.current || !appointment) return;
+    lock.current = true;
+    setPending(window === "24h" ? "remind-24h" : "remind-2h");
+    setError("");
+    setNotice("");
+    try {
+      const updated = await api<Appointment>(`/api/appointments/${appointment.id}/reminders/${window}/send`, {
+        method: "POST",
+      });
+      setAppointment(updated);
+      setNotice(`WhatsApp ${window} reminder sent.`);
+    } catch (err) {
+      setError(friendlyError(err, "The WhatsApp reminder could not be sent."));
+    } finally {
+      lock.current = false;
+      setPending(null);
+    }
+  }
+
   if (!appointment) {
     return <p>{error || "Loading appointment…"}</p>;
   }
 
   const canComplete = appointment.status !== "completed" && appointment.status !== "cancelled";
   const canCancel = appointment.status !== "cancelled";
+  const reminder24 = reminderFor(appointment, "24h");
+  const reminder2 = reminderFor(appointment, "2h");
+  const upcoming =
+    appointment.status === "scheduled" ||
+    appointment.status === "confirmed" ||
+    appointment.status === "rescheduled";
+  const canSend24 = upcoming && reminder24?.status !== "Sent" && reminder24?.status !== "Delivered" && reminder24?.status !== "Not applicable";
+  const canSend2 = upcoming && reminder2?.status !== "Sent" && reminder2?.status !== "Delivered" && reminder2?.status !== "Not applicable";
 
   return (
     <div>
@@ -102,6 +140,41 @@ export function AppointmentDetailPage() {
           Status <AppointmentStatus value={appointment.status} />
         </p>
         <p>Notes {appointment.notes.trim() ? appointment.notes : "No notes."}</p>
+      </section>
+      <section className="panel mt-4 space-y-2 p-5 text-sm">
+        <h2 className="font-medium text-ink">WhatsApp reminders</h2>
+        <p>Patient WhatsApp {appointment.patient_phone || "Not on file"}</p>
+        <p>24-hour reminder: {reminder24?.status || "Not applicable"}</p>
+        <p>2-hour reminder: {reminder2?.status || "Not applicable"}</p>
+        {(reminder24?.error_message || reminder2?.error_message) && (
+          <p className="text-clay">
+            {reminder24?.error_message || reminder2?.error_message}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2 pt-1">
+          {canSend24 && (
+            <button
+              className="secondary"
+              type="button"
+              disabled={pending !== null}
+              aria-busy={pending === "remind-24h"}
+              onClick={() => sendReminder("24h")}
+            >
+              {pending === "remind-24h" ? "Sending…" : "Send 24-hour reminder now"}
+            </button>
+          )}
+          {canSend2 && (
+            <button
+              className="secondary"
+              type="button"
+              disabled={pending !== null}
+              aria-busy={pending === "remind-2h"}
+              onClick={() => sendReminder("2h")}
+            >
+              {pending === "remind-2h" ? "Sending…" : "Send 2-hour reminder now"}
+            </button>
+          )}
+        </div>
       </section>
       <div className="mt-4 flex flex-wrap gap-2">
         <button

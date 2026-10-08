@@ -9,7 +9,7 @@ from app.models.patient import Patient
 
 
 class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A visit booked for one existing patient. Reminders and calendar sync are later phases."""
+    """A visit booked for one existing patient. Calendar sync is a later phase."""
 
     __tablename__ = "appointments"
 
@@ -23,3 +23,7 @@ class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     calendar_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     patient: Mapped[Patient] = relationship()
+    reminders: Mapped[list["AppointmentReminder"]] = relationship(
+        "AppointmentReminder",
+        cascade="all, delete-orphan",
+    )

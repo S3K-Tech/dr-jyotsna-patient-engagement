@@ -16,7 +16,8 @@ def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str)
         json={
             "name": name,
             "phone_number": phone,
-            "opt_in": False,
+            "opt_in": True,
+            "consent_source": "In clinic",
             "segment_slugs": [],
         },
     )

@@ -71,12 +71,16 @@ def _patient(client: TestClient, headers: dict, name: str, phone: str, opt_in: b
         json={
             "name": name,
             "phone_number": phone,
-            "opt_in": opt_in,
-            "consent_source": "Front desk form" if opt_in else None,
+            "opt_in": True,
+            "consent_source": "In clinic",
         },
     )
     assert response.status_code == 201, response.text
-    return response.json()["id"]
+    patient_id = response.json()["id"]
+    if not opt_in:
+        opted_out = client.post(f"/api/patients/{patient_id}/opt-out", headers=headers)
+        assert opted_out.status_code == 200, opted_out.text
+    return patient_id
 
 
 def _image(client: TestClient, headers: dict) -> str:

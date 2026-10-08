@@ -2,6 +2,7 @@
 
 from app.models.admin_user import AdminUser
 from app.models.appointment import Appointment
+from app.models.appointment_reminder import AppointmentReminder
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.campaign import Campaign, CampaignRecipient
@@ -17,6 +18,7 @@ from app.models.whatsapp import WhatsAppTemplate
 __all__ = [
     "AdminUser",
     "Appointment",
+    "AppointmentReminder",
     "AuditLog",
     "Base",
     "Campaign",

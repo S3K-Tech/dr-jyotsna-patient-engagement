@@ -4,7 +4,6 @@ import {
   ConsultationCTA,
   Eyebrow,
   PhotoPlaceholder,
-  PreserveToggle,
   SectionIntro,
 } from "../components/Site";
 import { clinic, featuredCase } from "../data/clinic";
@@ -60,7 +59,7 @@ export function HomePage() {
         </article>
       </section>
 
-      <section className="page-section page-section--ivory">
+      <section className="page-section page-section--ivory integrated-practice-section">
         <SectionIntro
           eyebrow="An integrated specialist practice"
           title="Appearance and breathing are one clinical system."
@@ -69,6 +68,11 @@ export function HomePage() {
         <div className="pathway-grid">
           <article className="pathway-card pathway-card--editorial">
             <span>01 · Rhinoplasty</span>
+            <img
+              className="pathway-card__image"
+              src="/images/rhinoplasty-illustration.jpg"
+              alt="Illustration of rhinoplasty planning"
+            />
             <div>
               <h3>Natural form. Stable structure. Functional breathing.</h3>
               <p>
@@ -82,6 +86,11 @@ export function HomePage() {
           </article>
           <article className="pathway-card pathway-card--diagnostic" id="ent">
             <span>02 · Specialist ENT care</span>
+            <img
+              className="pathway-card__image"
+              src="/images/ent-care-illustration.jpg"
+              alt="Illustration of ENT care for the nose, throat and ear"
+            />
             <div>
               <h3>Advanced diagnosis for airway, ear, hearing and balance.</h3>
               <p>
@@ -105,10 +114,19 @@ export function HomePage() {
             protecting the foundations required for long-term function.
           </p>
         </div>
-        <PreserveToggle />
+        <div className="home-approach-summary">
+          <article>
+            <span>Preserve</span>
+            <p>Conserve stable native structures where anatomy makes that clinically appropriate.</p>
+          </article>
+          <article>
+            <span>Reconstruct</span>
+            <p>Reconstruct foundations where necessary to support function and form.</p>
+          </article>
+        </div>
       </section>
 
-      <section className="page-section page-section--stone" id="cases">
+      <section className="page-section page-section--stone homepage-case-section" id="cases">
         <div className="case-feature">
           <div>
             <SectionIntro

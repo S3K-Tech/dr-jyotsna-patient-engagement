@@ -190,7 +190,7 @@ Put that in the Meta app webhook configuration, with the production verify token
 3. If the Meta app is still in development, add the patient's number as a test recipient.
 4. Sign in to the admin app.
 5. Templates → Sync from Meta. Confirm the template is `approved`.
-6. Patients → add the person, check WhatsApp opt-in, and record where consent was collected.
+6. Patients → add the person and record where WhatsApp consent was collected (consent is required to add a patient).
 7. Campaigns → Create campaign. Name it, pick content or no attachment, pick that template, pick an audience, preview the eligible count, and choose Send now.
 8. Open the campaign. `sent` should rise after Meta accepts the message. Delivery and read counts move when the webhook receives status events. A failure reason from Meta is stored on the recipient; the app does not mark a message sent without a WhatsApp message id.
 

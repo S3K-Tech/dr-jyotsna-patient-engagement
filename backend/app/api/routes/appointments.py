@@ -7,7 +7,13 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.appointment import Appointment
-from app.schemas.dto import AppointmentCreate, AppointmentList, AppointmentRead, AppointmentUpdate
+from app.schemas.dto import (
+    AppointmentCreate,
+    AppointmentList,
+    AppointmentRead,
+    AppointmentReminderRead,
+    AppointmentUpdate,
+)
 from app.services.appointments.appointment_service import (
     AppointmentError,
     cancel_appointment,
@@ -15,6 +21,13 @@ from app.services.appointments.appointment_service import (
     get_appointment,
     list_appointments,
     update_appointment,
+)
+from app.services.appointments.reminder_service import (
+    ReminderError,
+    display_status,
+    ensure_reminders,
+    list_reminders,
+    send_reminder_now,
 )
 
 router = APIRouter()
@@ -27,8 +40,24 @@ def _utc(value: datetime) -> datetime:
     return value
 
 
-def _read(row: Appointment) -> AppointmentRead:
+def _reminder_read(row) -> AppointmentReminderRead:
+    message = row.message
+    return AppointmentReminderRead(
+        window=row.window,
+        status=display_status(row),
+        scheduled_for=_utc(row.scheduled_for) if row.scheduled_for is not None else None,
+        sent_at=_utc(row.sent_at) if row.sent_at is not None else None,
+        error_message=row.error_message,
+        whatsapp_message_id=message.whatsapp_message_id if message is not None else None,
+    )
+
+
+def _read(db: Session, row: Appointment, *, sync_reminders: bool = False) -> AppointmentRead:
     patient = row.patient
+    if sync_reminders:
+        ensure_reminders(db, row)
+        db.commit()
+    reminders = list_reminders(db, row.id)
     return AppointmentRead(
         id=row.id,
         patient_id=row.patient_id,
@@ -42,6 +71,7 @@ def _read(row: Appointment) -> AppointmentRead:
         calendar_event_id=row.calendar_event_id,
         created_at=_utc(row.created_at),
         updated_at=_utc(row.updated_at),
+        reminders=[_reminder_read(item) for item in reminders],
     )
 
 
@@ -75,7 +105,7 @@ def get_appointments(
         limit=limit,
         offset=offset,
     )
-    return AppointmentList(items=[_read(row) for row in rows], total=total)
+    return AppointmentList(items=[_read(db, row) for row in rows], total=total)
 
 
 @router.post("", response_model=AppointmentRead, status_code=201)
@@ -97,7 +127,7 @@ def post_appointment(
         )
     except AppointmentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return _read(appointment)
+    return _read(db, appointment, sync_reminders=True)
 
 
 @router.get("/{appointment_id}", response_model=AppointmentRead)
@@ -106,7 +136,7 @@ def get_one(
     db: Session = Depends(get_db),
     _: AdminUser = Depends(get_current_user),
 ) -> AppointmentRead:
-    return _read(_load(db, appointment_id))
+    return _read(db, _load(db, appointment_id), sync_reminders=True)
 
 
 @router.patch("/{appointment_id}", response_model=AppointmentRead)
@@ -121,7 +151,7 @@ def patch_appointment(
         updated = update_appointment(db, appointment, body.model_dump(exclude_unset=True), user.id)
     except AppointmentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return _read(updated)
+    return _read(db, updated, sync_reminders=True)
 
 
 @router.post("/{appointment_id}/cancel", response_model=AppointmentRead)
@@ -135,4 +165,19 @@ def post_cancel(
         cancelled = cancel_appointment(db, appointment, user.id)
     except AppointmentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return _read(cancelled)
+    return _read(db, cancelled, sync_reminders=True)
+
+
+@router.post("/{appointment_id}/reminders/{window}/send", response_model=AppointmentRead)
+def post_send_reminder(
+    appointment_id: str,
+    window: str,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> AppointmentRead:
+    appointment = _load(db, appointment_id)
+    try:
+        send_reminder_now(db, appointment, window)
+    except ReminderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return _read(db, _load(db, appointment_id), sync_reminders=True)
