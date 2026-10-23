@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader, LoadingBlock } from "../components/Layout";
 import { api } from "../services/api";
-import { FAQ_CATEGORIES, labelFor, type FaqAnswerStatus, type FaqItem, type FaqPreview } from "../types";
+import { FAQ_CATEGORIES, labelFor, type FaqAnswerStatus, type FaqItem, type FaqPreview, type FaqTestResult } from "../types";
 
 const emptyForm = {
   category: "rhinoplasty",
@@ -148,8 +148,9 @@ export function FaqPage() {
       />
       <p className="mb-4 max-w-3xl rounded-xl bg-paper px-4 py-3 text-sm text-ink/80 ring-1 ring-line">
         The WhatsApp assistant only sends answers saved here. Patients see a question only when it is
-        <strong> turned on</strong>, has an <strong>answer</strong>, and is <strong>approved</strong>. Everything else stays here until you finish it.
+        <strong> turned on</strong>, has an <strong>answer</strong>, and is <strong>approved</strong>. Fees, address, hours, contact details, and credentials stay hidden until you write and approve them.
       </p>
+      <FaqTester />
       {error && <p className="mb-4 text-clay">{error}</p>}
 
       <div className="mb-5 flex flex-wrap gap-2">
@@ -274,6 +275,73 @@ export function FaqPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function FaqTester() {
+  const [text, setText] = useState("");
+  const [result, setResult] = useState<FaqTestResult | null>(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim()) {
+      setError("Type a question to test.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    try {
+      setResult(await api<FaqTestResult>("/api/faqs/test", { method: "POST", body: JSON.stringify({ text }) }));
+    } catch (err) {
+      setResult(null);
+      setError(err instanceof Error ? err.message : "Could not test that question");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const outcome = !result
+    ? ""
+    : result.would_send
+      ? `Would send the approved answer for “${result.faq_question}”.`
+      : result.match_reason === "awaiting_approval"
+        ? "Would not send an answer. The clinic still needs to approve this."
+        : result.match_kind === "clarify"
+          ? "Would ask which saved question is closest, without guessing an answer."
+          : "Would not send an approved FAQ answer.";
+
+  return (
+    <form className="mb-5 max-w-3xl rounded-xl border border-line bg-white p-4" onSubmit={onSubmit}>
+      <h2 className="font-medium">Test a patient question</h2>
+      <p className="mt-1 text-sm text-ink/70">Checks the saved answers only. Nothing is sent on WhatsApp.</p>
+      <div className="mt-3 flex gap-2">
+        <input
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder="How long does swelling last after a nose job?"
+          aria-label="Question to test"
+        />
+        <button className="primary" type="submit" disabled={pending} aria-busy={pending}>
+          {pending ? "Testing…" : "Test"}
+        </button>
+      </div>
+      {error && <p className="mt-2 text-sm text-clay">{error}</p>}
+      {result && (
+        <div className="mt-3 space-y-2 text-sm">
+          <p>{outcome}</p>
+          {result.messages.map((message, index) => (
+            <div key={index} className="rounded-2xl bg-paper p-3">
+              <p className="whitespace-pre-wrap">{message.body}</p>
+              {message.options.length > 0 && (
+                <p className="mt-2 text-xs text-ink/60">{message.options.join(" · ")}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </form>
   );
 }
 

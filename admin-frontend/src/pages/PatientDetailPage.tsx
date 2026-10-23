@@ -1,9 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { AppointmentStatus } from "../components/AppointmentStatus";
-import { PageHeader, StatusBadge, when } from "../components/Layout";
+import { PageHeader, when } from "../components/Layout";
+import { PatientProfile } from "../components/PatientProfile";
+import { useAuth } from "../hooks/useAuth";
 import { api, friendlyError } from "../services/api";
 import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment, type Patient } from "../types";
+
+const REVIEW_LABELS: Record<string, string> = {
+  same_name_phone_different_dob: "another patient has the same name and phone with a different date of birth",
+  same_name_phone_missing_dob: "another patient has the same name and phone, and this record had no date of birth",
+  shares_phone_with_existing_patient: "imported onto a phone that already belonged to another patient",
+  same_name_as_existing_patient: "an existing patient has the same name and phone with a different date of birth",
+};
 
 type History = {
   messages: Array<{
@@ -11,6 +20,14 @@ type History = {
     direction: string;
     content: string;
     status: string;
+    campaign_id: string | null;
+    created_at: string;
+  }>;
+  conversation: Array<{
+    id: string;
+    sender: string;
+    content: string;
+    ai_generated: boolean;
     created_at: string;
   }>;
 };
@@ -56,6 +73,9 @@ function AppointmentList({ items, empty }: { items: Appointment[]; empty: string
 
 export function PatientDetailPage() {
   const { id } = useParams();
+  const location = useLocation();
+  const backTo = (location.state as { from?: string } | null)?.from ?? "/patients";
+  const { admin } = useAuth();
   const [patient, setPatient] = useState<Patient | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
@@ -117,21 +137,54 @@ export function PatientDetailPage() {
     }
   }
 
+  async function makeContact() {
+    setError("");
+    try {
+      await api(`/api/patients/${id}/primary-contact`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
   if (!patient) {
     return <p>{error || "Loading patient…"}</p>;
   }
 
   return (
     <div>
-      <PageHeader title={patient.name} />
+      <PageHeader title={patient.name} action={<Link className="secondary" to={backTo}>Back to patients</Link>} />
       {error && <p className="mb-4 text-clay">{error}</p>}
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="panel space-y-2 p-5 text-sm">
-          <p>Phone {patient.phone_number}</p>
-          <p>Email {patient.email || "—"}</p>
-          <p>Status <StatusBadge value={patient.status} /></p>
-          <p>Preferences {patient.segments.join(", ") || "None"}</p>
-          <p>Last interaction {when(patient.last_interaction_at)}</p>
+        <section className="panel space-y-3 p-5 text-sm">
+          <h2 className="font-display text-2xl">Patient details</h2>
+          <PatientProfile patient={patient} />
+          {patient.age !== null && (
+            <p className="text-xs text-ink/60">
+              Age is copied from the source record, as of the date it was imported. It is not a date of birth and is not updated automatically.
+            </p>
+          )}
+          {patient.source === "household_contact" && (
+            <p className="rounded-xl border border-line bg-paper px-3 py-2">
+              This is the WhatsApp contact for a phone number shared by several patients. It is not a family member.
+            </p>
+          )}
+          {patient.review_reason && patient.source !== "household_contact" && (
+            <p className="rounded-xl border border-line bg-paper px-3 py-2">
+              Flagged for review after import: {REVIEW_LABELS[patient.review_reason] ?? patient.review_reason}.
+            </p>
+          )}
+          {!patient.is_primary_contact && (
+            <div className="rounded-xl border border-line bg-paper px-3 py-2">
+              <p>This patient shares a phone number with another patient and is not its WhatsApp contact.</p>
+              <p className="text-ink/70">Incoming WhatsApp messages and campaigns go to the number's WhatsApp contact. Appointment reminders for this patient still go to this number.</p>
+              {admin?.role === "admin" && (
+                <button className="secondary mt-2" type="button" disabled={pending !== null} onClick={makeContact}>
+                  Make this patient the WhatsApp contact
+                </button>
+              )}
+            </div>
+          )}
         </section>
         <section className="panel space-y-3 p-5">
           <h2 className="font-display text-2xl">WhatsApp consent</h2>
@@ -184,13 +237,29 @@ export function PatientDetailPage() {
         <ul className="mt-3 space-y-3 text-sm">
           {(history?.messages ?? []).map((message) => (
             <li key={message.id} className="border-t border-line pt-3">
-              <p className="text-ink/60">{message.direction} · {message.status} · {when(message.created_at)}</p>
+              <p className="text-ink/60">
+                {message.direction} · {message.status}{message.campaign_id ? " · campaign" : ""} · {when(message.created_at)}
+              </p>
               <p>{message.content}</p>
             </li>
           ))}
+          {!history && <li className="text-ink/60">Loading messages…</li>}
           {history && history.messages.length === 0 && <li className="text-ink/60">No messages yet.</li>}
         </ul>
       </section>
+      {history && history.conversation.length > 0 && (
+        <section className="panel mt-4 p-5">
+          <h2 className="font-display text-2xl">WhatsApp conversation</h2>
+          <ul className="mt-3 space-y-3 text-sm">
+            {history.conversation.map((item) => (
+              <li key={item.id} className="border-t border-line pt-3">
+                <p className="text-ink/60">{item.sender}{item.ai_generated ? " · assistant" : ""} · {when(item.created_at)}</p>
+                <p>{item.content}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

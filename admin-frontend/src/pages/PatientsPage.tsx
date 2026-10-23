@@ -1,84 +1,142 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { LoadingRow, PageHeader, StatusBadge, when } from "../components/Layout";
+import { PatientFiltersPopover } from "../components/PatientFiltersPopover";
+import { useAuth } from "../hooks/useAuth";
+import {
+  activeChips,
+  apiParams,
+  filtersFromParams,
+  filtersToParams,
+  genderLabel,
+  pageFromParams,
+  pageRange,
+  type PatientFilters,
+} from "../lib/patientFilters";
 import { api } from "../services/api";
-import { AUDIENCES, type Patient } from "../types";
+import { AUDIENCES, type Patient, type PatientFilterOptions } from "../types";
+
+const COLUMNS = 8;
 
 export function PatientsPage() {
+  const { admin } = useAuth();
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const filters = useMemo(() => filtersFromParams(params), [params]);
+  const search = params.get("search") ?? "";
+  const page = pageFromParams(params);
+  const [searchDraft, setSearchDraft] = useState(search);
   const [items, setItems] = useState<Patient[]>([]);
-  const [search, setSearch] = useState("");
-  const [optIn, setOptIn] = useState("");
-  const [segment, setSegment] = useState("");
+  const [total, setTotal] = useState(0);
+  const [options, setOptions] = useState<PatientFilterOptions | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [filtering, setFiltering] = useState(false);
+  const [reload, setReload] = useState(0);
   const requestId = useRef(0);
+  const query = apiParams(filters, search, page).toString();
 
-  function load(fromFilter = false) {
+  useEffect(() => {
+    setSearchDraft(search);
+  }, [search]);
+
+  useEffect(() => {
     const id = ++requestId.current;
     setLoading(true);
-    setFiltering(fromFilter);
     setError("");
-    const params = new URLSearchParams();
-    if (search) params.set("search", search);
-    if (optIn) params.set("opt_in", optIn);
-    if (segment) params.set("segment", segment);
-    api<{ items: Patient[] }>(`/api/patients?${params.toString()}`)
+    api<{ items: Patient[]; total: number }>(`/api/patients?${query}`)
       .then((result) => {
-        if (id === requestId.current) setItems(result.items);
+        if (id !== requestId.current) return;
+        setItems(result.items);
+        setTotal(result.total);
       })
       .catch((err: Error) => {
         if (id === requestId.current) setError(err.message);
       })
       .finally(() => {
-        if (id !== requestId.current) return;
-        setLoading(false);
-        setFiltering(false);
+        if (id === requestId.current) setLoading(false);
       });
-  }
+  }, [query, reload]);
 
   useEffect(() => {
-    load();
-  }, []);
+    api<PatientFilterOptions>("/api/patients/filter-options").then(setOptions).catch(() => setOptions(null));
+  }, [reload]);
+
+  function go(nextFilters: PatientFilters, nextSearch: string, nextPage = 1) {
+    setParams(filtersToParams(nextFilters, nextSearch, nextPage));
+  }
+
+  const chips = activeChips(filters);
+  const range = pageRange(page, total);
+  const here = `${location.pathname}${location.search}`;
 
   return (
     <div>
-      <PageHeader title="Patients" action={<button className="primary" onClick={() => setOpen(true)} type="button">Add patient</button>} />
+      <PageHeader
+        title="Patients"
+        action={
+          <div className="flex gap-2">
+            {admin?.role === "admin" && <Link className="secondary" to="/patients/import">Import patients</Link>}
+            <button className="primary" onClick={() => setOpen(true)} type="button">Add patient</button>
+          </div>
+        }
+      />
       {error && <p className="mb-4 text-clay">{error}</p>}
-      <form
-        className="mb-4 grid gap-3 md:grid-cols-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          load(true);
-        }}
-      >
-        <input className={search ? "is-set" : ""} placeholder="Search name or phone" value={search} onChange={(event) => setSearch(event.target.value)} />
-        <select className={optIn ? "is-set" : ""} value={optIn} onChange={(event) => setOptIn(event.target.value)}>
-          <option value="">Any WhatsApp consent</option>
-          <option value="opted_in">Opted in</option>
-          <option value="opted_out">Opted out</option>
-          <option value="missing">No active opt-in</option>
-        </select>
-        <select className={segment ? "is-set" : ""} value={segment} onChange={(event) => setSegment(event.target.value)}>
-          <option value="">Any preference</option>
-          {AUDIENCES.filter(([value]) => value !== "all_opted_in").map(([value, label]) => (
-            <option key={value} value={value}>{label}</option>
+      <div className="mb-3 flex flex-wrap items-start gap-3">
+        <form
+          className="flex min-w-[16rem] flex-1 gap-2"
+          role="search"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            go(filters, searchDraft);
+          }}
+        >
+          <input
+            aria-label="Search name or phone"
+            className={search ? "is-set" : ""}
+            placeholder="Search name or phone"
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.target.value)}
+          />
+          <button className="secondary" type="submit">Search</button>
+        </form>
+        <PatientFiltersPopover applied={filters} options={options} onApply={(next) => go(next, search)} />
+      </div>
+      {chips.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2" aria-label="Active filters">
+          {chips.map((chip) => (
+            <span key={chip.key} className="inline-flex items-center gap-1 rounded-full border border-tide/40 bg-white px-3 py-1 text-sm text-tide">
+              {chip.label}
+              <button
+                type="button"
+                className="rounded-full px-1 text-tide hover:bg-tide/10"
+                aria-label={`Remove filter ${chip.label}`}
+                onClick={() => go({ ...filters, ...chip.clear }, search)}
+              >
+                ×
+              </button>
+            </span>
           ))}
-        </select>
-        <button className="secondary" type="submit" disabled={filtering} aria-busy={filtering}>
-          {filtering ? "Filtering…" : "Filter"}
-        </button>
-      </form>
-      {loading && items.length > 0 && (
-        <p className="mb-2 text-sm text-ink/60" role="status">{filtering ? "Filtering patients…" : "Loading patients…"}</p>
+          <button type="button" className="text-sm underline" onClick={() => go(filtersFromParams(new URLSearchParams()), search)}>
+            Clear all
+          </button>
+        </div>
       )}
+      <p className="mb-2 text-sm text-ink/60" role="status" aria-live="polite">
+        {loading
+          ? "Loading patients…"
+          : total === 0
+            ? "No patients match."
+            : `Showing ${range.first.toLocaleString()}–${range.last.toLocaleString()} of ${total.toLocaleString()} patients`}
+      </p>
       <div className={`panel overflow-x-auto ${loading && items.length > 0 ? "opacity-70" : ""}`}>
         <table className="w-full text-left text-sm">
           <thead className="text-ink/60">
             <tr>
               <th className="px-4 py-3">Name</th>
               <th>Phone</th>
+              <th>Age</th>
+              <th>Gender</th>
               <th>WhatsApp opt-in</th>
               <th>Segment</th>
               <th>Last interaction</th>
@@ -86,22 +144,37 @@ export function PatientsPage() {
             </tr>
           </thead>
           <tbody>
-            {loading && items.length === 0 && <LoadingRow cols={6} label="Loading patients…" />}
+            {loading && items.length === 0 && <LoadingRow cols={COLUMNS} label="Loading patients…" />}
             {items.map((patient) => (
               <tr key={patient.id} className="border-t border-line">
-                <td className="px-4 py-3"><Link className="underline" to={`/patients/${patient.id}`}>{patient.name}</Link></td>
+                <td className="px-4 py-3">
+                  <Link className="underline" to={`/patients/${patient.id}`} state={{ from: here }}>{patient.name}</Link>
+                </td>
                 <td>{patient.phone_number}</td>
+                <td>{patient.age ?? <span className="text-ink/50" title="Age not recorded">—</span>}</td>
+                <td>{genderLabel(patient.gender) ?? <span className="text-ink/50" title="Gender not recorded">—</span>}</td>
                 <td>{patient.whatsapp_opt_in ? "Yes" : "No"}</td>
                 <td>{patient.segments.join(", ") || "—"}</td>
                 <td>{when(patient.last_interaction_at)}</td>
                 <td><StatusBadge value={patient.status} /></td>
               </tr>
             ))}
-            {!loading && items.length === 0 && <tr><td className="px-4 py-6 text-ink/60" colSpan={6}>No patients match.</td></tr>}
+            {!loading && items.length === 0 && <tr><td className="px-4 py-6 text-ink/60" colSpan={COLUMNS}>No patients match.</td></tr>}
           </tbody>
         </table>
       </div>
-      {open && <CreatePatient onClose={() => { setOpen(false); load(); }} />}
+      {range.pages > 1 && (
+        <nav className="mt-3 flex items-center justify-end gap-2 text-sm" aria-label="Patient pages">
+          <button className="secondary" type="button" disabled={page <= 1 || loading} onClick={() => go(filters, search, page - 1)}>
+            Previous
+          </button>
+          <span>Page {page.toLocaleString()} of {range.pages.toLocaleString()}</span>
+          <button className="secondary" type="button" disabled={page >= range.pages || loading} onClick={() => go(filters, search, page + 1)}>
+            Next
+          </button>
+        </nav>
+      )}
+      {open && <CreatePatient onClose={() => { setOpen(false); setReload((value) => value + 1); }} />}
     </div>
   );
 }

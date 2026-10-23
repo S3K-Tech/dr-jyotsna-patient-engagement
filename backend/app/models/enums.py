@@ -15,6 +15,57 @@ class OptInChannel(StrEnum):
     whatsapp = "whatsapp"
 
 
+class PatientSource(StrEnum):
+    manual = "manual"
+    whatsapp = "whatsapp"
+    import_ = "import"
+    household_contact = "household_contact"
+
+
+class ConsentEventType(StrEnum):
+    """Append-only consent history entries. PatientOptIn holds the current state."""
+
+    opt_in = "opt_in"
+    opt_out = "opt_out"
+    historical_opt_in = "historical_opt_in"
+    historical_opt_out = "historical_opt_out"
+    historical_opt_in_not_applied = "historical_opt_in_not_applied"
+    import_rolled_back = "import_rolled_back"
+
+
+class ImportStatus(StrEnum):
+    uploaded = "uploaded"
+    validated = "validated"
+    committing = "committing"
+    committed = "committed"
+    failed = "failed"
+    discarded = "discarded"
+    rolled_back = "rolled_back"
+
+
+class ImportClassification(StrEnum):
+    new = "new"
+    safe_update = "safe_update"
+    conflict = "conflict"
+    invalid = "invalid"
+
+
+class ImportRowResult(StrEnum):
+    pending = "pending"
+    created = "created"
+    updated = "updated"
+    unchanged = "unchanged"
+    skipped = "skipped"
+    rolled_back = "rolled_back"
+    preserved = "preserved"
+
+
+class ConsentAction(StrEnum):
+    grant = "grant"
+    withdraw = "withdraw"
+    review = "review"
+
+
 class AudienceType(StrEnum):
     """Communication preferences. These are not medical-condition segments."""
 
@@ -100,6 +151,11 @@ class AttentionReason(StrEnum):
 
 class FaqCategory(StrEnum):
     rhinoplasty = "rhinoplasty"
+    candidacy = "candidacy"
+    cosmetic_functional = "cosmetic_functional"
+    preservation_revision = "preservation_revision"
+    preparation_recovery = "preparation_recovery"
+    costs = "costs"
     ent = "ent"
     consultation = "consultation"
     clinic = "clinic"
@@ -151,6 +207,7 @@ class ReminderStatus(StrEnum):
     sent = "sent"
     failed = "failed"
     not_applicable = "not_applicable"
+    suppressed = "suppressed"
 
 
 STATUS_RANK = {

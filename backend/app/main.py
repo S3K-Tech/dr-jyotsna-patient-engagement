@@ -16,6 +16,7 @@ from app.api.routes import (
     content,
     conversations,
     faqs,
+    patient_imports,
     patients,
     templates,
     webhooks,
@@ -88,6 +89,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
     app.include_router(patients.router, prefix="/api/patients", tags=["patients"])
+    app.include_router(patient_imports.router, prefix="/api/patient-imports", tags=["patient-imports"])
     app.include_router(appointments.router, prefix="/api/appointments", tags=["appointments"])
     app.include_router(content.router, prefix="/api/content", tags=["content"])
     app.include_router(campaigns.router, prefix="/api/campaigns", tags=["campaigns"])

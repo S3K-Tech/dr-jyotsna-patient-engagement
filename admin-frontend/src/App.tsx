@@ -14,6 +14,7 @@ import { ConversationsPage } from "./pages/ConversationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PatientDetailPage } from "./pages/PatientDetailPage";
+import { PatientImportPage } from "./pages/PatientImportPage";
 import { PatientsPage } from "./pages/PatientsPage";
 import { TemplatesPage } from "./pages/TemplatesPage";
 
@@ -32,6 +33,7 @@ export default function App() {
       <Route element={<Private />}>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/patients" element={<PatientsPage />} />
+        <Route path="/patients/import" element={<PatientImportPage />} />
         <Route path="/patients/:id" element={<PatientDetailPage />} />
         <Route path="/appointments" element={<AppointmentsPage />} />
         <Route path="/appointments/:id" element={<AppointmentDetailPage />} />

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import Settings, get_settings
 from app.models.base import utcnow
 from app.models.conversation import Conversation, ConversationMessage
+from app.models.faq_reply_log import FaqReplyLog
 from app.models.enums import (
     AttentionReason,
     ConversationStatus,
@@ -22,12 +23,13 @@ from app.models.enums import (
     MessageDirection,
     MessageSender,
     MessageType,
+    PatientSource,
     PatientStatus,
 )
 from app.models.message import Message
 from app.models.patient import Patient
 from app.services.audit import write_audit
-from app.services.faq.faq_service import active_faqs
+from app.services.faq.faq_service import list_faqs
 from app.services.faq.flow import TurnPlan, plan_turn, sections_payload
 from app.services.patients.patient_service import (
     get_patient_by_phone,
@@ -36,7 +38,7 @@ from app.services.patients.patient_service import (
     record_opt_out,
 )
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
-from app.services.whatsapp.phone import normalize_phone
+from app.services.whatsapp.phone import normalize_whatsapp_sender
 
 logger = logging.getLogger(__name__)
 
@@ -74,14 +76,19 @@ class ConversationService:
         sender = str(raw.get("from") or "")
         if not wamid or not sender:
             return
-        phone = normalize_phone(f"+{sender}")
+        phone = normalize_whatsapp_sender(sender)
         profile_name = contacts.get(sender) or "WhatsApp contact"
+        # Only the primary contact owns a phone's conversation. If the phone belongs to household
+        # members with no primary yet, a separate contact record is created rather than guessing
+        # which family member is writing.
         patient = get_patient_by_phone(db, phone)
         if patient is None:
             patient = Patient(
                 name=str(profile_name).strip() or "WhatsApp contact",
                 phone_number=phone,
                 status=PatientStatus.active.value,
+                is_primary_contact=True,
+                source=PatientSource.whatsapp.value,
             )
             db.add(patient)
             db.flush()
@@ -216,10 +223,26 @@ class ConversationService:
         selection_id: str | None,
         idempotency_key: str,
     ) -> None:
-        plan = plan_turn(text, selection_id, active_faqs(db))
+        plan = plan_turn(text, selection_id, list_faqs(db))
         _apply_plan(conversation, plan)
         db.commit()
-        self._send_parts(db, patient, conversation, plan, idempotency_key)
+        first_key = f"{idempotency_key}:0"
+        already_replied = self._outbound_exists(db, first_key)
+        answer_sent = self._send_parts(db, patient, conversation, plan, idempotency_key)
+        if already_replied:
+            return
+        # Slug and result only. The patient message stays in the conversation thread
+        # and is not copied here.
+        db.add(
+            FaqReplyLog(
+                conversation_id=conversation.id,
+                match_kind=plan.match_kind,
+                match_reason=plan.match_reason,
+                faq_slug=plan.matched_slug,
+                answer_sent=answer_sent,
+            )
+        )
+        db.commit()
 
     def _send_operational(
         self,
@@ -265,10 +288,13 @@ class ConversationService:
         conversation: Conversation,
         plan: TurnPlan,
         idempotency_key: str,
-    ) -> None:
+    ) -> bool:
+        answer_sent = False
         for index, part in enumerate(plan.parts):
             key = f"{idempotency_key}:{index}"
             if self._outbound_exists(db, key):
+                if index == 0 and plan.answer_intended:
+                    answer_sent = True
                 continue
             message_type = MessageType.text.value
             try:
@@ -295,7 +321,9 @@ class ConversationService:
                     )
                 )
                 db.commit()
-                return
+                return answer_sent
+            if index == 0 and plan.answer_intended:
+                answer_sent = True
             self._store_outbound(
                 db,
                 patient,
@@ -308,6 +336,7 @@ class ConversationService:
                 actor_id=None,
                 message_type=message_type,
             )
+        return answer_sent
 
     def _deliver_text(self, phone_number: str, text: str):
         return MetaWhatsAppService(self.settings).send_text(to_e164=phone_number, body=text)

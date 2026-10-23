@@ -21,15 +21,6 @@ def list_faqs(db: Session) -> list[Faq]:
     return db.query(Faq).order_by(Faq.category.asc(), Faq.display_order.asc(), Faq.question.asc()).all()
 
 
-def active_faqs(db: Session) -> list[Faq]:
-    return (
-        db.query(Faq)
-        .filter(Faq.active.is_(True))
-        .order_by(Faq.display_order.asc(), Faq.question.asc())
-        .all()
-    )
-
-
 def get_faq(db: Session, faq_id: str) -> Faq | None:
     return db.get(Faq, faq_id)
 
@@ -114,8 +105,7 @@ def seed_faqs(db: Session) -> None:
     for starter in STARTER_FAQS:
         existing = db.query(Faq).filter(Faq.slug == starter.slug).one_or_none()
         if existing is not None:
-            if existing.needs_review and is_placeholder_answer(existing.answer):
-                existing.answer = ""
+            _refresh_unedited_starter(existing, starter)
             continue
         db.add(
             Faq(
@@ -171,7 +161,26 @@ def _keywords(values: list[str]) -> list[str]:
             continue
         seen.add(key)
         cleaned.append(phrase)
-    return cleaned[:30]
+    return cleaned[:40]
+
+
+def _refresh_unedited_starter(existing: Faq, starter) -> None:
+    """Update starter wording only while the clinic has not edited or approved the row."""
+    if not existing.needs_review:
+        return
+    if existing.question.strip() != starter.question.strip():
+        return
+    draft = existing.answer.strip()
+    if draft and draft != starter.answer.strip() and not is_placeholder_answer(draft):
+        return
+    existing.category = starter.category
+    existing.short_label = starter.short_label
+    existing.answer = "" if is_placeholder_answer(starter.answer) else starter.answer
+    existing.keywords = list(starter.keywords)
+    existing.display_order = starter.display_order
+    existing.follow_up_slugs = list(starter.follow_up_slugs)
+    existing.active = starter.active
+    existing.needs_review = True
 
 
 def _clean_follow_ups(db: Session, slugs: list[str], own_slug: str) -> list[str]:

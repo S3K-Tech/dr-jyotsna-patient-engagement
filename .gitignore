@@ -32,3 +32,12 @@ admin-frontend/node_modules/
 
 # Logs
 *.log
+
+# Readiness baselines and local debugging leftovers
+baseline.json
+backend/baseline.json
+query.sql
+query[0-9].sql
+backend/scratch_query.py
+.pnpm-store/
+admin-frontend/tsconfig.tsbuildinfo

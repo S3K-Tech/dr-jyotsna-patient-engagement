@@ -5,9 +5,18 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.faq import Faq
-from app.schemas.dto import FaqPreview, FaqPreviewMessage, FaqRead, FaqReorder, FaqUpdate, FaqWrite
+from app.schemas.dto import (
+    FaqPreview,
+    FaqPreviewMessage,
+    FaqRead,
+    FaqReorder,
+    FaqTestRequest,
+    FaqTestResult,
+    FaqUpdate,
+    FaqWrite,
+)
 from app.services.faq.faq_service import FaqError, create_faq, delete_faq, get_faq, list_faqs, reorder_faqs, update_faq
-from app.services.faq.flow import OutPart, patient_ready, preview_faq, welcome_parts
+from app.services.faq.flow import OutPart, patient_ready, plan_turn, preview_faq, welcome_parts
 from app.services.faq.matching import answer_status, is_patient_ready
 
 router = APIRouter()
@@ -77,6 +86,27 @@ def post_reorder(
     except FaqError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return [_read(row) for row in rows]
+
+
+@router.post("/test", response_model=FaqTestResult)
+def test_question(
+    body: FaqTestRequest,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> FaqTestResult:
+    """Run the matcher against saved FAQs. Does not message the patient or store the question."""
+    faqs = list_faqs(db)
+    plan = plan_turn(body.text, None, faqs)
+    matched = next((row for row in faqs if row.slug == plan.matched_slug), None) if plan.matched_slug else None
+    preview = _preview(plan.parts)
+    return FaqTestResult(
+        match_kind=plan.match_kind,
+        match_reason=plan.match_reason,
+        faq_slug=plan.matched_slug,
+        faq_question=matched.question if matched else None,
+        would_send=plan.answer_intended,
+        messages=preview.messages,
+    )
 
 
 @router.get("/welcome-preview", response_model=FaqPreview)

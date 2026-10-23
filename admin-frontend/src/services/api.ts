@@ -45,6 +45,28 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return response.json() as Promise<T>;
 }
 
+export async function downloadFile(path: string, fileName: string) {
+  const headers = new Headers();
+  const auth = token();
+  if (auth) headers.set("Authorization", `Bearer ${auth}`);
+  const response = await fetch(`${API_URL}${path}`, { headers, cache: "no-store" });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      detail = (await response.json()).detail ?? detail;
+    } catch {
+      // Keep the status text.
+    }
+    throw new ApiError(response.status, detail);
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export function friendlyError(err: unknown, fallback: string) {
   if (!(err instanceof ApiError)) {
     return fallback;

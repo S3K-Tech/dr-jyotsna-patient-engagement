@@ -80,6 +80,16 @@ export function ConversationDetailPage() {
         {conversation.patient_phone}
         {reason ? ` · ${reason}` : ""}
       </p>
+      {conversation.faq_matches && conversation.faq_matches.length > 0 && (
+        <ul className="mb-4 space-y-1 text-sm text-ink/70">
+          {conversation.faq_matches.map((entry) => (
+            <li key={`${entry.created_at}-${entry.faq_slug ?? entry.match_kind}`}>
+              {entry.answer_sent ? "Approved answer sent" : "No approved answer sent"}
+              {entry.faq_question ? ` · ${entry.faq_question}` : ` · ${entry.match_kind.replaceAll("_", " ")}`}
+            </li>
+          ))}
+        </ul>
+      )}
       {error && <p className="mb-4 text-clay">{error}</p>}
       <div className="mb-4 flex flex-wrap gap-2">
         <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "takeover"} onClick={() => act("takeover")}>

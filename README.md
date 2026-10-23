@@ -45,20 +45,29 @@ npm run dev
 
 ## Database setup
 
-Compose creates database `engagement` with user `engagement`.
+The app uses the psycopg2 driver (`psycopg2-binary`), so URLs use `postgresql+psycopg2://`. Bare `postgres://` and `postgresql://` URLs are rewritten to psycopg2 automatically.
 
-For a Postgres you run yourself:
-
-```bash
-createuser engagement
-createdb -O engagement engagement
-```
-
-Set `DATABASE_URL` in `backend/.env`:
+**Docker Compose backend.** Compose creates database `engagement` with user `engagement` and sets `DATABASE_URL` in `docker-compose.yml` with host `db`, the Compose service name. `backend/.env` is not used for this value.
 
 ```text
-postgresql+psycopg://engagement:engagement@localhost:5432/engagement
+postgresql+psycopg2://engagement:engagement@db:5432/engagement
 ```
+
+**Host-run backend** (`uvicorn` from `backend/`). The backend reads `DATABASE_URL` from `backend/.env`, and the host is `localhost`, not `db`:
+
+```text
+postgresql+psycopg2://engagement:<password>@localhost:5432/engagement
+```
+
+`localhost:5432` must reach a Postgres that has the `engagement` role. If a native Postgres (for example Homebrew) is running, it owns `localhost:5432` and shadows the Compose `db` port, so you get `role "engagement" does not exist`. Check with `lsof -nP -iTCP:5432 -sTCP:LISTEN`. Then either:
+
+- Use the Compose database: stop the native server (`brew services stop postgresql@16`, or your version), then `docker compose up -d db`. The password is `engagement`.
+- Use the native server: create the role and database there.
+
+  ```bash
+  createuser --pwprompt engagement
+  createdb -O engagement engagement
+  ```
 
 On first API start, the app seeds communication segments, placeholder clinic knowledge, and an admin user when `ADMIN_EMAIL` and `ADMIN_PASSWORD` are both set. The password must be at least 10 characters.
 
@@ -154,7 +163,7 @@ Use two services plus Postgres.
 
 - Root directory: repository root, Dockerfile `backend/Dockerfile`
 - Start command is already in the image: migrate, then Uvicorn on `$PORT`
-- Add a Postgres plugin and set `DATABASE_URL` to the SQLAlchemy form `postgresql+psycopg://...`
+- Add a Postgres plugin and set `DATABASE_URL` to the plugin's `postgresql://...` URL (rewritten to `postgresql+psycopg2://` on startup)
 - Set `ENVIRONMENT=production`
 - Set a new `JWT_SECRET` of at least 32 random characters. Do not reuse the compose secret.
 - Set a new admin password. Do not reuse `local-dev-only-change-me`.

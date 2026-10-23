@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -133,10 +133,133 @@ class PatientRead(BaseModel):
     whatsapp_opt_in: bool
     segments: list[str]
     consent: OptInRead | None
+    is_primary_contact: bool = True
+    date_of_birth: date | None = None
+    gender: str | None = None
+    age: int | None = None
+    age_recorded_on: date | None = None
+    address: str | None = None
+    city: str | None = None
+    source: str | None = None
+    review_reason: str | None = None
 
 
 class PatientList(BaseModel):
     items: list[PatientRead]
+    total: int
+
+
+class PatientFilterOption(BaseModel):
+    value: str
+    count: int
+
+
+class PatientFilterOptions(BaseModel):
+    cities: list[PatientFilterOption]
+    genders: list[PatientFilterOption]
+    statuses: list[PatientFilterOption]
+    age_known: int
+    age_unknown: int
+    age_min: int | None
+    age_max: int | None
+
+
+class ImportBatchRead(BaseModel):
+    id: str
+    file_name: str
+    file_hash: str
+    file_format: str
+    file_size: int
+    status: str
+    uploaded_by: str | None
+    source_columns: list[str]
+    column_mapping: dict[str, str] | None
+    options: dict | None
+    summary: dict | None
+    total_rows: int
+    processed_rows: int
+    created_count: int
+    updated_count: int
+    unchanged_count: int
+    skipped_count: int
+    created_at: datetime
+    validated_at: datetime | None
+    confirmed_by: str | None
+    confirmed_at: datetime | None
+    committed_at: datetime | None
+    rolled_back_at: datetime | None
+    rollback_summary: dict | None
+    error_message: str | None
+    target_fields: dict[str, str] = {}
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ImportValidateRequest(BaseModel):
+    mapping: dict[str, str]
+    date_order: str = Field(default="auto", pattern="^(auto|dmy|mdy)$")
+    allow_international: bool = False
+
+
+class ImportCommitRequest(BaseModel):
+    confirm: bool
+    expected_create: int = Field(ge=0)
+    expected_update: int = Field(ge=0)
+
+
+class ImportConfirmRequest(BaseModel):
+    confirm: bool
+
+
+class ImportResolutionRequest(BaseModel):
+    resolution: str = Field(pattern="^(skip|import_as_new|undecided)$")
+
+
+class ImportBulkConfirmRequest(BaseModel):
+    confirm: bool = False
+    expected: int = Field(ge=0)
+
+
+class ImportHouseholdContactRequest(BaseModel):
+    phone: str = Field(min_length=4, max_length=20)
+    row_id: str | None = Field(default=None, max_length=36)
+    household_contact: bool = False
+
+
+class ImportHouseholdMember(BaseModel):
+    row_id: str
+    row_number: int
+    name: str | None
+    date_of_birth: str | None
+    gender: str | None
+    is_contact: bool
+    needs_review: bool
+
+
+class ImportHousehold(BaseModel):
+    phone: str
+    decision: str | None
+    members: list[ImportHouseholdMember]
+
+
+class ImportHouseholdList(BaseModel):
+    items: list[ImportHousehold]
+    total: int
+
+
+class ImportRowRead(BaseModel):
+    id: str
+    row_number: int
+    classification: str | None
+    resolution: str | None
+    result: str
+    consent_action: str | None
+    issues: list[dict]
+    preview: dict | None
+
+
+class ImportRowList(BaseModel):
+    items: list[ImportRowRead]
     total: int
 
 
@@ -268,6 +391,17 @@ class ConversationMessageRead(BaseModel):
     created_at: datetime
 
 
+class FaqMatchRead(BaseModel):
+    """Match result only. The patient's wording is not included."""
+
+    match_kind: str
+    match_reason: str | None = None
+    faq_slug: str | None = None
+    faq_question: str | None = None
+    answer_sent: bool
+    created_at: datetime
+
+
 class ConversationRead(BaseModel):
     id: str
     patient_id: str
@@ -284,6 +418,7 @@ class ConversationRead(BaseModel):
     last_inbound_at: datetime | None
     last_patient_message: str = ""
     messages: list[ConversationMessageRead] = []
+    faq_matches: list[FaqMatchRead] = []
 
 
 class ConversationList(BaseModel):
@@ -365,6 +500,19 @@ class FaqPreviewMessage(BaseModel):
 
 
 class FaqPreview(BaseModel):
+    messages: list[FaqPreviewMessage]
+
+
+class FaqTestRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class FaqTestResult(BaseModel):
+    match_kind: str
+    match_reason: str | None = None
+    faq_slug: str | None = None
+    faq_question: str | None = None
+    would_send: bool
     messages: list[FaqPreviewMessage]
 
 

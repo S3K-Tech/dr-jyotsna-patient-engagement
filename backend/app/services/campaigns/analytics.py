@@ -1,8 +1,8 @@
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.models.campaign import Campaign, CampaignRecipient
-from app.models.enums import CampaignStatus, DeliveryStatus, MessageDirection, OptInChannel
+from app.models.enums import CampaignStatus, DeliveryStatus, MessageDirection, OptInChannel, PatientSource
 from app.models.message import Message
 from app.models.patient import Patient, PatientOptIn
 
@@ -11,7 +11,12 @@ _DELIVERED = {DeliveryStatus.delivered.value, DeliveryStatus.read.value}
 
 
 def overview(db: Session) -> dict:
-    total_patients = db.query(func.count(Patient.id)).scalar() or 0
+    total_patients = (
+        db.query(func.count(Patient.id))
+        .filter(or_(Patient.source.is_(None), Patient.source != PatientSource.household_contact.value))
+        .scalar()
+        or 0
+    )
     opt_ins = (
         db.query(func.count(PatientOptIn.id))
         .filter(

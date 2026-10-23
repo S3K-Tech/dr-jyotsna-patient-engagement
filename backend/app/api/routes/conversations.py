@@ -5,6 +5,8 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.conversation import Conversation
+from app.models.faq import Faq
+from app.models.faq_reply_log import FaqReplyLog
 from app.models.patient import Patient
 from app.schemas.dto import (
     AttentionItem,
@@ -12,6 +14,7 @@ from app.schemas.dto import (
     ConversationMessageRead,
     ConversationOverview,
     ConversationRead,
+    FaqMatchRead,
     ReplyRequest,
 )
 from app.services.conversations.conversation_service import (
@@ -44,6 +47,7 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
             for item in ordered
         ]
     last = last_patient_message(db, conversation.id)
+    faq_matches = _faq_matches(db, conversation.id) if include_messages else []
     return ConversationRead(
         id=conversation.id,
         patient_id=conversation.patient_id,
@@ -60,7 +64,33 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         last_inbound_at=conversation.last_inbound_at,
         last_patient_message=last.content if last else "",
         messages=messages,
+        faq_matches=faq_matches,
     )
+
+
+def _faq_matches(db: Session, conversation_id: str) -> list[FaqMatchRead]:
+    rows = (
+        db.query(FaqReplyLog)
+        .filter(FaqReplyLog.conversation_id == conversation_id)
+        .order_by(FaqReplyLog.created_at.asc())
+        .all()
+    )
+    slugs = {row.faq_slug for row in rows if row.faq_slug}
+    questions = {}
+    if slugs:
+        for faq in db.query(Faq).filter(Faq.slug.in_(slugs)).all():
+            questions[faq.slug] = faq.question
+    return [
+        FaqMatchRead(
+            match_kind=row.match_kind,
+            match_reason=row.match_reason,
+            faq_slug=row.faq_slug,
+            faq_question=questions.get(row.faq_slug) if row.faq_slug else None,
+            answer_sent=row.answer_sent,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/overview", response_model=ConversationOverview)

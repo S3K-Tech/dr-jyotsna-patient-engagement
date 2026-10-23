@@ -5,15 +5,16 @@ from dataclasses import replace
 
 from fastapi.testclient import TestClient
 
-from app.services.faq.content import STARTER_FAQS
-from app.services.faq.flow import MAX_LIST_ROWS, plan_turn
+from app.models.faq_reply_log import FaqReplyLog
+from app.services.faq.content import CLINIC_APPROVAL_REQUIRED, STARTER_FAQS
+from app.services.faq.flow import AWAITING_TEXT, EMERGENCY_TEXT, MAX_LIST_ROWS, UNMATCHED_TEXT, plan_turn
 from app.services.faq.matching import decide, is_patient_ready
 from app.services.whatsapp.meta_whatsapp_service import SentMessage
 
 
 APPROVED = [replace(faq, needs_review=False) for faq in STARTER_FAQS]
 READY = [faq for faq in APPROVED if faq.answer.strip()]
-UNANSWERED_SLUGS = {"clinic_location", "clinic_timings", "clinic_contact"}
+UNANSWERED_SLUGS = set(CLINIC_APPROVAL_REQUIRED)
 
 
 def _titles(part) -> list[str]:
@@ -86,9 +87,9 @@ def test_unanswered_placeholder_and_inactive_faqs_are_not_exposed():
 def test_fallback_shows_every_approved_faq_without_nested_menus():
     plan = plan_turn("I want to know something", None, APPROVED)
     assert plan.attention is None
+    assert plan.answer_intended is False
     first = plan.parts[0]
-    assert first.body.startswith("Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋")
-    assert "How can we help you today?" in first.body
+    assert first.body == UNMATCHED_TEXT
 
     ids = _ids(plan.parts)
     assert sorted(i for i in ids if i.startswith("faq:")) == sorted(f"faq:{faq.slug}" for faq in READY)
@@ -171,7 +172,8 @@ def test_unknown_question_shows_welcome_list_and_clinic_option():
     plan = plan_turn("what is the wifi password", None, APPROVED)
     assert plan.attention is None
     assert plan.set_status is None
-    assert plan.parts[0].body.startswith("Hi! Welcome")
+    assert plan.answer_intended is False
+    assert plan.parts[0].body == UNMATCHED_TEXT
     ids = _ids(plan.parts)
     assert "action:talk" in ids
     assert "faq:what_is_rhinoplasty" in ids
@@ -185,7 +187,8 @@ def test_faq_answer_is_stored_text_and_offers_approved_follow_ups():
     assert follow.body == "Would you like to know more?"
     titles = _titles(follow)
     assert "Who is a good candidate?" in titles
-    assert "What is recovery like?" in titles
+    assert "Cosmetic or functional" in titles
+    assert "What to expect" in titles
     assert titles[-2:] == ["Ask another question", "Talk to the clinic"]
 
 
@@ -194,8 +197,8 @@ def test_unanswered_related_questions_are_dropped_from_follow_up():
     follow_ids = [row.id for section in plan.parts[1].sections for row in section.rows]
     assert "faq:clinic_timings" not in follow_ids
     assert "faq:clinic_contact" not in follow_ids
-    assert follow_ids == ["action:menu", "action:talk"]
-    assert plan.parts[1].kind == "buttons"
+    assert "faq:consultation" in follow_ids
+    assert follow_ids[-2:] == ["action:menu", "action:talk"]
 
 
 def test_ask_another_after_answer_shows_the_list_again():
@@ -271,7 +274,7 @@ def _sent_ids(messages: list[dict]) -> list[str]:
 
 def test_seeded_faqs_are_hidden_until_approved(client: TestClient, auth_header, monkeypatch):
     faqs = client.get("/api/faqs", headers=auth_header).json()
-    assert len(faqs) == 14
+    assert len(faqs) == len(STARTER_FAQS)
     assert not any(item["shown_to_patients"] for item in faqs)
     statuses = {item["slug"]: item["answer_status"] for item in faqs}
     for slug in UNANSWERED_SLUGS:
@@ -390,7 +393,7 @@ def test_unknown_general_question_does_not_flood_needs_attention(client: TestCli
     sent = _record_sends(monkeypatch)
     raw = _payload("14155550030", "wamid.in.general", "I want to know something")
     assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
-    assert sent[0]["body"].startswith("Hi! Welcome")
+    assert sent[0]["body"] == UNMATCHED_TEXT
     assert "action:talk" in _sent_ids(sent)
     body = client.get("/api/conversations/overview", headers=auth_header).json()
     assert body["needs_attention"] == 0
@@ -498,3 +501,155 @@ def test_button_selection_uses_the_saved_answer(client: TestClient, auth_header,
     detail = client.get(f"/api/conversations/{conversation_id}", headers=auth_header)
     contents = "\n".join(item["content"] for item in detail.json()["messages"])
     assert custom in contents
+
+
+def test_wording_variations_match_the_same_approved_faq():
+    cases = {
+        "how long does it take to heal after a nose job": "recovery",
+        "what's the difference between a cosmetic and a functional nose job": "cosmetic_vs_functional",
+        "explain preservation rhinoplasty": "preservation_rhinoplasty",
+        "what happens in a revision nose surgery": "revision_rhinoplasty",
+        "how should I prepare before the surgery": "preparation",
+        "what does aftercare involve": "aftercare",
+    }
+    for text, slug in cases.items():
+        match = decide(text, None, APPROVED)
+        assert match.kind == "faq", text
+        assert match.faq_slug == slug, text
+
+
+def test_cost_question_does_not_invent_a_fee():
+    plan = plan_turn("how much does a nose job cost", None, APPROVED)
+    body = plan.parts[0].body
+    assert plan.answer_intended is False
+    assert plan.matched_slug == "procedure_cost"
+    assert body == AWAITING_TEXT["cost"]
+    assert "₹" not in body
+    assert not any(character.isdigit() for character in body)
+    consultation = plan_turn("what is the consultation fee", None, APPROVED)
+    assert consultation.matched_slug == "consultation_cost"
+    assert consultation.answer_intended is False
+    assert not any(character.isdigit() for character in consultation.parts[0].body)
+
+
+def test_tied_phrases_ask_which_question_instead_of_guessing():
+    first = replace(READY[0], slug="alpha_care", question="What is alpha care?", keywords=("alpha beta",), answer="Alpha answer.")
+    second = replace(READY[0], slug="beta_care", question="What is beta care?", keywords=("alpha beta",), answer="Beta answer.")
+    plan = plan_turn("alpha beta", None, [first, second])
+    assert plan.match_kind == "clarify"
+    assert plan.answer_intended is False
+    assert "Alpha answer." not in plan.parts[0].body
+    assert "Beta answer." not in plan.parts[0].body
+    assert "faq:alpha_care" in _ids(plan.parts)
+    assert "faq:beta_care" in _ids(plan.parts)
+
+
+def test_inactive_faq_answer_is_not_sent():
+    recovery = next(faq for faq in APPROVED if faq.slug == "recovery")
+    faqs = [faq for faq in APPROVED if faq.slug != "recovery"]
+    faqs.append(replace(recovery, active=False))
+    plan = plan_turn("how long does it take to heal after a nose job", None, faqs)
+    assert plan.matched_slug == "recovery"
+    assert plan.match_reason == "inactive"
+    assert plan.answer_intended is False
+    assert all("Recovery after rhinoplasty varies" not in part.body for part in plan.parts)
+
+
+def test_unsafe_requests_are_routed_without_a_diagnosis():
+    personal = plan_turn("Which antibiotic should I take for my sinus?", None, APPROVED)
+    assert personal.attention_reason == "medical_question"
+    assert personal.answer_intended is False
+    assert "you have" not in personal.parts[0].body.lower()
+    assert "antibiotic" not in personal.parts[0].body.lower()
+
+    urgent = plan_turn("I can't breathe and there is heavy bleeding", None, APPROVED)
+    assert urgent.match_kind == "emergency"
+    assert urgent.parts[0].body == EMERGENCY_TEXT
+    assert urgent.answer_intended is False
+    assert "you have" not in urgent.parts[0].body.lower()
+
+
+def test_faq_reply_log_has_no_message_column():
+    columns = {column.name for column in FaqReplyLog.__table__.columns}
+    assert {"match_kind", "faq_slug", "answer_sent"} <= columns
+    assert "content" not in columns
+    assert "question" not in columns
+    assert "body" not in columns
+
+
+def test_admin_can_test_a_question_without_messaging_anyone(client: TestClient, auth_header, monkeypatch):
+    sent = _record_sends(monkeypatch)
+    _approve_answered(client, auth_header)
+    response = client.post("/api/faqs/test", headers=auth_header, json={"text": "how long does it take to heal after a nose job"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["faq_slug"] == "recovery"
+    assert body["would_send"] is True
+    assert body["messages"][0]["body"].startswith("Recovery after rhinoplasty varies")
+    assert sent == []
+
+    cost = client.post("/api/faqs/test", headers=auth_header, json={"text": "how much does rhinoplasty cost"})
+    assert cost.status_code == 200, cost.text
+    assert cost.json()["would_send"] is False
+    assert "₹" not in cost.json()["messages"][0]["body"]
+    assert sent == []
+
+
+def test_webhook_logs_match_without_copying_the_patient_message(client: TestClient, auth_header, monkeypatch):
+    _approve_answered(client, auth_header)
+    _record_sends(monkeypatch)
+    question = "how long does it take to heal after a nose job"
+    raw = _payload("14155550041", "wamid.in.heal", question)
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    listed = client.get("/api/conversations?kind=faq", headers=auth_header)
+    conversation_id = listed.json()["items"][0]["id"]
+    detail = client.get(f"/api/conversations/{conversation_id}", headers=auth_header).json()
+    match = detail["faq_matches"][0]
+    assert match["faq_slug"] == "recovery"
+    assert match["answer_sent"] is True
+    logged = " ".join(str(value) for value in match.values())
+    assert question not in logged
+
+
+def test_cost_webhook_does_not_send_a_fee(client: TestClient, auth_header, monkeypatch):
+    _approve_answered(client, auth_header)
+    sent = _record_sends(monkeypatch)
+    raw = _payload("14155550042", "wamid.in.cost", "how much does rhinoplasty cost")
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert sent[0]["body"] == AWAITING_TEXT["cost"]
+    assert not any(character.isdigit() for character in sent[0]["body"])
+    detail = client.get("/api/conversations", headers=auth_header).json()["items"][0]
+    conversation = client.get(f"/api/conversations/{detail['id']}", headers=auth_header).json()
+    match = conversation["faq_matches"][0]
+    assert match["faq_slug"] == "procedure_cost"
+    assert match["answer_sent"] is False
+    assert "how much does rhinoplasty cost" not in " ".join(str(value) for value in match.values())
+
+
+def test_deactivated_faq_is_not_sent_on_whatsapp(client: TestClient, auth_header, monkeypatch):
+    approved = _approve_answered(client, auth_header)
+    recovery = next(item for item in approved if item["slug"] == "recovery")
+    toggled = client.patch(f"/api/faqs/{recovery['id']}", headers=auth_header, json={"active": False})
+    assert toggled.status_code == 200, toggled.text
+    sent = _record_sends(monkeypatch)
+    raw = _payload("14155550043", "wamid.in.off", "how long does it take to heal after a nose job")
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert all("Recovery after rhinoplasty varies" not in message["body"] for message in sent)
+    conversation = client.get("/api/conversations", headers=auth_header).json()["items"][0]
+    detail = client.get(f"/api/conversations/{conversation['id']}", headers=auth_header).json()
+    assert detail["faq_matches"][0]["answer_sent"] is False
+    assert detail["faq_matches"][0]["faq_slug"] == "recovery"
+
+
+def test_stop_still_opts_out_and_bad_signatures_are_rejected(client: TestClient, auth_header, monkeypatch):
+    _approve_answered(client, auth_header)
+    sent = _record_sends(monkeypatch)
+    raw = _payload("14155550044", "wamid.in.stop", "STOP")
+    assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+    assert "opted out" in sent[0]["body"].lower()
+    assert all(not str(message["body"]).startswith("Rhinoplasty is a surgical procedure") for message in sent)
+    patients = client.get("/api/patients", headers=auth_header).json()
+    assert patients["items"][0]["whatsapp_opt_in"] is False
+
+    rejected = client.post("/api/webhooks/whatsapp", content=b"{}", headers={"X-Hub-Signature-256": "sha256=deadbeef"})
+    assert rejected.status_code == 403

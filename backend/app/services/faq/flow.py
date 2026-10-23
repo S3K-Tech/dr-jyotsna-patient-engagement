@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.services.faq.content import CATEGORY_LABELS, CATEGORY_ORDER
-from app.services.faq.matching import FaqEntry, decide, is_patient_ready
+from app.services.faq.matching import FaqEntry, Match, decide, is_patient_ready
 
 WELCOME_TEXT = (
     "Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋\n\n"
@@ -29,6 +29,30 @@ EMERGENCY_TEXT = (
 ASK_ANOTHER = "Ask another question"
 TALK_TO_CLINIC = "Talk to the clinic"
 LIST_BUTTON = "View questions"
+UNMATCHED_TEXT = (
+    "I don't have a saved answer that matches that question, so I won't guess. "
+    "You can choose a question below, rephrase it, or ask the clinic team."
+)
+CLARIFY_TEXT = "I want to send the right saved answer. Which of these is closest to your question?"
+AWAITING_TEXT = {
+    "cost": (
+        "This chat cannot quote consultation or procedure fees. "
+        "The clinic confirms current costs directly. "
+        "Ask the clinic team, or share a preferred day and time and they will confirm an appointment."
+    ),
+    "credentials": (
+        "I can't share the doctor's qualifications or registration details until the clinic approves that reply. "
+        "Please ask the clinic team for the confirmed information."
+    ),
+    "clinic": (
+        "The clinic has not approved the address, hours, or phone number for this chat, so I can't send them. "
+        "Please ask the clinic team for the confirmed details."
+    ),
+    "unapproved": (
+        "I have a saved reply for that, but the clinic has not approved it for patients yet, so I can't send it. "
+        "Please ask the clinic team, or choose another question."
+    ),
+}
 
 LIST_TITLE_LIMIT = 24
 BUTTON_TITLE_LIMIT = 20
@@ -72,6 +96,21 @@ class TurnPlan:
     attention: bool | None = None
     attention_reason: str | None = None
     auto_resolved: bool | None = None
+    match_kind: str = "menu"
+    matched_slug: str | None = None
+    match_reason: str | None = None
+    answer_intended: bool = False
+
+
+def _turn(match: Match, parts: list[OutPart], **kwargs) -> TurnPlan:
+    return TurnPlan(
+        parts=parts,
+        match_kind=match.kind,
+        matched_slug=match.faq_slug,
+        match_reason=match.reason,
+        answer_intended=match.kind == "faq" and bool(match.faq_slug),
+        **kwargs,
+    )
 
 
 def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> TurnPlan:
@@ -81,9 +120,10 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
     if match.kind == "faq" and match.faq_slug:
         faq = by_slug.get(match.faq_slug)
         if faq is None:
-            return TurnPlan(parts=welcome_parts(ready))
-        return TurnPlan(
-            parts=[
+            return _turn(Match(kind="menu"), welcome_parts(ready))
+        return _turn(
+            match,
+            [
                 OutPart(body=faq.answer.strip()),
                 _follow_up(faq, by_slug),
             ],
@@ -91,34 +131,43 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
         )
     if match.kind == "menu":
         greet = (selection_id or "").strip() not in ("action:menu", "action:other")
-        return TurnPlan(parts=welcome_parts(ready, greet=greet))
+        return _turn(match, welcome_parts(ready, greet=greet))
     if match.kind == "ask":
-        return TurnPlan(parts=[OutPart(body=ASK_TEXT)])
+        return _turn(match, [OutPart(body=ASK_TEXT)])
+    if match.kind == "clarify":
+        return _turn(match, _clarify_parts(match.candidates, by_slug, ready))
     if match.kind == "personal":
-        return TurnPlan(
-            parts=[OutPart(body=_personal_text(match.topic))],
+        return _turn(
+            match,
+            [OutPart(body=_personal_text(match.topic))],
             set_status="pending_human",
             attention=True,
             attention_reason="medical_question",
             auto_resolved=False,
         )
     if match.kind == "emergency":
-        return TurnPlan(
-            parts=[OutPart(body=EMERGENCY_TEXT)],
+        return _turn(
+            match,
+            [OutPart(body=EMERGENCY_TEXT)],
             set_status="pending_human",
             attention=True,
             attention_reason="emergency",
             auto_resolved=False,
         )
     if match.kind == "handoff":
-        return TurnPlan(
-            parts=[OutPart(body=HANDOFF_TEXT)],
+        return _turn(
+            match,
+            [OutPart(body=HANDOFF_TEXT)],
             set_status="pending_human",
             attention=True,
             attention_reason=match.reason or "human_requested",
             auto_resolved=False,
         )
-    return TurnPlan(parts=welcome_parts(ready))
+    if match.kind == "no_match" and match.reason == "awaiting_approval":
+        return _turn(match, _awaiting_parts(match.topic, ready))
+    if match.kind == "no_match" and not (selection_id or "").strip():
+        return _turn(match, welcome_parts(ready, greet=False, intro=UNMATCHED_TEXT))
+    return _turn(match, welcome_parts(ready))
 
 
 def patient_ready(faqs: list[FaqEntry]) -> list[FaqEntry]:
@@ -148,9 +197,10 @@ def _personal_text(topic: str | None) -> str:
     )
 
 
-def welcome_parts(ready: list[FaqEntry], *, greet: bool = True) -> list[OutPart]:
+def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | None = None) -> list[OutPart]:
     """Every patient-ready FAQ in one list, split only where WhatsApp's 10-row limit forces it."""
-    intro = f"{WELCOME_TEXT}\n\n{LIST_INTRO}" if greet else MENU_TEXT
+    if intro is None:
+        intro = f"{WELCOME_TEXT}\n\n{LIST_INTRO}" if greet else MENU_TEXT
     actions = [
         Row(id="action:ask", title=ASK_ANOTHER),
         Row(id="action:talk", title=TALK_TO_CLINIC),
@@ -158,7 +208,10 @@ def welcome_parts(ready: list[FaqEntry], *, greet: bool = True) -> list[OutPart]
     rows_by_category = _rows_by_category(ready)
     total = sum(len(rows) for _label, rows in rows_by_category)
     if total == 0:
-        body = f"{WELCOME_TEXT}\n\n{NO_FAQS_TEXT}" if greet else NO_FAQS_TEXT
+        if intro is None:
+            body = f"{WELCOME_TEXT}\n\n{NO_FAQS_TEXT}" if greet else NO_FAQS_TEXT
+        else:
+            body = f"{intro}\n\n{NO_FAQS_TEXT}"
         return [OutPart(body=body, kind="buttons", sections=[Section(title="Options", rows=actions)])]
 
     if total + len(actions) <= MAX_LIST_ROWS:
@@ -191,6 +244,35 @@ def welcome_parts(ready: list[FaqEntry], *, greet: bool = True) -> list[OutPart]
 
 def _list_part(body: str, sections: list[Section]) -> OutPart:
     return OutPart(body=body, kind="list", sections=sections, list_button=LIST_BUTTON)
+
+
+def _clarify_parts(slugs: tuple[str, ...], by_slug: dict[str, FaqEntry], ready: list[FaqEntry]) -> list[OutPart]:
+    rows = [_faq_row(by_slug[slug]) for slug in slugs if slug in by_slug]
+    if not rows:
+        return welcome_parts(ready, greet=False, intro=UNMATCHED_TEXT)
+    rows = rows[: MAX_LIST_ROWS - 1]
+    rows.append(Row(id="action:talk", title=TALK_TO_CLINIC))
+    kind = "buttons" if len(rows) <= 3 and all(len(row.title) <= BUTTON_TITLE_LIMIT for row in rows) else "list"
+    return [
+        OutPart(
+            body=CLARIFY_TEXT,
+            kind=kind,
+            sections=[Section(title="Closest questions", rows=rows)],
+            list_button="Choose",
+        )
+    ]
+
+
+def _awaiting_parts(topic: str | None, ready: list[FaqEntry]) -> list[OutPart]:
+    body = AWAITING_TEXT.get(topic or "", AWAITING_TEXT["unapproved"])
+    rows: list[Row] = []
+    book = next((faq for faq in ready if faq.slug == "book_appointment"), None)
+    if book is not None:
+        rows.append(_faq_row(book))
+    rows.append(Row(id="action:ask", title=ASK_ANOTHER))
+    rows.append(Row(id="action:talk", title=TALK_TO_CLINIC))
+    kind = "buttons" if len(rows) <= 3 and all(len(row.title) <= BUTTON_TITLE_LIMIT for row in rows) else "list"
+    return [OutPart(body=body, kind=kind, sections=[Section(title="Next step", rows=rows)], list_button="Next step")]
 
 
 def _rows_by_category(ready: list[FaqEntry]) -> list[tuple[str, list[Row]]]:

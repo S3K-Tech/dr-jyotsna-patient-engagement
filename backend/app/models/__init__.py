@@ -9,9 +9,17 @@ from app.models.campaign import Campaign, CampaignRecipient
 from app.models.content import Content
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.faq import Faq
+from app.models.faq_reply_log import FaqReplyLog
 from app.models.knowledge import KnowledgeBaseDocument
 from app.models.message import Message
-from app.models.patient import Patient, PatientOptIn, PatientSegment, PatientSegmentMembership
+from app.models.patient import (
+    Patient,
+    PatientConsentEvent,
+    PatientOptIn,
+    PatientSegment,
+    PatientSegmentMembership,
+)
+from app.models.patient_import import PatientImportBatch, PatientImportRow
 from app.models.webhook_event import WebhookEvent
 from app.models.whatsapp import WhatsAppTemplate
 
@@ -27,9 +35,13 @@ __all__ = [
     "Conversation",
     "ConversationMessage",
     "Faq",
+    "FaqReplyLog",
     "KnowledgeBaseDocument",
     "Message",
     "Patient",
+    "PatientConsentEvent",
+    "PatientImportBatch",
+    "PatientImportRow",
     "PatientOptIn",
     "PatientSegment",
     "PatientSegmentMembership",

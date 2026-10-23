@@ -8,6 +8,15 @@ export type Patient = {
   updated_at: string;
   last_interaction_at: string | null;
   whatsapp_opt_in: boolean;
+  is_primary_contact: boolean;
+  date_of_birth: string | null;
+  gender: string | null;
+  age: number | null;
+  age_recorded_on: string | null;
+  address: string | null;
+  city: string | null;
+  source: string | null;
+  review_reason: string | null;
   segments: string[];
   consent: {
     channel: string;
@@ -16,6 +25,18 @@ export type Patient = {
     consent_timestamp: string | null;
     opted_out_at: string | null;
   } | null;
+};
+
+export type PatientFilterOption = { value: string; count: number };
+
+export type PatientFilterOptions = {
+  cities: PatientFilterOption[];
+  genders: PatientFilterOption[];
+  statuses: PatientFilterOption[];
+  age_known: number;
+  age_unknown: number;
+  age_min: number | null;
+  age_max: number | null;
 };
 
 export type ContentItem = {
@@ -87,6 +108,16 @@ export type Conversation = {
     ai_generated: boolean;
     created_at: string;
   }>;
+  faq_matches?: FaqMatch[];
+};
+
+export type FaqMatch = {
+  match_kind: string;
+  match_reason: string | null;
+  faq_slug: string | null;
+  faq_question: string | null;
+  answer_sent: boolean;
+  created_at: string;
 };
 
 export type AttentionItem = {
@@ -133,12 +164,26 @@ export type FaqPreview = {
   messages: Array<{ body: string; options: string[] }>;
 };
 
+export type FaqTestResult = {
+  match_kind: string;
+  match_reason: string | null;
+  faq_slug: string | null;
+  faq_question: string | null;
+  would_send: boolean;
+  messages: Array<{ body: string; options: string[] }>;
+};
+
 export const FAQ_CATEGORIES = [
   ["rhinoplasty", "Rhinoplasty"],
-  ["ent", "ENT"],
+  ["candidacy", "Candidacy and expectations"],
+  ["cosmetic_functional", "Cosmetic and functional"],
+  ["preservation_revision", "Preservation and revision"],
+  ["preparation_recovery", "Preparation, recovery, and aftercare"],
+  ["costs", "Consultation and procedure costs"],
   ["consultation", "Consultation"],
-  ["clinic", "Clinic"],
-  ["appointments", "Appointments"],
+  ["ent", "General ENT"],
+  ["clinic", "Location, hours, and contact"],
+  ["appointments", "Booking"],
 ] as const;
 
 export const ATTENTION_REASONS: Record<string, string> = {
@@ -193,11 +238,92 @@ export function labelFor(options: readonly (readonly [string, string])[], value:
 
 export type AppointmentReminder = {
   window: "24h" | "2h" | string;
-  status: "Scheduled" | "Sent" | "Delivered" | "Failed" | "Not applicable" | string;
+  status: "Scheduled" | "Sent" | "Delivered" | "Failed" | "Not applicable" | "Suppressed" | string;
   scheduled_for: string | null;
   sent_at: string | null;
   error_message: string | null;
   whatsapp_message_id: string | null;
+};
+
+export type ImportSummary = {
+  total: number;
+  new: number;
+  safe_update: number;
+  conflict: number;
+  invalid: number;
+  resolved_as_new: number;
+  flagged_for_review: number;
+  duplicates_skipped: number;
+  awaiting_decision: number;
+  to_create: number;
+  to_update: number;
+  to_skip: number;
+  unchanged: number;
+  rows_with_warnings: number;
+  consent_grant: number;
+  consent_withdraw: number;
+  consent_review: number;
+  consent_to_apply: number;
+  consent_blocked_by_opt_out: number;
+  shared_phone_rows: number;
+  households: number;
+  households_needing_contact: number;
+  household_contacts_to_create: number;
+  households_with_member_contact: number;
+  issue_counts: Record<string, number>;
+};
+
+export type ImportHousehold = {
+  phone: string;
+  decision: "self" | "household_contact" | null;
+  members: Array<{
+    row_id: string;
+    row_number: number;
+    name: string | null;
+    date_of_birth: string | null;
+    gender: string | null;
+    is_contact: boolean;
+    needs_review: boolean;
+  }>;
+};
+
+export type ImportBatch = {
+  id: string;
+  file_name: string;
+  file_format: string;
+  file_size: number;
+  status: "uploaded" | "validated" | "committing" | "committed" | "failed" | "rolled_back" | "discarded" | string;
+  source_columns: string[];
+  column_mapping: Record<string, string>;
+  options: { date_order?: string; allow_international?: boolean } | null;
+  summary: ImportSummary | null;
+  total_rows: number;
+  processed_rows: number;
+  created_count: number;
+  updated_count: number;
+  unchanged_count: number;
+  skipped_count: number;
+  error_message: string | null;
+  rollback_summary: { outcomes: Record<string, number>; kept_because: Record<string, number> } | null;
+  target_fields: Record<string, string>;
+  created_at: string;
+  validated_at: string | null;
+  confirmed_at: string | null;
+  committed_at: string | null;
+  rolled_back_at: string | null;
+};
+
+export type ImportIssue = { code: string; field: string; message: string; severity: string };
+
+export type ImportRow = {
+  id: string;
+  row_number: number;
+  classification: "new" | "safe_update" | "conflict" | "invalid" | null;
+  resolution: string | null;
+  result: string;
+  consent_action: string | null;
+  issues: ImportIssue[];
+  preview: { name: string | null; phone: string | null; date_of_birth: string | null; gender: string | null; email: string | null } | null;
 };
 
 export type Appointment = {

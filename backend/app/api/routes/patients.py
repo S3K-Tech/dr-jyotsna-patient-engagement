@@ -1,17 +1,27 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_admin
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.patient import Patient
-from app.schemas.dto import OptInRead, OptInRequest, PatientCreate, PatientList, PatientRead, PatientUpdate
+from app.schemas.dto import (
+    OptInRead,
+    OptInRequest,
+    PatientCreate,
+    PatientFilterOptions,
+    PatientList,
+    PatientRead,
+    PatientUpdate,
+)
 from app.services.patients.patient_service import (
     PatientError,
     create_patient,
+    designate_primary_contact,
     list_patients,
+    patient_filter_options,
     record_opt_in,
     record_opt_out,
     update_patient,
@@ -34,6 +44,15 @@ def _read(patient: Patient) -> PatientRead:
         updated_at=patient.updated_at,
         last_interaction_at=patient.last_interaction_at,
         whatsapp_opt_in=bool(consent and consent.opted_in and consent.opted_out_at is None),
+        is_primary_contact=patient.is_primary_contact,
+        date_of_birth=patient.date_of_birth,
+        gender=patient.gender,
+        age=patient.age,
+        age_recorded_on=patient.age_recorded_on,
+        address=patient.address,
+        city=patient.city,
+        source=patient.source,
+        review_reason=patient.review_reason,
         segments=[segment.slug for segment in patient.segments],
         consent=None
         if consent is None
@@ -65,21 +84,43 @@ def get_patients(
     status: str | None = None,
     opt_in: str | None = Query(default=None, pattern="^(opted_in|opted_out|missing)$"),
     segment: str | None = None,
+    gender: str | None = Query(default=None, pattern="^(male|female|transgender|other|unknown)$"),
+    city: str | None = Query(default=None, max_length=120),
+    age_min: int | None = Query(default=None, ge=0, le=130),
+    age_max: int | None = Query(default=None, ge=0, le=130),
+    age_unknown: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: AdminUser = Depends(get_current_user),
 ) -> PatientList:
+    if age_min is not None and age_max is not None and age_min > age_max:
+        raise HTTPException(status_code=422, detail="Minimum age cannot be greater than maximum age.")
+    if age_unknown and (age_min is not None or age_max is not None):
+        raise HTTPException(status_code=422, detail="Choose an age range or 'age not recorded', not both.")
     rows, total = list_patients(
         db,
         search=search,
         status=status,
         opt_in=opt_in,
         segment=segment,
+        gender=gender,
+        city=city,
+        age_min=age_min,
+        age_max=age_max,
+        age_unknown=age_unknown,
         limit=limit,
         offset=offset,
     )
     return PatientList(items=[_read(row) for row in rows], total=total)
+
+
+@router.get("/filter-options", response_model=PatientFilterOptions)
+def get_filter_options(
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> PatientFilterOptions:
+    return PatientFilterOptions(**patient_filter_options(db))
 
 
 @router.post("", response_model=PatientRead, status_code=201)
@@ -159,6 +200,20 @@ def post_opt_out(
     patient = _load(db, patient_id)
     record_opt_out(db, patient, user.id, "admin")
     db.commit()
+    return _read(_load(db, patient.id))
+
+
+@router.post("/{patient_id}/primary-contact", response_model=PatientRead)
+def post_primary_contact(
+    patient_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_admin),
+) -> PatientRead:
+    patient = _load(db, patient_id)
+    try:
+        designate_primary_contact(db, patient, user.id)
+    except PatientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return _read(_load(db, patient.id))
 
 

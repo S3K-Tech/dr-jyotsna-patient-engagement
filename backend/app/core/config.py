@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     campaign_poll_seconds: int = 15
     campaign_reply_window_hours: int = 168
     default_country_code: str = "91"
+    # Consent columns stay out of patient imports until a verified consent source is mapped to patients.
+    patient_import_consent_enabled: bool = False
 
     # Approved Meta UTILITY template for appointment reminders (not campaigns).
     whatsapp_appointment_reminder_template_name: str = ""

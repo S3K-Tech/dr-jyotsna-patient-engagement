@@ -30,6 +30,8 @@ from app.models.patient import Patient
 from app.models.whatsapp import WhatsAppTemplate
 from app.services.appointments.appointment_service import UPCOMING_STATUSES, _as_utc
 from app.services.appointments.reminder_template import build_reminder_components, render_reminder_body
+from app.services.audit import write_audit
+from app.services.patients.patient_service import reminder_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,7 @@ DISPLAY_SENT = "Sent"
 DISPLAY_DELIVERED = "Delivered"
 DISPLAY_FAILED = "Failed"
 DISPLAY_NOT_APPLICABLE = "Not applicable"
+DISPLAY_SUPPRESSED = "Suppressed"
 
 
 class ReminderError(Exception):
@@ -114,8 +117,12 @@ def ensure_reminders(
         if created or start_changed:
             row.status = ReminderStatus.not_applicable.value
             row.error_message = None
-        elif row.status in {ReminderStatus.scheduled.value, ReminderStatus.failed.value}:
-            # Still waiting on the worker or a manual retry.
+        elif row.status in {
+            ReminderStatus.scheduled.value,
+            ReminderStatus.failed.value,
+            ReminderStatus.suppressed.value,
+        }:
+            # Still waiting on the worker or a manual retry, or suppressed with its reason kept.
             pass
         else:
             row.status = ReminderStatus.not_applicable.value
@@ -164,6 +171,8 @@ def list_reminders(db: Session, appointment_id: str) -> list[AppointmentReminder
 def display_status(reminder: AppointmentReminder) -> str:
     if reminder.status == ReminderStatus.not_applicable.value:
         return DISPLAY_NOT_APPLICABLE
+    if reminder.status == ReminderStatus.suppressed.value:
+        return DISPLAY_SUPPRESSED
     if reminder.status == ReminderStatus.failed.value:
         return DISPLAY_FAILED
     if reminder.status == ReminderStatus.scheduled.value:
@@ -301,6 +310,13 @@ def send_reminder(
             _fail_reminder(db, reminder, "Patient has no WhatsApp number on file.")
             return reminder
 
+        # Checked on every send, including manual (force) sends, against fresh patient state.
+        db.refresh(patient)
+        blocked = reminder_block_reason(db, patient)
+        if blocked:
+            _suppress_reminder(db, reminder, appointment, blocked)
+            return reminder
+
         template = _resolve_template(db, settings)
         if template is None:
             _fail_reminder(
@@ -422,6 +438,12 @@ def send_reminder_now(
         raise ReminderError("Reminders are not sent for cancelled, completed, or no-show appointments.")
     if _as_utc(appointment.start_time) <= utcnow():
         raise ReminderError("Reminders are not sent after the appointment start time.")
+    patient = appointment.patient or db.get(Patient, appointment.patient_id)
+    if patient is not None:
+        db.refresh(patient)
+    blocked = reminder_block_reason(db, patient)
+    if blocked:
+        raise ReminderError(blocked, 409)
     if reminder.status == ReminderStatus.sent.value and reminder.message_id:
         message = db.get(Message, reminder.message_id)
         if message and message.whatsapp_message_id:
@@ -454,6 +476,19 @@ def _resolve_template(db: Session, settings: Settings) -> WhatsAppTemplate | Non
 def _fail_reminder(db: Session, reminder: AppointmentReminder, message: str) -> None:
     reminder.status = ReminderStatus.failed.value
     reminder.error_message = message[:500]
+    db.commit()
+
+
+def _suppress_reminder(db: Session, reminder: AppointmentReminder, appointment: Appointment, reason: str) -> None:
+    reminder.status = ReminderStatus.suppressed.value
+    reminder.error_message = reason[:500]
+    write_audit(
+        db,
+        action="appointment.reminder_suppressed",
+        entity_type="appointment",
+        entity_id=appointment.id,
+        details={"window": reminder.window, "reason": reason},
+    )
     db.commit()
 
 
