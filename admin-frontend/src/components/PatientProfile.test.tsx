@@ -66,4 +66,31 @@ describe("PatientProfile", () => {
     const optedOut = { channel: "whatsapp", opted_in: false, consent_source: null, consent_timestamp: null, opted_out_at: "2026-10-01T00:00:00Z" };
     expect(consentSummary({ ...base, consent: optedOut })).toBe("Opted out");
   });
+
+  it("shows the consent that sending enforces, including an opt-out on a shared phone", () => {
+    const optedIn = { channel: "whatsapp", opted_in: true, consent_source: "Front desk", consent_timestamp: "2026-10-23T00:00:00Z", opted_out_at: null };
+    const decision = {
+      consent_state: "opted_out" as const,
+      phone_opted_out: true,
+      opted_out_on_other_record: true,
+      campaigns_allowed: false,
+      campaign_blocks: [{ code: "phone_opted_out", message: "Another patient sharing this phone number opted out." }],
+      reminders_allowed: false,
+      reminder_blocks: [{ code: "opted_out", message: "This WhatsApp number has opted out." }],
+      replies_allowed: false,
+      reply_blocks: [{ code: "phone_opted_out", message: "Another patient sharing this phone number opted out." }],
+    };
+    expect(consentSummary({ ...base, whatsapp_opt_in: true, consent: optedIn, send_eligibility: decision })).toBe(
+      "Opted out (another patient on this phone number)",
+    );
+    const inactiveButOptedIn = {
+      ...decision,
+      consent_state: "opted_in" as const,
+      phone_opted_out: false,
+      opted_out_on_other_record: false,
+      campaign_blocks: [{ code: "inactive", message: "Patient status is Inactive." }],
+      reminder_blocks: [{ code: "inactive", message: "Patient is inactive." }],
+    };
+    expect(consentSummary({ ...base, status: "inactive", consent: optedIn, send_eligibility: inactiveButOptedIn })).toBe("Opted in");
+  });
 });

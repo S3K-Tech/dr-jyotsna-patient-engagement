@@ -96,6 +96,21 @@ export function friendlyError(err: unknown, fallback: string) {
   return raw;
 }
 
+export type ErrorDetail = { code?: string; message: string; [key: string]: unknown };
+
+/** Structured `{code, message}` details from the API, or the plain sentence as the message. */
+export function errorDetail(err: unknown, fallback: string): ErrorDetail {
+  if (err instanceof ApiError && err.message.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(err.message) as ErrorDetail;
+      if (typeof parsed.message === "string") return parsed;
+    } catch {
+      // Not structured; fall through.
+    }
+  }
+  return { message: friendlyError(err, fallback) };
+}
+
 export function mediaUrl(preview: string | null) {
   if (!preview) return null;
   if (preview.startsWith("http")) return preview;

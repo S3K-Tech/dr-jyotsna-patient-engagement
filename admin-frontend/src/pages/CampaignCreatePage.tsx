@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/Layout";
+import { clearDraft, EMPTY_DRAFT, loadDraft, saveDraft, type CampaignDraft } from "../lib/campaignState";
 import { api, mediaUrl } from "../services/api";
 import type { ContentItem, Patient, TemplateItem } from "../types";
 
@@ -222,16 +223,19 @@ function WhatsAppPreview({
 
 export function CampaignCreatePage() {
   const navigate = useNavigate();
-  const [step, setStep] = useState(0);
+  const [restored] = useState<CampaignDraft | null>(() => loadDraft(sessionStorage));
+  const initial = restored ?? EMPTY_DRAFT;
+  const [showRestored, setShowRestored] = useState(restored !== null);
+  const [step, setStep] = useState(initial.step);
 
   // Step 1 — Campaign
-  const [campaignName, setCampaignName] = useState("");
-  const [campaignType, setCampaignType] = useState("");
+  const [campaignName, setCampaignName] = useState(initial.campaignName);
+  const [campaignType, setCampaignType] = useState(initial.campaignType);
 
   // Step 2 — Content
-  const [messageText, setMessageText] = useState("");
-  const [contentMode, setContentMode] = useState<"none" | "library" | "upload">("none");
-  const [selectedContentId, setSelectedContentId] = useState("");
+  const [messageText, setMessageText] = useState(initial.messageText);
+  const [contentMode, setContentMode] = useState<"none" | "library" | "upload">(initial.contentMode);
+  const [selectedContentId, setSelectedContentId] = useState(initial.selectedContentId);
   const [libraryItems, setLibraryItems] = useState<ContentItem[]>([]);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState("");
@@ -243,22 +247,64 @@ export function CampaignCreatePage() {
 
   // Step 3 — WhatsApp Template
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
-  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [selectedTemplateId, setSelectedTemplateId] = useState(initial.selectedTemplateId);
 
   // Step 4 — Patients
   const [patients, setPatients] = useState<Patient[]>([]);
-  const [selectedPatientIds, setSelectedPatientIds] = useState<Set<string>>(new Set());
-  const [patientSearch, setPatientSearch] = useState("");
+  const [selectedPatientIds, setSelectedPatientIds] = useState<Set<string>>(() => new Set(initial.selectedPatientIds));
+  const [patientSearch, setPatientSearch] = useState(initial.patientSearch);
   const [loadingPatients, setLoadingPatients] = useState(false);
   const [libraryReady, setLibraryReady] = useState(false);
   const [templatesReady, setTemplatesReady] = useState(false);
 
   // Step 6 — Send
-  const [whenAt, setWhenAt] = useState("");
+  const [whenAt, setWhenAt] = useState(initial.whenAt);
   const [busyMode, setBusyMode] = useState<null | "now" | "schedule">(null);
   const [error, setError] = useState("");
   const submitLock = useRef(false);
+  const created = useRef({ id: initial.createdCampaignId, signature: initial.createdSignature });
+  const finished = useRef(false);
   const busy = busyMode !== null;
+
+  function currentDraft(): CampaignDraft {
+    return {
+      step,
+      campaignName,
+      campaignType,
+      messageText,
+      contentMode,
+      selectedContentId,
+      selectedTemplateId,
+      selectedPatientIds: Array.from(selectedPatientIds),
+      patientSearch,
+      whenAt,
+      createdCampaignId: created.current.id,
+      createdSignature: created.current.signature,
+    };
+  }
+
+  useEffect(() => {
+    if (!finished.current) saveDraft(sessionStorage, currentDraft());
+  }, [step, campaignName, campaignType, messageText, contentMode, selectedContentId, selectedTemplateId, selectedPatientIds, patientSearch, whenAt]);
+
+  function discardDraft() {
+    clearDraft(sessionStorage);
+    created.current = { id: "", signature: "" };
+    setStep(EMPTY_DRAFT.step);
+    setCampaignName(EMPTY_DRAFT.campaignName);
+    setCampaignType(EMPTY_DRAFT.campaignType);
+    setMessageText(EMPTY_DRAFT.messageText);
+    setContentMode(EMPTY_DRAFT.contentMode);
+    setSelectedContentId(EMPTY_DRAFT.selectedContentId);
+    setSelectedTemplateId(EMPTY_DRAFT.selectedTemplateId);
+    setSelectedPatientIds(new Set());
+    setPatientSearch(EMPTY_DRAFT.patientSearch);
+    setWhenAt(EMPTY_DRAFT.whenAt);
+    setUploadFile(null);
+    setUploadTitle("");
+    setError("");
+    setShowRestored(false);
+  }
 
   // ── Data loading ──────────────────────────────────────────────────────────
 
@@ -277,7 +323,7 @@ export function CampaignCreatePage() {
     if (step !== 3) return;
     let cancelled = false;
     setLoadingPatients(true);
-    const params = new URLSearchParams({ opt_in: "opted_in", limit: "200" });
+    const params = new URLSearchParams({ campaign_eligible: "true", limit: "200" });
     if (patientSearch) params.set("search", patientSearch);
     api<{ items: Patient[] }>(`/api/patients?${params.toString()}`)
       .then((res) => {
@@ -318,7 +364,7 @@ export function CampaignCreatePage() {
   const messageMissing = templateNeedsMessage && oneLine(messageText) === "";
   const messageUnused = selectedTemplate !== null && !templateNeedsMessage && oneLine(messageText) !== "";
 
-  const eligiblePatients = patients.filter((p) => p.whatsapp_opt_in);
+  const eligiblePatients = patients.filter((p) => p.send_eligibility?.campaigns_allowed ?? p.whatsapp_opt_in);
   const filteredPatients = eligiblePatients.filter(
     (p) =>
       patientSearch === "" ||
@@ -402,27 +448,33 @@ export function CampaignCreatePage() {
     setBusyMode(mode);
     setError("");
     try {
-      const campaign = await api<{ id: string }>("/api/campaigns", {
-        method: "POST",
-        body: JSON.stringify({
-          name: campaignName.trim(),
-          campaign_type: campaignType,
-          message_text: templateNeedsMessage ? messageText.trim() : null,
-          content_id: selectedContentId || null,
-          whatsapp_template_id: selectedTemplateId,
-          audience_type: "all_opted_in",
-          patient_ids: Array.from(selectedPatientIds),
-        }),
+      const payload = JSON.stringify({
+        name: campaignName.trim(),
+        campaign_type: campaignType,
+        message_text: templateNeedsMessage ? messageText.trim() : null,
+        content_id: selectedContentId || null,
+        whatsapp_template_id: selectedTemplateId,
+        audience_type: "all_opted_in",
+        patient_ids: Array.from(selectedPatientIds).sort(),
       });
+      let campaignId = created.current.signature === payload ? created.current.id : "";
+      if (!campaignId) {
+        const campaign = await api<{ id: string }>("/api/campaigns", { method: "POST", body: payload });
+        campaignId = campaign.id;
+        created.current = { id: campaignId, signature: payload };
+        saveDraft(sessionStorage, currentDraft());
+      }
       if (mode === "now") {
-        await api(`/api/campaigns/${campaign.id}/send`, { method: "POST" });
+        await api(`/api/campaigns/${campaignId}/send`, { method: "POST" });
       } else {
-        await api(`/api/campaigns/${campaign.id}/schedule`, {
+        await api(`/api/campaigns/${campaignId}/schedule`, {
           method: "POST",
           body: JSON.stringify({ scheduled_at: new Date(whenAt).toISOString() }),
         });
       }
-      navigate(`/campaigns/${campaign.id}`);
+      finished.current = true;
+      clearDraft(sessionStorage);
+      navigate(`/campaigns/${campaignId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the campaign");
     } finally {
@@ -471,7 +523,24 @@ export function CampaignCreatePage() {
 
   return (
     <div className="max-w-3xl">
-      <PageHeader title="New campaign" />
+      <PageHeader
+        title="New campaign"
+        action={
+          <button className="secondary" type="button" disabled={busy} onClick={discardDraft}>
+            Discard draft
+          </button>
+        }
+      />
+
+      {showRestored && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm text-stone-700" role="status">
+          <span>
+            Your unsent draft was restored. Nothing has been sent.
+            {initial.contentMode === "upload" && " Choose the upload file again: files are not kept between pages."}
+          </span>
+          <button type="button" className="text-xs underline" onClick={() => setShowRestored(false)}>Dismiss</button>
+        </div>
+      )}
 
       <StepIndicator step={step} />
 

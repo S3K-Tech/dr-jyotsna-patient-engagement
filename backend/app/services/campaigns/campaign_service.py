@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -35,7 +35,7 @@ from app.models.patient import Patient
 from app.models.whatsapp import WhatsAppTemplate
 from app.services.audit import write_audit
 from app.services.content.storage import get_storage
-from app.services.patients.patient_service import eligible_patients_query
+from app.services.patients.patient_service import eligible_patients_query, send_eligibility
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 from app.services.whatsapp.template_payload import (
     body_variable_count,
@@ -176,7 +176,7 @@ def send_campaign(db: Session, campaign_id: str) -> None:
         if campaign is None or campaign.status in {CampaignStatus.sent.value, CampaignStatus.cancelled.value}:
             return
         if campaign.status == CampaignStatus.scheduled.value:
-            if campaign.scheduled_at and campaign.scheduled_at > utcnow():
+            if campaign.scheduled_at and _as_utc(campaign.scheduled_at) > _as_utc(utcnow()):
                 return
         elif campaign.status != CampaignStatus.sending.value:
             return
@@ -501,8 +501,21 @@ def _validate_selected_patients(db: Session, patient_ids: list[str]) -> list[str
     }
     skipped = [item for item in wanted if item not in eligible]
     if skipped:
+        found = {row.id: row for row in db.query(Patient).filter(Patient.id.in_(skipped)).all()}
+        reasons = []
+        for patient_id in skipped[:5]:
+            patient = found.get(patient_id)
+            if patient is None:
+                reasons.append("a patient that no longer exists")
+                continue
+            blocks = send_eligibility(db, patient).campaign_blocks
+            reasons.append(f"{patient.name}: {' '.join(block.message for block in blocks)}")
+        more = f" (and {len(skipped) - 5} more)" if len(skipped) > 5 else ""
         raise CampaignError(
-            f"{len(skipped)} selected patient(s) do not have an active WhatsApp opt-in. Remove them and try again."
+            f"{len(skipped)} selected patient{'s' if len(skipped) != 1 else ''} cannot receive campaigns. "
+            + " ".join(reasons)
+            + more
+            + " Remove them and try again."
         )
     return wanted
 
@@ -547,6 +560,13 @@ def _body_preview(components) -> str:
         if isinstance(item, dict) and str(item.get("type") or "").upper() == "BODY":
             return str(item.get("text") or "")
     return ""
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Compare due times in UTC. SQLite may hand back a naive clock; production Postgres does not."""
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _lock_key(campaign_id: str) -> int:

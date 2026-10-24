@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { clearCampaignState } from "../lib/campaignState";
 import { api } from "../services/api";
 
 type Admin = { id: string; email: string; full_name: string; role: string };
@@ -45,6 +46,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
       logout() {
         sessionStorage.removeItem("token");
+        clearCampaignState(sessionStorage);
         setToken(null);
         setAdmin(null);
       },

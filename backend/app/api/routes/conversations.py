@@ -16,6 +16,7 @@ from app.schemas.dto import (
     ConversationRead,
     FaqMatchRead,
     ReplyRequest,
+    SendBlockRead,
 )
 from app.services.conversations.conversation_service import (
     ConversationError,
@@ -24,7 +25,9 @@ from app.services.conversations.conversation_service import (
     get_conversation,
     last_patient_message,
     list_conversations,
+    within_service_window,
 )
+from app.services.patients.patient_service import send_eligibility
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
 
 router = APIRouter()
@@ -48,6 +51,8 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         ]
     last = last_patient_message(db, conversation.id)
     faq_matches = _faq_matches(db, conversation.id) if include_messages else []
+    decision = send_eligibility(db, patient) if patient else None
+    reply_block = decision.reply_blocks[0] if decision and decision.reply_blocks else None
     return ConversationRead(
         id=conversation.id,
         patient_id=conversation.patient_id,
@@ -65,6 +70,9 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         last_patient_message=last.content if last else "",
         messages=messages,
         faq_matches=faq_matches,
+        service_window_open=within_service_window(conversation),
+        replies_allowed=bool(decision and decision.replies_allowed),
+        reply_block=SendBlockRead(code=reply_block.code, message=reply_block.message) if reply_block else None,
     )
 
 
@@ -141,7 +149,8 @@ def reply(
     try:
         ConversationService().reply_as_admin(db, conversation, user.id, body.body)
     except ConversationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        detail = {"code": exc.code, "message": str(exc)} if exc.code else str(exc)
+        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
     except MetaAPIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     refreshed = get_conversation(db, conversation_id)

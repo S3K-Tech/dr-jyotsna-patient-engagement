@@ -87,10 +87,22 @@ class PatientCreate(BaseModel):
 
 
 class PatientUpdate(BaseModel):
+    """Profile fields only. WhatsApp consent has its own endpoints, so consent fields are rejected here."""
+
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    email: str | None = None
+    phone_number: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=255)
+    age: int | None = Field(default=None, ge=0, le=130)
+    date_of_birth: date | None = None
+    gender: str | None = Field(default=None, max_length=16)
+    address: str | None = Field(default=None, max_length=1000)
+    city: str | None = Field(default=None, max_length=120)
     status: str | None = None
     segment_slugs: list[str] | None = None
+    confirm_shared_phone: bool = False
+    expected_updated_at: datetime | None = None
 
     @field_validator("email")
     @classmethod
@@ -119,6 +131,25 @@ class PatientUpdate(BaseModel):
 
 class OptInRequest(BaseModel):
     consent_source: str = Field(min_length=3, max_length=120)
+    resubscribe: bool = False
+    evidence: str | None = Field(default=None, max_length=1000)
+
+
+class SendBlockRead(BaseModel):
+    code: str
+    message: str
+
+
+class SendEligibilityRead(BaseModel):
+    consent_state: str
+    phone_opted_out: bool
+    opted_out_on_other_record: bool
+    campaigns_allowed: bool
+    campaign_blocks: list[SendBlockRead]
+    reminders_allowed: bool
+    reminder_blocks: list[SendBlockRead]
+    replies_allowed: bool
+    reply_blocks: list[SendBlockRead]
 
 
 class PatientRead(BaseModel):
@@ -142,6 +173,7 @@ class PatientRead(BaseModel):
     city: str | None = None
     source: str | None = None
     review_reason: str | None = None
+    send_eligibility: SendEligibilityRead | None = None
 
 
 class PatientList(BaseModel):
@@ -419,6 +451,9 @@ class ConversationRead(BaseModel):
     last_patient_message: str = ""
     messages: list[ConversationMessageRead] = []
     faq_matches: list[FaqMatchRead] = []
+    service_window_open: bool = False
+    replies_allowed: bool = False
+    reply_block: SendBlockRead | None = None
 
 
 class ConversationList(BaseModel):

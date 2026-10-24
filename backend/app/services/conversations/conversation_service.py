@@ -36,6 +36,8 @@ from app.services.patients.patient_service import (
     keyword_action,
     record_opt_in,
     record_opt_out,
+    reply_block_reason,
+    send_eligibility,
 )
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 from app.services.whatsapp.phone import normalize_whatsapp_sender
@@ -62,9 +64,10 @@ REASON_LABELS = {
 
 
 class ConversationError(Exception):
-    def __init__(self, message: str, status_code: int = 400) -> None:
+    def __init__(self, message: str, status_code: int = 400, code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
 class ConversationService:
@@ -146,6 +149,8 @@ class ConversationService:
 
         if conversation.status == ConversationStatus.pending_human.value:
             return
+        if reply_block_reason(db, patient):
+            return
 
         self._reply_with_faq(db, patient, conversation, text, selection_id, f"reply:{wamid}")
 
@@ -158,10 +163,14 @@ class ConversationService:
                 "The 24-hour WhatsApp service window is closed. "
                 "Send an approved template campaign instead of a free-form reply.",
                 409,
+                code="service_window_closed",
             )
         patient = db.get(Patient, conversation.patient_id)
         if patient is None:
             raise ConversationError("Patient was not found.", 404)
+        blocks = send_eligibility(db, patient).reply_blocks
+        if blocks:
+            raise ConversationError(blocks[0].message, 409, code=blocks[0].code)
         sent = self._deliver_text(patient.phone_number, text)
         return self._store_outbound(
             db,

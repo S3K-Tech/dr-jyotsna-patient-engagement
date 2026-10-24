@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { PageHeader, when } from "../components/Layout";
-import { PatientProfile } from "../components/PatientProfile";
+import { PatientEditPanel } from "../components/PatientEditPanel";
+import { PatientProfile, consentSummary } from "../components/PatientProfile";
 import { useAuth } from "../hooks/useAuth";
-import { api, friendlyError } from "../services/api";
-import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment, type Patient } from "../types";
+import { api, errorDetail, friendlyError } from "../services/api";
+import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment, type Patient, type SendBlock } from "../types";
 
 const REVIEW_LABELS: Record<string, string> = {
   same_name_phone_different_dob: "another patient has the same name and phone with a different date of birth",
@@ -71,6 +72,22 @@ function AppointmentList({ items, empty }: { items: Appointment[]; empty: string
   );
 }
 
+function Eligibility({ label, allowed, blocks }: { label: string; allowed: boolean; blocks: SendBlock[] }) {
+  return (
+    <div className="border-t border-line py-2 first:border-t-0">
+      <p>
+        <span className="text-ink/60">{label}: </span>
+        <span className={allowed ? "font-medium text-emerald-800" : "font-medium text-clay"}>{allowed ? "Can send" : "Blocked"}</span>
+      </p>
+      {!allowed && (
+        <ul className="mt-1 list-disc pl-5 text-ink/80">
+          {blocks.map((block) => <li key={block.code}>{block.message}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function PatientDetailPage() {
   const { id } = useParams();
   const location = useLocation();
@@ -84,6 +101,10 @@ export function PatientDetailPage() {
   const [sourceError, setSourceError] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState<null | "opt-in" | "opt-out">(null);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState("");
+  const [resubscribe, setResubscribe] = useState(false);
+  const [evidence, setEvidence] = useState("");
   const lock = useRef(false);
 
   function load() {
@@ -122,15 +143,22 @@ export function PatientDetailPage() {
       setSourceError("Say where this consent was collected.");
       return;
     }
+    if (path === "opt-in" && patient?.consent?.opted_out_at && (!resubscribe || evidence.trim().length < 10)) {
+      setSourceError("Confirm the patient asked to receive messages again and describe how they asked (at least 10 characters).");
+      return;
+    }
     lock.current = true;
     setPending(path);
     setSourceError("");
     setError("");
+    setSaved("");
     try {
       await api(`/api/patients/${id}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+      setResubscribe(false);
+      setEvidence("");
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Update failed");
+      setError(errorDetail(err, "Update failed").message);
     } finally {
       lock.current = false;
       setPending(null);
@@ -151,10 +179,38 @@ export function PatientDetailPage() {
     return <p>{error || "Loading patient…"}</p>;
   }
 
+  const decision = patient.send_eligibility ?? null;
+  const needsResubscription = Boolean(patient.consent?.opted_out_at);
+  const blockedElsewhere = Boolean(decision?.opted_out_on_other_record);
+
   return (
     <div>
-      <PageHeader title={patient.name} action={<Link className="secondary" to={backTo}>Back to patients</Link>} />
+      <PageHeader
+        title={patient.name}
+        action={
+          <div className="flex gap-2">
+            {admin?.role === "admin" && (
+              <button className="primary" type="button" onClick={() => { setSaved(""); setEditing(true); }}>
+                Edit
+              </button>
+            )}
+            <Link className="secondary" to={backTo}>Back to patients</Link>
+          </div>
+        }
+      />
       {error && <p className="mb-4 text-clay">{error}</p>}
+      {saved && <p className="mb-4 text-emerald-800" role="status">{saved}</p>}
+      {editing && (
+        <PatientEditPanel
+          patient={patient}
+          onClose={() => setEditing(false)}
+          onSaved={(next) => {
+            setPatient(next);
+            setEditing(false);
+            setSaved("Patient details saved.");
+          }}
+        />
+      )}
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="panel space-y-3 p-5 text-sm">
           <h2 className="font-display text-2xl">Patient details</h2>
@@ -188,31 +244,82 @@ export function PatientDetailPage() {
         </section>
         <section className="panel space-y-3 p-5">
           <h2 className="font-display text-2xl">WhatsApp consent</h2>
-          {patient.consent ? (
-            <div className="text-sm">
-              <p>Opted in: {patient.whatsapp_opt_in ? "Yes" : "No"}</p>
-              <p>Source: {patient.consent.consent_source || "—"}</p>
-              <p>Consent time: {when(patient.consent.consent_timestamp)}</p>
-              <p>Opted out: {when(patient.consent.opted_out_at)}</p>
-            </div>
-          ) : (
-            <p className="text-sm">No WhatsApp consent on file.</p>
-          )}
-          <div>
-            <input
-              value={source}
-              aria-invalid={Boolean(sourceError)}
-              onChange={(event) => {
-                setSource(event.target.value);
-                setSourceError("");
-              }}
-            />
-            {sourceError && <p className="mt-1 text-xs text-clay">{sourceError}</p>}
+          <div className="text-sm">
+            <p>Consent: <span className="font-medium">{consentSummary(patient)}</span></p>
+            {patient.consent ? (
+              <>
+                <p>Source: {patient.consent.consent_source || "—"}</p>
+                <p>Consent time: {when(patient.consent.consent_timestamp)}</p>
+                <p>Opted out: {when(patient.consent.opted_out_at)}</p>
+              </>
+            ) : (
+              <p>No WhatsApp consent on file for this record.</p>
+            )}
           </div>
+          {decision && (
+            <div className="rounded-xl border border-line bg-paper px-3 py-2 text-sm">
+              <p className="font-medium">Can the clinic message this patient?</p>
+              <Eligibility label="Campaigns" allowed={decision.campaigns_allowed} blocks={decision.campaign_blocks} />
+              <Eligibility label="Appointment reminders" allowed={decision.reminders_allowed} blocks={decision.reminder_blocks} />
+              <Eligibility label="Staff replies in an open 24-hour window" allowed={decision.replies_allowed} blocks={decision.reply_blocks} />
+            </div>
+          )}
+          {blockedElsewhere ? (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              The opt-out was recorded on another patient who shares this phone number, and it covers the whole number. A re-subscription must be recorded on that patient's record, or arrive as a START reply on WhatsApp.
+            </p>
+          ) : (
+            <>
+              <div>
+                <input
+                  value={source}
+                  aria-label="Where was consent collected?"
+                  aria-invalid={Boolean(sourceError)}
+                  onChange={(event) => {
+                    setSource(event.target.value);
+                    setSourceError("");
+                  }}
+                />
+              </div>
+              {needsResubscription && (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  <p>This patient opted out. Only record a new opt-in if the patient has asked to receive WhatsApp messages again. A START reply on WhatsApp re-subscribes them automatically.</p>
+                  <label className="flex items-start gap-2">
+                    <input className="mt-0.5 w-auto" type="checkbox" checked={resubscribe} onChange={(e) => { setResubscribe(e.target.checked); setSourceError(""); }} />
+                    <span>The patient asked to receive WhatsApp messages again.</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    placeholder="How did they ask? For example: signed the consent form again at reception on 23 Oct."
+                    aria-label="How the patient asked to re-subscribe"
+                    value={evidence}
+                    onChange={(e) => { setEvidence(e.target.value); setSourceError(""); }}
+                  />
+                </div>
+              )}
+              {sourceError && <p className="text-xs text-clay">{sourceError}</p>}
+            </>
+          )}
           <div className="flex gap-2">
-            <button className="primary" type="button" disabled={pending !== null} aria-busy={pending === "opt-in"} onClick={() => opt("opt-in", { consent_source: source })}>
-              {pending === "opt-in" ? "Saving…" : "Record opt-in"}
-            </button>
+            {!blockedElsewhere && (
+              <button
+                className="primary"
+                type="button"
+                disabled={pending !== null}
+                aria-busy={pending === "opt-in"}
+                onClick={() =>
+                  opt(
+                    "opt-in",
+                    needsResubscription
+                      ? { consent_source: source, resubscribe: true, evidence: evidence.trim() }
+                      : { consent_source: source },
+                  )
+                }
+              >
+                {pending === "opt-in" ? "Saving…" : needsResubscription ? "Record re-subscription" : "Record opt-in"}
+              </button>
+            )}
             <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "opt-out"} onClick={() => opt("opt-out")}>
               {pending === "opt-out" ? "Saving…" : "Record opt-out"}
             </button>

@@ -194,7 +194,7 @@ def test_clinic_update_with_image_header_uses_media_and_message(client: TestClie
 
 
 def test_scheduled_marketing_campaign_is_sent_by_worker_to_selected_patients_only(
-    client: TestClient, auth_header, meta, monkeypatch
+    client: TestClient, auth_header, meta
 ):
     templates = _templates(client, auth_header)
     chosen = _patient(client, auth_header, "Chosen One", "+14155550221")
@@ -231,11 +231,6 @@ def test_scheduled_marketing_campaign_is_sent_by_worker_to_selected_patients_onl
     finally:
         db.close()
 
-    # SQLite hands back naive datetimes; PostgreSQL timestamptz columns are timezone-aware.
-    monkeypatch.setattr(
-        "app.services.campaigns.campaign_service.utcnow",
-        lambda: datetime.now(UTC).replace(tzinfo=None),
-    )
     process_due_campaigns()
 
     assert [payload["to"] for payload in meta] == ["14155550221"]
@@ -280,7 +275,7 @@ def test_campaign_validation(client: TestClient, auth_header, meta):
         },
     )
     assert without_consent.status_code == 400
-    assert "opt-in" in without_consent.json()["detail"]
+    assert "Not Opted: This patient opted out" in without_consent.json()["detail"]
     assert meta == []
 
 

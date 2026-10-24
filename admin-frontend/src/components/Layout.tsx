@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
+import { rememberSectionLocation, sectionTarget } from "../lib/campaignState";
+
+// Sections whose sidebar link returns to the last place visited in them.
+const REMEMBERED_SECTIONS = new Set(["/campaigns"]);
 
 const ICON_PATHS: Record<string, React.ReactNode> = {
   home: (
@@ -110,13 +114,19 @@ const settingsLinks = [
 
 export function Layout() {
   const { admin, logout } = useAuth();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const inSettings = settingsLinks.some(({ to }) => pathname.startsWith(to));
   const [settingsOpen, setSettingsOpen] = useState(inSettings);
 
   useEffect(() => {
     if (inSettings) setSettingsOpen(true);
   }, [inSettings]);
+
+  useEffect(() => {
+    for (const section of REMEMBERED_SECTIONS) rememberSectionLocation(sessionStorage, section, pathname + search);
+  }, [pathname, search]);
+
+  const linkTarget = (to: string) => (REMEMBERED_SECTIONS.has(to) ? sectionTarget(sessionStorage, to, pathname) : to);
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -135,7 +145,11 @@ export function Layout() {
             </NavLink>
 
             {primaryLinks.map(({ to, label, icon }) => (
-              <NavLink key={to} to={to} className={({ isActive }) => navItem(isActive)}>
+              <NavLink
+                key={to}
+                to={linkTarget(to)}
+                className={() => navItem(pathname === to || pathname.startsWith(`${to}/`))}
+              >
                 <NavIcon name={icon} /> {label}
               </NavLink>
             ))}

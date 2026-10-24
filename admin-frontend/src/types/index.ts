@@ -25,6 +25,22 @@ export type Patient = {
     consent_timestamp: string | null;
     opted_out_at: string | null;
   } | null;
+  send_eligibility?: SendEligibility | null;
+};
+
+export type SendBlock = { code: string; message: string };
+
+/** The backend's sending decision. The page shows this rather than re-deriving consent. */
+export type SendEligibility = {
+  consent_state: "opted_in" | "opted_out" | "no_opt_in";
+  phone_opted_out: boolean;
+  opted_out_on_other_record: boolean;
+  campaigns_allowed: boolean;
+  campaign_blocks: SendBlock[];
+  reminders_allowed: boolean;
+  reminder_blocks: SendBlock[];
+  replies_allowed: boolean;
+  reply_blocks: SendBlock[];
 };
 
 export type PatientFilterOption = { value: string; count: number };
@@ -100,6 +116,9 @@ export type Conversation = {
   last_message_at: string | null;
   last_inbound_at: string | null;
   last_patient_message: string;
+  service_window_open?: boolean;
+  replies_allowed?: boolean;
+  reply_block?: SendBlock | null;
   messages: Array<{
     id: string;
     sender: string;

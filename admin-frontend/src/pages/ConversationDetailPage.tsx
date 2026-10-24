@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { PageHeader, StatusBadge, when } from "../components/Layout";
-import { api } from "../services/api";
+import { api, errorDetail } from "../services/api";
 import { ATTENTION_REASONS, type Conversation } from "../types";
 
 const SENDER_LABELS: Record<string, string> = {
@@ -41,7 +41,7 @@ export function ConversationDetailPage() {
       setConversation(next);
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Action failed");
+      setError(errorDetail(err, "Action failed").message);
       return false;
     } finally {
       lock.current = false;
@@ -67,6 +67,7 @@ export function ConversationDetailPage() {
   const reason = conversation.attention_reason
     ? ATTENTION_REASONS[conversation.attention_reason] ?? "Other"
     : "";
+  const canReply = conversation.replies_allowed !== false && conversation.service_window_open !== false;
 
   return (
     <div>
@@ -111,17 +112,28 @@ export function ConversationDetailPage() {
         {conversation.messages.length === 0 && <p className="text-sm text-ink/60">No messages stored.</p>}
       </div>
       <form className="mt-4 space-y-2" onSubmit={reply}>
+        {conversation.reply_block && (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {conversation.reply_block.message}
+          </p>
+        )}
+        {!conversation.reply_block && conversation.service_window_open === false && (
+          <p className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm text-stone-700">
+            The 24-hour WhatsApp service window is closed. Send an approved template campaign instead of a free-form reply.
+          </p>
+        )}
         <div className="flex gap-2">
           <input
             value={body}
             aria-invalid={Boolean(bodyError)}
+            disabled={!canReply}
             onChange={(event) => {
               setBody(event.target.value);
               setBodyError("");
             }}
             placeholder="Reply in the open 24-hour window"
           />
-          <button className="primary" type="submit" disabled={pending !== null} aria-busy={pending === "reply"}>
+          <button className="primary" type="submit" disabled={!canReply || pending !== null} aria-busy={pending === "reply"}>
             {pending === "reply" ? "Sending…" : "Send"}
           </button>
         </div>

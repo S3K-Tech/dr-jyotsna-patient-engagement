@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ageText, formatRecordedDate, genderLabel } from "../lib/patientFilters";
-import type { Patient } from "../types";
+import { AUDIENCES, labelFor, type Patient } from "../types";
 import { StatusBadge, when } from "./Layout";
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -28,6 +28,14 @@ function value(text: string | null | undefined, missing?: string) {
 }
 
 export function consentSummary(patient: Patient): string {
+  const decision = patient.send_eligibility;
+  if (decision) {
+    if (decision.consent_state === "opted_in") return "Opted in";
+    if (decision.consent_state === "opted_out") {
+      return decision.opted_out_on_other_record ? "Opted out (another patient on this phone number)" : "Opted out";
+    }
+    return "No active opt-in";
+  }
   if (patient.whatsapp_opt_in) return "Opted in";
   if (patient.consent?.opted_out_at) return "Opted out";
   return "No active opt-in";
@@ -48,7 +56,9 @@ export function PatientProfile({ patient }: { patient: Patient }) {
       <Field label="City">{value(patient.city)}</Field>
       <Field label="WhatsApp consent">{consentSummary(patient)}</Field>
       <Field label="Patient status"><StatusBadge value={patient.status} /></Field>
-      <Field label="Preferences">{patient.segments.length ? patient.segments.join(", ") : <NotRecorded label="None" />}</Field>
+      <Field label="Preferences">
+        {patient.segments.length ? patient.segments.map((slug) => labelFor(AUDIENCES, slug)).join(", ") : <NotRecorded label="None" />}
+      </Field>
       <Field label="Record source">{value(patient.source ? SOURCE_LABELS[patient.source] ?? patient.source : null)}</Field>
       <Field label="Added">{when(patient.created_at)}</Field>
       <Field label="Last interaction">{patient.last_interaction_at ? when(patient.last_interaction_at) : <NotRecorded label="No interactions yet" />}</Field>

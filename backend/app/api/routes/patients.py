@@ -15,15 +15,20 @@ from app.schemas.dto import (
     PatientList,
     PatientRead,
     PatientUpdate,
+    SendBlockRead,
+    SendEligibilityRead,
 )
 from app.services.patients.patient_service import (
     PatientError,
+    SendEligibility,
+    admin_opt_in,
     create_patient,
     designate_primary_contact,
     list_patients,
+    opted_out_phones,
     patient_filter_options,
-    record_opt_in,
     record_opt_out,
+    send_eligibility,
     update_patient,
     whatsapp_opt_in,
 )
@@ -32,8 +37,34 @@ from app.services.whatsapp.phone import PhoneNumberError
 router = APIRouter()
 
 
-def _read(patient: Patient) -> PatientRead:
+def _eligibility_read(decision: SendEligibility) -> SendEligibilityRead:
+    return SendEligibilityRead(
+        consent_state=decision.consent_state,
+        phone_opted_out=decision.phone_opted_out,
+        opted_out_on_other_record=decision.opted_out_on_other_record,
+        campaigns_allowed=decision.campaigns_allowed,
+        campaign_blocks=[SendBlockRead(code=item.code, message=item.message) for item in decision.campaign_blocks],
+        reminders_allowed=decision.reminders_allowed,
+        reminder_blocks=[SendBlockRead(code=item.code, message=item.message) for item in decision.reminder_blocks],
+        replies_allowed=decision.replies_allowed,
+        reply_blocks=[SendBlockRead(code=item.code, message=item.message) for item in decision.reply_blocks],
+    )
+
+
+def _error(exc: PatientError | PhoneNumberError) -> HTTPException:
+    if isinstance(exc, PhoneNumberError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if exc.code:
+        return HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": str(exc), **exc.extra},
+        )
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+def _read(db: Session, patient: Patient, *, phone_opted_out: bool | None = None) -> PatientRead:
     consent = whatsapp_opt_in(patient)
+    decision = send_eligibility(db, patient, phone_opted_out=phone_opted_out)
     return PatientRead(
         id=patient.id,
         name=patient.name,
@@ -43,7 +74,8 @@ def _read(patient: Patient) -> PatientRead:
         created_at=patient.created_at,
         updated_at=patient.updated_at,
         last_interaction_at=patient.last_interaction_at,
-        whatsapp_opt_in=bool(consent and consent.opted_in and consent.opted_out_at is None),
+        whatsapp_opt_in=decision.consent_state == "opted_in",
+        send_eligibility=_eligibility_read(decision),
         is_primary_contact=patient.is_primary_contact,
         date_of_birth=patient.date_of_birth,
         gender=patient.gender,
@@ -89,6 +121,7 @@ def get_patients(
     age_min: int | None = Query(default=None, ge=0, le=130),
     age_max: int | None = Query(default=None, ge=0, le=130),
     age_unknown: bool = False,
+    campaign_eligible: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
@@ -109,10 +142,15 @@ def get_patients(
         age_min=age_min,
         age_max=age_max,
         age_unknown=age_unknown,
+        campaign_eligible=campaign_eligible,
         limit=limit,
         offset=offset,
     )
-    return PatientList(items=[_read(row) for row in rows], total=total)
+    blocked = opted_out_phones(db, [row.phone_number for row in rows])
+    return PatientList(
+        items=[_read(db, row, phone_opted_out=row.phone_number in blocked) for row in rows],
+        total=total,
+    )
 
 
 @router.get("/filter-options", response_model=PatientFilterOptions)
@@ -143,7 +181,7 @@ def post_patient(
     except (PatientError, PhoneNumberError) as exc:
         status = getattr(exc, "status_code", 400)
         raise HTTPException(status_code=status, detail=str(exc)) from exc
-    return _read(_load(db, patient.id))
+    return _read(db, _load(db, patient.id))
 
 
 @router.get("/{patient_id}", response_model=PatientRead)
@@ -152,7 +190,7 @@ def get_patient(
     db: Session = Depends(get_db),
     _: AdminUser = Depends(get_current_user),
 ) -> PatientRead:
-    return _read(_load(db, patient_id))
+    return _read(db, _load(db, patient_id))
 
 
 @router.patch("/{patient_id}", response_model=PatientRead)
@@ -160,22 +198,23 @@ def patch_patient(
     patient_id: str,
     body: PatientUpdate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_admin),
 ) -> PatientRead:
     patient = _load(db, patient_id)
+    changes = body.model_dump(exclude_unset=True, exclude={"confirm_shared_phone", "expected_updated_at"})
     try:
         update_patient(
             db,
             patient,
-            name=body.name,
-            email=body.email,
-            status=body.status,
-            segment_slugs=body.segment_slugs,
+            changes,
             actor_id=user.id,
+            confirm_shared_phone=body.confirm_shared_phone,
+            expected_updated_at=body.expected_updated_at,
         )
-    except PatientError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return _read(_load(db, patient.id))
+    except (PatientError, PhoneNumberError) as exc:
+        db.rollback()
+        raise _error(exc) from exc
+    return _read(db, _load(db, patient.id))
 
 
 @router.post("/{patient_id}/opt-in", response_model=PatientRead)
@@ -186,9 +225,20 @@ def post_opt_in(
     user: AdminUser = Depends(get_current_user),
 ) -> PatientRead:
     patient = _load(db, patient_id)
-    record_opt_in(db, patient, body.consent_source.strip(), user.id)
+    try:
+        admin_opt_in(
+            db,
+            patient,
+            consent_source=body.consent_source.strip(),
+            actor_id=user.id,
+            resubscribe=body.resubscribe,
+            evidence=body.evidence,
+        )
+    except PatientError as exc:
+        db.rollback()
+        raise _error(exc) from exc
     db.commit()
-    return _read(_load(db, patient.id))
+    return _read(db, _load(db, patient.id))
 
 
 @router.post("/{patient_id}/opt-out", response_model=PatientRead)
@@ -200,7 +250,7 @@ def post_opt_out(
     patient = _load(db, patient_id)
     record_opt_out(db, patient, user.id, "admin")
     db.commit()
-    return _read(_load(db, patient.id))
+    return _read(db, _load(db, patient.id))
 
 
 @router.post("/{patient_id}/primary-contact", response_model=PatientRead)
@@ -214,7 +264,7 @@ def post_primary_contact(
         designate_primary_contact(db, patient, user.id)
     except PatientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    return _read(_load(db, patient.id))
+    return _read(db, _load(db, patient.id))
 
 
 @router.get("/{patient_id}/history")
