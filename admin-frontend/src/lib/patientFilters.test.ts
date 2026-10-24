@@ -44,18 +44,19 @@ describe("patient filters", () => {
 
   it("counts and labels active filters", () => {
     expect(activeFilterCount(EMPTY_FILTERS)).toBe(0);
-    const filters = { ...EMPTY_FILTERS, age_min: "60", gender: "unknown", city: "unknown", status: "active" };
+    const filters = { ...EMPTY_FILTERS, age_min: "60", gender: "unknown", city: "unknown", opt_in: "opted_in" };
     expect(activeChips(filters).map((chip) => chip.label)).toEqual([
       "Age: 60 or older",
       "Gender: Not recorded",
       "City: Not recorded",
-      "Status: Active",
+      "WhatsApp: Opted in",
     ]);
     expect(activeFilterCount(filters)).toBe(4);
   });
 
-  it("does not filter by preference, even from an old link", () => {
-    const filters = filtersFromParams(new URLSearchParams("segment=general_ent&gender=male"));
+  it("does not filter by preference or active status, even from an old link", () => {
+    const filters = filtersFromParams(new URLSearchParams("segment=general_ent&status=inactive&gender=male"));
+    expect(filters).not.toHaveProperty("status");
     expect(filtersToParams(filters).toString()).toBe("gender=male");
     expect(activeFilterCount(filters)).toBe(1);
   });

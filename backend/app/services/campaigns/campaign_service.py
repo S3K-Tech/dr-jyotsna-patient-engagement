@@ -208,6 +208,13 @@ def send_campaign(db: Session, campaign_id: str) -> None:
 
 
 def campaign_patients_query(db: Session, campaign: Campaign):
+    """Resolve who a campaign would send to. This does not send anything.
+
+    An explicit patient list is the audience: topic preferences are not required.
+    Opt-in, STOP/opt-out, inactive status, and primary-contact rules still apply.
+    A campaign with no explicit list still uses its stored audience, including a
+    legacy preference audience.
+    """
     if campaign.selected_patient_ids is None:
         return eligible_patients_query(db, campaign.audience_type)
     ids = [str(item) for item in campaign.selected_patient_ids]

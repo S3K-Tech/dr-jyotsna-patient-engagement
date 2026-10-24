@@ -4,7 +4,6 @@ import {
   GENDER_LABELS,
   MAX_AGE,
   OPT_IN_LABELS,
-  STATUS_LABELS,
   UNKNOWN,
   activeFilterCount,
   validateFilters,
@@ -219,22 +218,13 @@ export function PatientFiltersPopover({
             Only patients with no city recorded
           </label>
 
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="space-y-1 text-sm">
-              <span className="text-ink/70">WhatsApp consent</span>
-              <select className={draft.opt_in ? "is-set" : ""} value={draft.opt_in} onChange={(event) => set({ opt_in: event.target.value })}>
-                <option value="">Any WhatsApp consent</option>
-                {Object.entries(OPT_IN_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            <label className="space-y-1 text-sm">
-              <span className="text-ink/70">Patient status</span>
-              <select className={draft.status ? "is-set" : ""} value={draft.status} onChange={(event) => set({ status: event.target.value })}>
-                <option value="">Any status</option>
-                {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-          </div>
+          <label className="block space-y-1 text-sm">
+            <span className="text-ink/70">WhatsApp consent</span>
+            <select className={draft.opt_in ? "is-set" : ""} value={draft.opt_in} onChange={(event) => set({ opt_in: event.target.value })}>
+              <option value="">Any WhatsApp consent</option>
+              {Object.entries(OPT_IN_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
 
           {error && <p className="text-sm text-clay" role="alert">{error}</p>}
           <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-4">

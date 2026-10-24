@@ -6,7 +6,6 @@ export const UNKNOWN = "unknown";
 
 export type PatientFilters = {
   opt_in: string;
-  status: string;
   gender: string;
   city: string;
   age_min: string;
@@ -16,7 +15,6 @@ export type PatientFilters = {
 
 export const EMPTY_FILTERS: PatientFilters = {
   opt_in: "",
-  status: "",
   gender: "",
   city: "",
   age_min: "",
@@ -24,7 +22,7 @@ export const EMPTY_FILTERS: PatientFilters = {
   age_unknown: false,
 };
 
-const TEXT_KEYS = ["opt_in", "status", "gender", "city", "age_min", "age_max"] as const;
+const TEXT_KEYS = ["opt_in", "gender", "city", "age_min", "age_max"] as const;
 
 export const OPT_IN_LABELS: Record<string, string> = {
   opted_in: "Opted in",
@@ -38,11 +36,6 @@ export const GENDER_LABELS: Record<string, string> = {
   transgender: "Transgender",
   other: "Other",
   [UNKNOWN]: "Not recorded",
-};
-
-export const STATUS_LABELS: Record<string, string> = {
-  active: "Active",
-  inactive: "Inactive",
 };
 
 export function filtersFromParams(params: URLSearchParams): PatientFilters {
@@ -120,9 +113,6 @@ export function activeChips(filters: PatientFilters): FilterChip[] {
   }
   if (filters.opt_in) {
     chips.push({ key: "opt_in", label: `WhatsApp: ${OPT_IN_LABELS[filters.opt_in] ?? filters.opt_in}`, clear: { opt_in: "" } });
-  }
-  if (filters.status) {
-    chips.push({ key: "status", label: `Status: ${STATUS_LABELS[filters.status] ?? filters.status}`, clear: { status: "" } });
   }
   return chips;
 }

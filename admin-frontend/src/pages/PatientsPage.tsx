@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { LoadingRow, PageHeader, StatusBadge, when } from "../components/Layout";
+import { LoadingRow, PageHeader } from "../components/Layout";
 import { PatientFiltersPopover } from "../components/PatientFiltersPopover";
 import { useAuth } from "../hooks/useAuth";
 import {
@@ -14,9 +14,10 @@ import {
   type PatientFilters,
 } from "../lib/patientFilters";
 import { api } from "../services/api";
-import { AUDIENCES, type Patient, type PatientFilterOptions } from "../types";
+import type { Patient, PatientFilterOptions } from "../types";
 
-const COLUMNS = 8;
+const COLUMNS = 5;
+const CELL = "px-4 py-3";
 
 export function PatientsPage() {
   const { admin } = useAuth();
@@ -130,33 +131,34 @@ export function PatientsPage() {
             : `Showing ${range.first.toLocaleString()}–${range.last.toLocaleString()} of ${total.toLocaleString()} patients`}
       </p>
       <div className={`panel overflow-x-auto ${loading && items.length > 0 ? "opacity-70" : ""}`}>
-        <table className="w-full text-left text-sm">
+        <table className="w-full table-fixed text-left text-sm">
+          <colgroup>
+            <col className="w-[28%]" />
+            <col className="w-[24%]" />
+            <col className="w-[12%]" />
+            <col className="w-[18%]" />
+            <col className="w-[18%]" />
+          </colgroup>
           <thead className="text-ink/60">
             <tr>
-              <th className="px-4 py-3">Name</th>
-              <th>Phone</th>
-              <th>Age</th>
-              <th>Gender</th>
-              <th>WhatsApp opt-in</th>
-              <th>Segment</th>
-              <th>Last interaction</th>
-              <th>Status</th>
+              <th className={CELL}>Name</th>
+              <th className={CELL}>Phone</th>
+              <th className={CELL}>Age</th>
+              <th className={CELL}>Gender</th>
+              <th className={CELL}>WhatsApp opt-in</th>
             </tr>
           </thead>
           <tbody>
             {loading && items.length === 0 && <LoadingRow cols={COLUMNS} label="Loading patients…" />}
             {items.map((patient) => (
               <tr key={patient.id} className="border-t border-line">
-                <td className="px-4 py-3">
+                <td className={`${CELL} break-words`}>
                   <Link className="underline" to={`/patients/${patient.id}`} state={{ from: here }}>{patient.name}</Link>
                 </td>
-                <td>{patient.phone_number}</td>
-                <td>{patient.age ?? <span className="text-ink/50" title="Age not recorded">—</span>}</td>
-                <td>{genderLabel(patient.gender) ?? <span className="text-ink/50" title="Gender not recorded">—</span>}</td>
-                <td>{patient.whatsapp_opt_in ? "Yes" : "No"}</td>
-                <td>{patient.segments.join(", ") || "—"}</td>
-                <td>{when(patient.last_interaction_at)}</td>
-                <td><StatusBadge value={patient.status} /></td>
+                <td className={`${CELL} whitespace-nowrap`}>{patient.phone_number}</td>
+                <td className={CELL}>{patient.age ?? <span className="text-ink/50" title="Age not recorded">—</span>}</td>
+                <td className={CELL}>{genderLabel(patient.gender) ?? <span className="text-ink/50" title="Gender not recorded">—</span>}</td>
+                <td className={CELL}>{patient.whatsapp_opt_in ? "Yes" : "No"}</td>
               </tr>
             ))}
             {!loading && items.length === 0 && <tr><td className="px-4 py-6 text-ink/60" colSpan={COLUMNS}>No patients match.</td></tr>}
@@ -187,12 +189,11 @@ const CONSENT_SOURCES = [
   "Other",
 ] as const;
 
-function CreatePatient({ onClose }: { onClose: () => void }) {
+export function CreatePatient({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [source, setSource] = useState("");
-  const [segments, setSegments] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [nameError, setNameError] = useState("");
   const [phoneError, setPhoneError] = useState("");
@@ -222,7 +223,6 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
           email: email || null,
           opt_in: true,
           consent_source: source,
-          segment_slugs: segments,
         }),
       });
       onClose();
@@ -231,10 +231,6 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
       lock.current = false;
       setSaving(false);
     }
-  }
-
-  function toggle(slug: string) {
-    setSegments((current) => (current.includes(slug) ? current.filter((item) => item !== slug) : [...current, slug]));
   }
 
   return (
@@ -271,15 +267,6 @@ function CreatePatient({ onClose }: { onClose: () => void }) {
             ))}
           </select>
           {sourceError && <p className="mt-1 text-xs text-clay">{sourceError}</p>}
-        </div>
-        <div className="space-y-1 text-sm">
-          <p className="text-ink/60">Interests / preferences (optional)</p>
-          {AUDIENCES.filter(([value]) => value !== "all_opted_in").map(([value, label]) => (
-            <label key={value} className="flex items-center gap-2">
-              <input className="w-auto" type="checkbox" checked={segments.includes(value)} onChange={() => toggle(value)} />
-              {label}
-            </label>
-          ))}
         </div>
         {error && <p className="text-sm text-clay" role="alert">{error}</p>}
         <div className="flex gap-2">

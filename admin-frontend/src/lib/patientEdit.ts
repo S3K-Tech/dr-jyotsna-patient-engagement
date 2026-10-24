@@ -12,7 +12,6 @@ export type PatientForm = {
   address: string;
   city: string;
   status: string;
-  segment_slugs: string[];
 };
 
 export type PatientFormErrors = Partial<Record<keyof PatientForm, string>>;
@@ -35,7 +34,6 @@ export function formFromPatient(patient: Patient): PatientForm {
     address: patient.address ?? "",
     city: patient.city ?? "",
     status: patient.status,
-    segment_slugs: [...patient.segments].sort(),
   };
 }
 
@@ -76,7 +74,5 @@ export function changedFields(patient: Patient, form: PatientForm): Record<strin
   }
   if (form.age.trim() !== saved.age) changes.age = form.age.trim() ? Number(form.age.trim()) : null;
   if (form.status !== saved.status) changes.status = form.status;
-  const segments = [...form.segment_slugs].sort();
-  if (segments.join(",") !== saved.segment_slugs.join(",")) changes.segment_slugs = segments;
   return changes;
 }

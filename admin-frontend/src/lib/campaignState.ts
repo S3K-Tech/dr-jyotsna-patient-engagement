@@ -44,23 +44,62 @@ export function filterCampaigns(items: Campaign[], state: CampaignListState) {
 // ─── Last place visited in a section, so the sidebar returns there ───────────
 
 const LOCATION_PREFIX = "lastLocation:";
+/** Filtered campaigns list, kept even while the wizard or a campaign detail page is open. */
+const LIST_LOCATION_KEY = "lastLocation:/campaigns:list";
+/**
+ * Set after a campaign is successfully saved. Stops the detail page of that campaign
+ * from becoming the next sidebar destination. Cleared once the user opens the list or wizard.
+ */
+const SUPPRESS_DEEP_KEY = "campaigns:deferDeepLocation";
+
+function isRememberedLocation(section: string, location: string) {
+  return location === section || location.startsWith(`${section}/`) || location.startsWith(`${section}?`);
+}
+
+function isCampaignListLocation(location: string) {
+  return location === "/campaigns" || location.startsWith("/campaigns?");
+}
+
+function isWizardLocation(location: string) {
+  return location === "/campaigns/new" || location.startsWith("/campaigns/new?") || location.startsWith("/campaigns/new#");
+}
+
+function campaignListLocation(store: KeyValueStore): string {
+  const saved = store.getItem(LIST_LOCATION_KEY);
+  return saved && isCampaignListLocation(saved) ? saved : "/campaigns";
+}
 
 export function rememberSectionLocation(store: KeyValueStore, section: string, location: string) {
-  if (location === section || location.startsWith(`${section}/`) || location.startsWith(`${section}?`)) {
-    store.setItem(LOCATION_PREFIX + section, location);
+  if (!isRememberedLocation(section, location)) return;
+  if (section === "/campaigns") {
+    if (isCampaignListLocation(location)) {
+      store.setItem(LIST_LOCATION_KEY, location);
+      store.removeItem(SUPPRESS_DEEP_KEY);
+    } else if (isWizardLocation(location)) {
+      store.removeItem(SUPPRESS_DEEP_KEY);
+    } else if (store.getItem(SUPPRESS_DEEP_KEY)) {
+      return;
+    }
   }
+  store.setItem(LOCATION_PREFIX + section, location);
 }
 
 /** Where the sidebar link for a section should go. Inside the section it goes to the section root. */
 export function sectionTarget(store: KeyValueStore, section: string, currentPath: string): string {
   if (currentPath === section || currentPath.startsWith(`${section}/`)) return section;
   const saved = store.getItem(LOCATION_PREFIX + section);
-  if (saved && (saved === section || saved.startsWith(`${section}/`) || saved.startsWith(`${section}?`))) return saved;
-  return section;
+  if (!saved || !isRememberedLocation(section, saved)) return section;
+  // An empty wizard is the Create starting point, reached from the list — not a place to reopen.
+  if (section === "/campaigns" && isWizardLocation(saved) && !loadDraft(store)) return campaignListLocation(store);
+  return saved;
 }
 
 export function forgetSectionLocation(store: KeyValueStore, section: string) {
   store.removeItem(LOCATION_PREFIX + section);
+  if (section === "/campaigns") {
+    store.removeItem(LIST_LOCATION_KEY);
+    store.removeItem(SUPPRESS_DEEP_KEY);
+  }
 }
 
 // ─── Unsent campaign draft: session storage, never sent or submitted on restore ───
@@ -131,7 +170,11 @@ export function isDraftEmpty(draft: CampaignDraft): boolean {
     !draft.messageText.trim() &&
     !draft.selectedContentId &&
     !draft.selectedTemplateId &&
-    draft.selectedPatientIds.length === 0
+    draft.selectedPatientIds.length === 0 &&
+    !draft.patientSearch.trim() &&
+    !draft.whenAt.trim() &&
+    draft.contentMode === "none" &&
+    !draft.createdCampaignId
   );
 }
 
@@ -163,6 +206,21 @@ export function loadDraft(store: KeyValueStore): CampaignDraft | null {
 
 export function clearDraft(store: KeyValueStore) {
   store.removeItem(DRAFT_KEY);
+}
+
+/**
+ * Success drops the unfinished draft and returns later Campaigns visits to the list.
+ * Failure writes the draft back, including recipient choices and the recipient filter.
+ * Moving between steps only uses saveDraft, so it never takes the success path.
+ */
+export function persistDraftResult(store: KeyValueStore, draft: CampaignDraft, result: "success" | "failure") {
+  if (result === "failure") {
+    saveDraft(store, draft);
+    return;
+  }
+  clearDraft(store);
+  store.setItem(SUPPRESS_DEEP_KEY, "1");
+  store.setItem(LOCATION_PREFIX + "/campaigns", campaignListLocation(store));
 }
 
 export function clearCampaignState(store: KeyValueStore) {

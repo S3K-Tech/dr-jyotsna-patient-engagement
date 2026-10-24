@@ -10,6 +10,7 @@ import {
   listStateFromParams,
   listStateToParams,
   loadDraft,
+  persistDraftResult,
   rememberSectionLocation,
   saveDraft,
   sectionTarget,
@@ -83,11 +84,13 @@ describe("returning to Campaigns from the sidebar", () => {
     expect(sectionTarget(store, "/campaigns", "/patients")).toBe("/campaigns?status=sent&page=2");
   });
 
-  it("returns to a selected campaign or the draft wizard", () => {
+  it("returns to a selected campaign, or the wizard only while a draft exists", () => {
     const store = memoryStore();
     rememberSectionLocation(store, "/campaigns", "/campaigns/abc");
     expect(sectionTarget(store, "/campaigns", "/appointments")).toBe("/campaigns/abc");
     rememberSectionLocation(store, "/campaigns", "/campaigns/new");
+    expect(sectionTarget(store, "/campaigns", "/appointments")).toBe("/campaigns");
+    saveDraft(store, draft);
     expect(sectionTarget(store, "/campaigns", "/appointments")).toBe("/campaigns/new");
   });
 
@@ -112,6 +115,58 @@ describe("unsent campaign draft", () => {
     saveDraft(store, draft);
     // A refresh or remount reads the same session storage.
     expect(loadDraft(store)).toEqual(draft);
+  });
+
+  it("keeps form values, recipients, and the recipient filter when the step changes", () => {
+    const store = memoryStore();
+    saveDraft(store, draft);
+    saveDraft(store, { ...draft, step: 4, patientSearch: "pune", selectedPatientIds: ["p1", "p2", "p9"] });
+    expect(loadDraft(store)).toMatchObject({
+      step: 4,
+      campaignName: "Diwali hours",
+      patientSearch: "pune",
+      selectedPatientIds: ["p1", "p2", "p9"],
+    });
+    expect(store.data.has(DRAFT_KEY)).toBe(true);
+  });
+
+  it("keeps a recipient filter even before a campaign name is entered", () => {
+    const store = memoryStore();
+    saveDraft(store, { ...EMPTY_DRAFT, patientSearch: "asha", step: 3 });
+    expect(loadDraft(store)?.patientSearch).toBe("asha");
+  });
+
+  it("clears the unfinished draft after a successful save and returns to the campaigns list", () => {
+    const store = memoryStore();
+    rememberSectionLocation(store, "/campaigns", "/campaigns?status=sent&page=2");
+    saveDraft(store, { ...draft, step: 5, selectedPatientIds: ["p1"], patientSearch: "asha" });
+    rememberSectionLocation(store, "/campaigns", "/campaigns/new");
+    persistDraftResult(store, { ...draft, step: 5, createdCampaignId: "c1" }, "success");
+    // Landing on the saved campaign must not turn it into the next sidebar destination.
+    rememberSectionLocation(store, "/campaigns", "/campaigns/c1");
+    expect(loadDraft(store)).toBeNull();
+    expect(sectionTarget(store, "/campaigns", "/patients")).toBe("/campaigns?status=sent&page=2");
+    expect(store.data.get(DRAFT_KEY)).toBeUndefined();
+  });
+
+  it("keeps the draft, recipients, and filter when saving fails", () => {
+    const store = memoryStore();
+    const unsaved = {
+      ...draft,
+      step: 5,
+      selectedPatientIds: ["p1", "p2"],
+      patientSearch: "asha",
+      createdCampaignId: "c1",
+      createdSignature: "{\"name\":\"Diwali hours\"}",
+    };
+    rememberSectionLocation(store, "/campaigns", "/campaigns/new");
+    persistDraftResult(store, { ...unsaved, token: "secret-token", file: "raw-bytes" } as never, "failure");
+    expect(JSON.parse(store.data.get(DRAFT_KEY) ?? "{}").step).toBe(5);
+    expect(loadDraft(store)).toEqual({ ...unsaved, step: 4 });
+    expect(sectionTarget(store, "/campaigns", "/patients")).toBe("/campaigns/new");
+    const raw = store.data.get(DRAFT_KEY) ?? "";
+    expect(raw).not.toContain("secret-token");
+    expect(raw).not.toContain("raw-bytes");
   });
 
   it("comes back on Preview, never on the Send step", () => {

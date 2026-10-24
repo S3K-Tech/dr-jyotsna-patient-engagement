@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ageText, formatRecordedDate, genderLabel } from "../lib/patientFilters";
-import { AUDIENCES, labelFor, type Patient } from "../types";
+import type { Patient } from "../types";
 import { StatusBadge, when } from "./Layout";
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -56,9 +56,6 @@ export function PatientProfile({ patient }: { patient: Patient }) {
       <Field label="City">{value(patient.city)}</Field>
       <Field label="WhatsApp consent">{consentSummary(patient)}</Field>
       <Field label="Patient status"><StatusBadge value={patient.status} /></Field>
-      <Field label="Preferences">
-        {patient.segments.length ? patient.segments.map((slug) => labelFor(AUDIENCES, slug)).join(", ") : <NotRecorded label="None" />}
-      </Field>
       <Field label="Record source">{value(patient.source ? SOURCE_LABELS[patient.source] ?? patient.source : null)}</Field>
       <Field label="Added">{when(patient.created_at)}</Field>
       <Field label="Last interaction">{patient.last_interaction_at ? when(patient.last_interaction_at) : <NotRecorded label="No interactions yet" />}</Field>

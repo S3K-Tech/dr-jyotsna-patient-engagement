@@ -33,8 +33,15 @@ describe("patient edit form", () => {
   });
 
   it("sends only changed fields and clears emptied optional fields", () => {
-    const form = { ...formFromPatient(patient), name: " Asha Edited ", city: "", age: "35", segment_slugs: ["clinic_updates"] };
-    expect(changedFields(patient, form)).toEqual({ name: "Asha Edited", city: null, age: 35, segment_slugs: ["clinic_updates"] });
+    const form = { ...formFromPatient(patient), name: " Asha Edited ", city: "", age: "35" };
+    expect(changedFields(patient, form)).toEqual({ name: "Asha Edited", city: null, age: 35 });
+  });
+
+  it("does not send communication preferences", () => {
+    expect(formFromPatient(patient)).not.toHaveProperty("segment_slugs");
+    const changes = changedFields(patient, { ...formFromPatient(patient), name: "Asha Edited" });
+    expect(changes).toEqual({ name: "Asha Edited" });
+    expect(changes).not.toHaveProperty("segment_slugs");
   });
 
   it("never includes consent fields", () => {

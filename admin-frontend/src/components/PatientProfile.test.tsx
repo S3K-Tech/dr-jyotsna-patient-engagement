@@ -60,6 +60,18 @@ describe("PatientProfile", () => {
     expect(html).toContain("Imported from a patient file");
   });
 
+  it("does not show communication preferences", () => {
+    const html = text({
+      ...base,
+      segments: ["rhinoplasty_interested", "general_ent", "clinic_updates"],
+    });
+    expect(html).not.toContain("Preferences");
+    expect(html).not.toContain("Rhinoplasty");
+    expect(html).not.toContain("General ENT");
+    expect(html).not.toContain("Clinic updates");
+    expect(html).not.toContain("rhinoplasty_interested");
+  });
+
   it("summarises consent without treating a phone number as consent", () => {
     expect(consentSummary(base)).toBe("No active opt-in");
     expect(consentSummary({ ...base, whatsapp_opt_in: true })).toBe("Opted in");

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/Layout";
-import { clearDraft, EMPTY_DRAFT, loadDraft, saveDraft, type CampaignDraft } from "../lib/campaignState";
+import { clearDraft, EMPTY_DRAFT, loadDraft, persistDraftResult, saveDraft, type CampaignDraft } from "../lib/campaignState";
 import { api, mediaUrl } from "../services/api";
 import type { ContentItem, Patient, TemplateItem } from "../types";
 
@@ -473,9 +473,10 @@ export function CampaignCreatePage() {
         });
       }
       finished.current = true;
-      clearDraft(sessionStorage);
+      persistDraftResult(sessionStorage, currentDraft(), "success");
       navigate(`/campaigns/${campaignId}`);
     } catch (err) {
+      if (!finished.current) persistDraftResult(sessionStorage, currentDraft(), "failure");
       setError(err instanceof Error ? err.message : "Could not save the campaign");
     } finally {
       submitLock.current = false;

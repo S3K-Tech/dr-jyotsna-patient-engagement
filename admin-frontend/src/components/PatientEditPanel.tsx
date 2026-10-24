@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { changedFields, formFromPatient, GENDER_OPTIONS, validatePatientForm, type PatientForm, type PatientFormErrors } from "../lib/patientEdit";
 import { api, errorDetail } from "../services/api";
-import { AUDIENCES, type Patient } from "../types";
+import type { Patient } from "../types";
 
 type SharedPhone = { patients_on_phone: number; has_whatsapp_contact: boolean; message: string };
 
@@ -33,13 +33,6 @@ export function PatientEditPanel({
       setSharedPhone(null);
       setConfirmShared(false);
     }
-  }
-
-  function toggleSegment(slug: string) {
-    const next = form.segment_slugs.includes(slug)
-      ? form.segment_slugs.filter((item) => item !== slug)
-      : [...form.segment_slugs, slug];
-    set("segment_slugs", next);
   }
 
   async function save(event: React.FormEvent) {
@@ -173,17 +166,6 @@ export function PatientEditPanel({
             </select>
             <span className="mt-1 block text-xs text-ink/60">Inactive patients receive no campaigns or appointment reminders.</span>
           </label>
-          <fieldset>
-            <legend className="font-medium">Preferences</legend>
-            <div className="mt-1 flex flex-wrap gap-3">
-              {AUDIENCES.filter(([value]) => value !== "all_opted_in").map(([value, label]) => (
-                <label key={value} className="flex items-center gap-2">
-                  <input className="w-auto" type="checkbox" checked={form.segment_slugs.includes(value)} onChange={() => toggleSegment(value)} />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </fieldset>
           <p className="rounded-xl border border-line bg-paper px-3 py-2 text-ink/70">
             WhatsApp consent and opt-outs are not edited here. Use the WhatsApp consent section so every change is recorded with its source.
           </p>
