@@ -43,15 +43,23 @@ describe("Patients listing", () => {
 });
 
 describe("Add patient", () => {
-  it("collects WhatsApp consent and no communication preferences", () => {
-    const html = text(<CreatePatient onClose={() => {}} />);
-    expect(html).toContain("WhatsApp consent is required to add a patient.");
-    expect(html).toContain("Where was consent collected?");
+  it("collects the clinic fields and an explicit consent choice", () => {
+    const html = text(<CreatePatient onClose={() => {}} onCreated={() => {}} />);
+    for (const label of ["Given name", "Surname (optional)", "Phone number", "Age (optional)", "Gender (optional)", "Full address (optional)", "City (optional)"]) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain("Yes — the patient has agreed to WhatsApp messages");
+    expect(html).toContain("No — consent has not been given");
+    expect(html).toContain("Record consent only when the patient has agreed.");
+    expect(html).not.toContain("Where was consent collected?");
+    expect(html).not.toContain("Date of birth");
+    expect(html).not.toContain("Record number");
     expect(html).not.toContain("Interests");
     expect(html).not.toContain("Preferences");
     expect(html).not.toContain("Rhinoplasty");
     expect(html).not.toContain("General ENT");
     expect(html).not.toContain("Clinic updates");
     expect(html).not.toContain('type="checkbox"');
+    expect(html).not.toContain("checked");
   });
 });

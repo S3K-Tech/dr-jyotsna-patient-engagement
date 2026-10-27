@@ -150,14 +150,17 @@ class AttentionReason(StrEnum):
 
 
 class FaqCategory(StrEnum):
+    top_questions = "top_questions"
     rhinoplasty = "rhinoplasty"
+    ent = "ent"
+    pricing = "pricing"
+    consultation = "consultation"
+    special = "special"
     candidacy = "candidacy"
     cosmetic_functional = "cosmetic_functional"
     preservation_revision = "preservation_revision"
     preparation_recovery = "preparation_recovery"
     costs = "costs"
-    ent = "ent"
-    consultation = "consultation"
     clinic = "clinic"
     appointments = "appointments"
 

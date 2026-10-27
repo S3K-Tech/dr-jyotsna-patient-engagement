@@ -1,13 +1,27 @@
-"""Starter FAQ copy.
+"""Starter FAQ copy, version 2.
 
 Every starter is seeded as needing review, so none reaches patients until an
-admin approves it. Answers that depend on clinic-only facts — fees, address,
-hours, phone, email, and the doctor's credentials — are left blank on purpose.
+admin approves it. Answers that still contain a clinic confirmation marker
+cannot be approved until that marker is removed.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+
+# Source document IDs whose "Clinic verification required" flag is YES and whose
+# saved answer does not contain a [CLINIC TO CONFIRM] or [CLINIC TO APPROVE] marker.
+CLINIC_VERIFICATION_REQUIRED: tuple[str, ...] = (
+    "procedure_cost",  # FAQ-02 How much does a nose job cost?
+    "book_appointment",  # FAQ-03 How can I book an appointment with Dr. Jyotsna?
+    "clinic_location",  # FAQ-04 Where is your clinic located?
+    "online_consultation",  # FAQ-10 Can I consult the doctor online?
+    "child_ent",  # FAQ-35 Do you see children for ENT problems?
+    "available_slots",  # FAQ-41 What appointment slots are available?
+    "family_member",  # FAQ-46 Can a family member come with me?
+    "outstation",  # FAQ-48 I live outside Thane. Can I plan surgery here?
+)
 
 
 @dataclass(frozen=True)
@@ -22,508 +36,752 @@ class StarterFaq:
     follow_up_slugs: tuple[str, ...]
     active: bool = True
     needs_review: bool = True
+    summary: str = ""
+    read_more: str = ""
+    verification_required: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.summary and not self.read_more:
+            parts = self.answer.split("\n\n")
+            if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+                object.__setattr__(self, "summary", parts[0].strip())
+                object.__setattr__(self, "read_more", parts[1].strip())
+        if self.slug in CLINIC_VERIFICATION_REQUIRED:
+            object.__setattr__(self, "verification_required", True)
 
 
-# Blank until the clinic writes and approves the exact text patients should receive.
+# Drafts that must stay hidden until the clinic replaces the confirmation marker.
 CLINIC_APPROVAL_REQUIRED: tuple[str, ...] = (
-    "clinic_location",
-    "clinic_timings",
-    "clinic_contact",
     "consultation_cost",
-    "procedure_cost",
+    "rhinoplasty_price",
+    "surgery_estimate",
+    "payment_options",
+    "clinic_timings",
+    "travel_directions",
+)
+
+# Previous starter slugs. Unapproved copies are turned off when the new set is seeded.
+RETIRED_STARTER_SLUGS: tuple[str, ...] = (
+    "good_candidate",
+    "expectations",
+    "cosmetic_vs_functional",
+    "septorhinoplasty",
+    "preservation_rhinoplasty",
+    "revision_rhinoplasty",
+    "preparation",
+    "pain",
+    "aftercare",
+    "risks",
+    "ent_conditions",
+    "deviated_septum",
+    "nasal_blockage",
+    "clinic_contact",
     "doctor_credentials",
 )
 
 
+def _answer(summary: str, detail: str) -> str:
+    return f"{summary.strip()}\n\n{detail.strip()}"
+
+
 STARTER_FAQS: tuple[StarterFaq, ...] = (
     StarterFaq(
-        slug="what_is_rhinoplasty",
-        category="rhinoplasty",
-        question="What is rhinoplasty?",
-        short_label="What is rhinoplasty?",
-        answer=(
-            "Rhinoplasty is a surgical procedure that can be used to change the shape or structure of the nose. "
-            "It may be performed for aesthetic concerns, functional concerns such as breathing difficulties, "
-            "or a combination of both."
+        slug="nose_shape",
+        category="top_questions",
+        question="Can I change the shape of my nose?",
+        short_label="Nose shape",
+        answer=_answer(
+            "Rhinoplasty may improve the shape or proportions of your nose. Dr. Jyotsna can explain what is realistic after examining your nose.",
+            "Nose surgery can address concerns such as a bump, crooked shape, width or nasal tip, depending on your anatomy. During consultation, you can explain what you would like to change and what you would prefer to keep. The doctor will examine your nose and discuss achievable options, possible limitations and recovery before any decision.",
         ),
-        keywords=(
-            "rhinoplasty",
-            "nose surgery",
-            "nose job",
-            "what is rhinoplasty",
-            "tell me about rhinoplasty",
-            "explain rhinoplasty",
-            "nose reshaping",
-        ),
+        keywords=("change the shape of my nose", "reshape my nose", "nose shape"),
         display_order=10,
-        follow_up_slugs=("cosmetic_vs_functional", "good_candidate", "expectations"),
+        follow_up_slugs=("what_is_rhinoplasty", "natural_results", "book_appointment"),
     ),
     StarterFaq(
-        slug="good_candidate",
-        category="candidacy",
-        question="Who is a good candidate?",
-        short_label="Who is a good candidate?",
-        answer=(
-            "Suitability for rhinoplasty depends on a person's health, nasal structure, and goals. "
-            "Those can only be judged during a consultation and an examination. "
-            "This is general information, not a decision about any one person."
+        slug="procedure_cost",
+        category="top_questions",
+        question="How much does a nose job cost?",
+        short_label="Nose job cost",
+        answer=_answer(
+            "The cost depends on the changes needed and the type of surgery. Our team can explain the next steps and arrange a consultation for a personalised estimate.",
+            "There is no single fixed price for every nose job because the work required is different for each patient. Surgery to change appearance, improve breathing or correct an earlier operation can involve different steps and costs. After an examination, the clinic can explain the proposed treatment and provide the applicable estimate. Please ask reception about the current consultation fee before booking.",
         ),
-        keywords=(
-            "good candidate",
-            "who is a good candidate",
-            "candidate for rhinoplasty",
-            "who can get rhinoplasty",
-            "suitable for rhinoplasty",
-            "eligibility for rhinoplasty",
-        ),
-        display_order=10,
-        follow_up_slugs=("expectations", "consultation", "what_is_rhinoplasty"),
-    ),
-    StarterFaq(
-        slug="why_rhinoplasty",
-        category="candidacy",
-        question="Why do people consider rhinoplasty?",
-        short_label="Why people consider it",
-        answer=(
-            "People consider rhinoplasty for reasons such as the shape of the nose, breathing concerns, "
-            "or a change after an injury. Whether it is appropriate is decided in consultation. "
-            "This is general information only."
-        ),
-        keywords=(
-            "why rhinoplasty",
-            "reasons for rhinoplasty",
-            "consider rhinoplasty",
-            "why do people get rhinoplasty",
-            "reasons for nose surgery",
-        ),
+        keywords=("how much does a nose job cost", "nose job cost", "cost of a nose job"),
         display_order=20,
-        follow_up_slugs=("good_candidate", "cosmetic_vs_functional", "consultation"),
+        follow_up_slugs=("consultation_cost", "rhinoplasty_price", "book_appointment"),
     ),
     StarterFaq(
-        slug="expectations",
-        category="candidacy",
-        question="What results can I reasonably expect?",
-        short_label="What to expect",
-        answer=(
-            "Healing and the final appearance vary from person to person. Rhinoplasty does not guarantee a "
-            "particular look, and swelling can take time to settle. What is realistic for one nose is discussed "
-            "during consultation, after an examination. This chat cannot predict an individual result."
+        slug="book_appointment",
+        category="top_questions",
+        question="How can I book an appointment with Dr. Jyotsna?",
+        short_label="Book appointment",
+        answer=_answer(
+            "Select Book Consultation below and share your details. The reception team can confirm an available appointment slot.",
+            "Use the Book Consultation option to share your name, contact number, concern and preferred day. The reception team will check the doctor's schedule and contact you to confirm a suitable slot. A request sent through the bot is not a confirmed appointment until the clinic replies. If your concern is urgent, seek timely medical care rather than waiting for a booking message.",
         ),
-        keywords=(
-            "what to expect",
-            "realistic expectations",
-            "what results",
-            "expected results",
-            "will it look natural",
-            "final result",
-            "how will it look",
-        ),
+        keywords=("book an appointment", "how do i book", "appointment with dr jyotsna", "book consultation"),
         display_order=30,
-        follow_up_slugs=("good_candidate", "recovery", "consultation"),
+        follow_up_slugs=("clinic_timings", "consultation_cost", "consultation"),
     ),
     StarterFaq(
-        slug="cosmetic_vs_functional",
-        category="cosmetic_functional",
-        question="What is the difference between cosmetic and functional rhinoplasty?",
-        short_label="Cosmetic or functional",
-        answer=(
-            "Cosmetic rhinoplasty focuses on the shape of the nose. Functional rhinoplasty focuses on breathing "
-            "or the internal structure. Some operations address both. Which approach is suitable is decided only "
-            "after an examination. This is general information, not a recommendation."
+        slug="clinic_location",
+        category="top_questions",
+        question="Where is your clinic located?",
+        short_label="Clinic location",
+        answer=_answer(
+            "Our clinic is listed at 1st Floor, Krishna Tower, above Sanman Hotel, Kapurbawdi, Thane West. Please confirm the location with reception before travelling.",
+            "The published location is in Kapurbawdi, Thane West, at Krishna Tower above Sanman Hotel. Please ask reception to verify the current address, entrance and any landmark before you travel. You can also request a map link and the latest clinic timings when confirming your appointment.",
         ),
-        keywords=(
-            "cosmetic versus functional",
-            "cosmetic or functional",
-            "cosmetic vs functional",
-            "cosmetic and functional",
-            "cosmetic and a functional",
-            "difference between cosmetic",
-            "functional rhinoplasty",
-            "cosmetic rhinoplasty",
-            "breathing and shape",
-        ),
-        display_order=10,
-        follow_up_slugs=("septorhinoplasty", "preservation_rhinoplasty", "consultation"),
+        keywords=("where is your clinic", "clinic location", "clinic address", "kapurbawdi", "thane west"),
+        display_order=40,
+        follow_up_slugs=("travel_directions", "clinic_timings", "book_appointment"),
     ),
     StarterFaq(
-        slug="septorhinoplasty",
-        category="cosmetic_functional",
-        question="What is septorhinoplasty?",
-        short_label="Septorhinoplasty",
-        answer=(
-            "Septorhinoplasty is surgery that may address the septum, the wall between the nostrils, together "
-            "with the shape of the nose. Whether it is appropriate is decided only after an examination. "
-            "This chat cannot say that someone needs it."
+        slug="breathing_and_shape",
+        category="top_questions",
+        question="Can a nose operation also improve breathing?",
+        short_label="Breathing too",
+        answer=_answer(
+            "Some nose surgeries can address breathing problems along with appearance. The doctor will examine the cause and advise if surgery may help.",
+            "Breathing difficulty may come from several causes, including a bent nasal septum, swollen tissue or allergies. Some people may need medicines or other treatment, while selected cases benefit from surgery. If both appearance and breathing concern you, mention both during consultation so the doctor can assess them together.",
         ),
-        keywords=(
-            "septorhinoplasty",
-            "what is septorhinoplasty",
-            "septo rhinoplasty",
-            "septum and rhinoplasty",
-        ),
-        display_order=20,
-        follow_up_slugs=("deviated_septum", "cosmetic_vs_functional", "consultation"),
+        keywords=("improve breathing", "nose operation breathing", "breathing and appearance"),
+        display_order=50,
+        follow_up_slugs=("blocked_nose", "what_is_rhinoplasty", "book_appointment"),
     ),
     StarterFaq(
-        slug="preservation_rhinoplasty",
-        category="preservation_revision",
-        question="What is preservation rhinoplasty?",
-        short_label="Preservation rhinoplasty",
-        answer=(
-            "Preservation rhinoplasty describes techniques that aim to keep selected parts of the nose while "
-            "changing shape or function. It is not one operation, and it is not suitable for every nose. "
-            "A surgeon can say whether it is an option only after an examination. This is general information."
+        slug="surgery_pain",
+        category="top_questions",
+        question="Is rhinoplasty painful?",
+        short_label="Surgery pain",
+        answer=_answer(
+            "Rhinoplasty is usually done with anaesthesia, so you should not feel pain during the operation. Swelling and discomfort afterward vary, and medicines may help.",
+            "Anaesthesia is used during surgery to prevent pain, and the team will explain the plan beforehand. Afterward, you may experience pressure, stuffiness, swelling or some discomfort as the nose heals. Prescribed medicines and careful aftercare can help, but pain levels vary. Contact the surgical team if pain is unexpectedly severe or worsening.",
         ),
-        keywords=(
-            "preservation rhinoplasty",
-            "what is preservation",
-            "preservation technique",
-            "preserve the nose",
-            "explain preservation rhinoplasty",
-        ),
-        display_order=10,
-        follow_up_slugs=("revision_rhinoplasty", "cosmetic_vs_functional", "consultation"),
-    ),
-    StarterFaq(
-        slug="revision_rhinoplasty",
-        category="preservation_revision",
-        question="What is revision rhinoplasty?",
-        short_label="Revision rhinoplasty",
-        answer=(
-            "Revision rhinoplasty means surgery on a nose that has already had an operation. It is often more "
-            "complex than a first operation. Timing and suitability depend on an examination of the nose and of "
-            "the earlier surgery. This chat cannot say whether revision surgery is appropriate."
-        ),
-        keywords=(
-            "revision rhinoplasty",
-            "what is revision",
-            "revision surgery",
-            "second nose surgery",
-            "redo rhinoplasty",
-            "previous nose surgery",
-            "nose surgery before",
-            "had rhinoplasty before",
-        ),
-        display_order=20,
-        follow_up_slugs=("consultation", "risks", "preservation_rhinoplasty"),
-    ),
-    StarterFaq(
-        slug="preparation",
-        category="preparation_recovery",
-        question="How should I prepare for rhinoplasty?",
-        short_label="How to prepare",
-        answer=(
-            "Preparation is explained during consultation. It can include a health review and the clinic's own "
-            "instructions for the days before surgery. Follow only the instructions the clinic gives you. "
-            "This chat cannot give a personal preparation plan or tell you which medicines to take or stop."
-        ),
-        keywords=(
-            "prepare for rhinoplasty",
-            "how should i prepare",
-            "preparation for surgery",
-            "before the surgery",
-            "before rhinoplasty",
-            "what to do before",
-        ),
-        display_order=10,
-        follow_up_slugs=("recovery", "consultation", "aftercare"),
+        keywords=("is rhinoplasty painful", "pain during rhinoplasty", "does nose surgery hurt"),
+        display_order=60,
+        follow_up_slugs=("recovery", "post_surgery_care", "surgery_risks"),
     ),
     StarterFaq(
         slug="recovery",
-        category="preparation_recovery",
-        question="What is recovery like?",
-        short_label="What is recovery like?",
-        answer=(
-            "Recovery after rhinoplasty varies from person to person. Swelling and congestion are commonly discussed "
-            "in general terms, and the surgeon explains what to expect after examining you. "
-            "This chat cannot predict an individual recovery."
+        category="top_questions",
+        question="How many days will I need to recover?",
+        short_label="Recovery time",
+        answer=_answer(
+            "Many patients resume light daily activities within about 1–2 weeks, but swelling may last much longer. Your recovery plan depends on the procedure.",
+            "Most patients need extra rest during the first week, when swelling, bruising and a blocked-nose feeling may be noticeable. Light routines are often possible after about 1–2 weeks, but strenuous exercise and any risk of bumping the nose may need to be avoided longer. Subtle swelling can take several months to settle, sometimes a year or more for the final appearance. Your surgeon will give you an individual recovery and follow-up plan.",
         ),
         keywords=(
-            "recovery like",
-            "rhinoplasty recovery",
-            "healing after",
-            "what is recovery",
+            "how many days will i need to recover",
+            "how long does it take to heal after a nose job",
             "recovery time",
-            "healing time",
-            "how long is recovery",
-            "how long does recovery",
-            "swelling after rhinoplasty",
-            "swelling last",
-            "how long will swelling",
-            "downtime after",
+            "downtime after rhinoplasty",
         ),
+        display_order=70,
+        follow_up_slugs=("final_result", "post_surgery_care", "hospital_stay"),
+    ),
+    StarterFaq(
+        slug="before_after",
+        category="top_questions",
+        question="Can I see before-and-after surgery photos?",
+        short_label="Before and after",
+        answer=_answer(
+            "You can ask the clinic about consented patient examples during consultation. Photos show possibilities, not a guaranteed result for every patient.",
+            "Before-and-after photos can help you understand the kinds of changes that may be possible. The clinic can show only patient images for which appropriate permission has been obtained. Lighting, angle and individual anatomy can make results look different, so photos should not be treated as a prediction of your own outcome. Discuss your goals directly with the doctor.",
+        ),
+        keywords=("before and after", "before-and-after photos", "surgery photos", "patient photos"),
+        display_order=80,
+        follow_up_slugs=("reel_result", "natural_results", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="doctor_experience",
+        category="top_questions",
+        question="Is Dr. Jyotsna experienced in rhinoplasty?",
+        short_label="Doctor experience",
+        answer=_answer(
+            "Dr. Jyotsna Jagtap is an ENT surgeon with over 25 years of experience and a special focus on cosmetic and functional nose surgery.",
+            "Dr. Jyotsna's published professional information describes ENT experience and a focus on functional and cosmetic nose surgery. For your particular concern, it is reasonable to ask about the proposed technique, risks and expected follow-up. The consultation is also a chance to understand whether your case needs additional tests or specialist input.",
+        ),
+        keywords=("is dr jyotsna experienced", "doctor experience", "rhinoplasty experience", "years of experience"),
+        display_order=90,
+        follow_up_slugs=("what_is_rhinoplasty", "consultation", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="online_consultation",
+        category="top_questions",
+        question="Can I consult the doctor online?",
+        short_label="Online consultation",
+        answer=_answer(
+            "Please share your city and concern. Our reception team can confirm whether an online consultation is available for your case.",
+            "Online consultation availability may depend on your concern and the doctor's schedule. A remote discussion may help review your goals, previous reports or next steps, but an in-person examination may still be needed to assess the nose or ears properly. Share your city and concern; reception can confirm the current booking options and fees.",
+        ),
+        keywords=("consult online", "online consultation", "video consultation", "remote consultation"),
+        display_order=100,
+        follow_up_slugs=("outstation", "book_appointment", "consultation"),
+    ),
+    StarterFaq(
+        slug="what_is_rhinoplasty",
+        category="rhinoplasty",
+        question="What exactly is rhinoplasty?",
+        short_label="What is rhinoplasty?",
+        answer=_answer(
+            "Rhinoplasty is surgery to change the shape of the nose and, in some cases, improve breathing. The treatment plan is different for each person.",
+            "Rhinoplasty can change features such as the bridge, tip or overall proportions of the nose. When breathing is also a concern, the surgeon may assess structures inside the nose as well. The operation is tailored to your anatomy and goals, and not everyone needs the same technique. A consultation is needed to discuss benefits, risks and realistic expectations.",
+        ),
+        keywords=(
+            "what is rhinoplasty",
+            "what exactly is rhinoplasty",
+            "tell me about nose surgery",
+            "tell me about rhinoplasty",
+            "explain rhinoplasty",
+        ),
+        display_order=10,
+        follow_up_slugs=("eligible", "natural_results", "breathing_and_shape"),
+    ),
+    StarterFaq(
+        slug="eligible",
+        category="rhinoplasty",
+        question="Am I a suitable candidate for nose surgery?",
+        short_label="Am I eligible?",
+        answer=_answer(
+            "Suitability depends on your age, health, nose structure and goals. A medical consultation is needed before any decision.",
+            "The doctor will consider whether facial growth is complete, your general health and your reasons for wanting surgery. Any breathing problems, previous injuries or operations also matter. During consultation, you can discuss your goals and learn whether surgery, another treatment or waiting would be more appropriate.",
+        ),
+        keywords=("suitable candidate", "eligible for nose surgery", "candidate for rhinoplasty"),
         display_order=20,
-        follow_up_slugs=("aftercare", "painful", "expectations"),
+        follow_up_slugs=("surgery_age", "consultation", "what_is_rhinoplasty"),
     ),
     StarterFaq(
-        slug="painful",
-        category="preparation_recovery",
-        question="Is rhinoplasty painful?",
-        short_label="Is rhinoplasty painful?",
-        answer=(
-            "Discomfort after rhinoplasty is something the surgeon discusses during consultation, including how it is "
-            "usually managed. It is different for each person. This chat cannot say how a procedure would feel for you."
+        slug="natural_results",
+        category="rhinoplasty",
+        question="Will my new nose look natural?",
+        short_label="Natural results",
+        answer=_answer(
+            "The aim is to plan changes that suit your face and needs. The final result varies, and no particular appearance can be guaranteed.",
+            "A natural-looking result generally means a shape that fits your facial features and remains balanced with the rest of your face. What is achievable depends on your nose structure, skin and healing. You can describe the changes you want while also discussing what you do not want changed. No surgeon can promise an exact final look.",
         ),
-        keywords=(
-            "is rhinoplasty painful",
-            "rhinoplasty hurt",
-            "does rhinoplasty hurt",
-            "pain after rhinoplasty",
-            "pain after surgery",
-            "does it hurt",
-            "is nose surgery painful",
-        ),
+        keywords=("look natural", "natural results", "natural looking nose"),
         display_order=30,
-        follow_up_slugs=("recovery", "risks"),
+        follow_up_slugs=("reel_result", "final_result", "what_is_rhinoplasty"),
     ),
     StarterFaq(
-        slug="aftercare",
-        category="preparation_recovery",
-        question="What does aftercare involve?",
-        short_label="Aftercare",
-        answer=(
-            "Aftercare instructions come from the surgical team. They can cover how to look after the nose, "
-            "limits on activity, and when to come back for review. Follow the written instructions you were given. "
-            "This chat cannot replace those instructions or judge how healing is going."
+        slug="closed_scars",
+        category="rhinoplasty",
+        question="Does closed rhinoplasty leave visible scars?",
+        short_label="Closed rhinoplasty",
+        answer=_answer(
+            "Closed rhinoplasty uses cuts inside the nostrils, so it usually leaves no external incision scar. Not every nose is suitable for this approach.",
+            "In a closed rhinoplasty, the incisions are made inside the nostrils, so there is usually no visible external incision line. However, swelling and healing still take time, and the technique cannot address every concern equally well. The doctor will decide whether closed or open surgery is more suitable after examining your nose.",
         ),
-        keywords=(
-            "aftercare",
-            "after care",
-            "post operative care",
-            "post op care",
-            "instructions after surgery",
-            "care after rhinoplasty",
-        ),
+        keywords=("visible scars", "closed rhinoplasty scars", "scarless rhinoplasty"),
         display_order=40,
-        follow_up_slugs=("recovery", "risks", "consultation"),
+        follow_up_slugs=("open_closed", "what_is_rhinoplasty", "consultation"),
     ),
     StarterFaq(
-        slug="risks",
-        category="preparation_recovery",
-        question="What are the risks?",
-        short_label="What are the risks?",
-        answer=(
-            "Every surgery has risks. For rhinoplasty, the surgeon reviews possible risks and complications during "
-            "consultation, after an examination. This chat cannot list personal risks or say that a procedure is safe for you."
+        slug="open_closed",
+        category="rhinoplasty",
+        question="What is the difference between open and closed rhinoplasty?",
+        short_label="Open or closed",
+        answer=_answer(
+            "Both reshape the nose. Closed surgery uses internal cuts, while open surgery adds a small cut between the nostrils; the surgeon chooses based on your needs.",
+            "Closed rhinoplasty uses cuts inside the nostrils, while an open approach also uses a small incision across the tissue between them. Both can be used to reshape nasal bone and cartilage, but they provide different surgical access. The choice depends on the complexity of correction, prior surgery and the surgeon's assessment, not simply on which sounds better.",
+        ),
+        keywords=("open and closed rhinoplasty", "difference between open and closed", "open rhinoplasty"),
+        display_order=50,
+        follow_up_slugs=("closed_scars", "what_is_rhinoplasty", "consultation"),
+    ),
+    StarterFaq(
+        slug="crooked_nose",
+        category="rhinoplasty",
+        question="Can surgery straighten my crooked nose?",
+        short_label="Crooked nose",
+        answer=_answer(
+            "Rhinoplasty may correct certain crooked or uneven noses. The doctor will examine the bone, cartilage and breathing before suggesting treatment.",
+            "A crooked nose may involve the outer bone, cartilage or the internal partition that helps separate the nostrils. Treatment may focus on appearance, breathing or both. The doctor will assess how much correction is feasible and explain that some asymmetry can remain after healing.",
+        ),
+        keywords=("crooked nose", "straighten my nose", "uneven nose"),
+        display_order=60,
+        follow_up_slugs=("breathing_and_shape", "revision_surgery", "consultation"),
+    ),
+    StarterFaq(
+        slug="nose_tip",
+        category="rhinoplasty",
+        question="Can only the tip of my nose be changed?",
+        short_label="Nose tip",
+        answer=_answer(
+            "In some cases, surgery can focus on the nasal tip. The doctor will check whether a limited change or a broader approach is better.",
+            "Some patients mainly want to change a drooping, rounded or uneven nasal tip. A tip-focused procedure may be possible, but the tip also needs to look balanced with the rest of the nose. The surgeon will examine the cartilage and skin before recommending the extent of treatment.",
+        ),
+        keywords=("nose tip", "change only the tip", "tip of my nose"),
+        display_order=70,
+        follow_up_slugs=("nose_shape", "natural_results", "consultation"),
+    ),
+    StarterFaq(
+        slug="nose_hump",
+        category="rhinoplasty",
+        question="Can the bump on my nose be reduced?",
+        short_label="Nose hump",
+        answer=_answer(
+            "A hump on the bridge can often be reduced with rhinoplasty. The doctor will discuss the shape that suits your face and what is achievable.",
+            "A visible bump can arise from nasal bone, cartilage or both. Reducing it may require reshaping the bridge while keeping the nose structurally supported. The right amount of change depends on your facial profile and breathing needs. The consultation can help set realistic expectations about the final contour.",
+        ),
+        keywords=("bump on my nose", "nose hump", "reduce the bump", "dorsal hump"),
+        display_order=80,
+        follow_up_slugs=("nose_shape", "natural_results", "consultation"),
+    ),
+    StarterFaq(
+        slug="wide_nose",
+        category="rhinoplasty",
+        question="Can rhinoplasty make a wide nose look narrower?",
+        short_label="Wide nose",
+        answer=_answer(
+            "Some nose-width concerns may be improved through surgery. The right method depends on your skin, bone and cartilage structure.",
+            "A wide appearance may come from the nasal bridge, tip or nostril base, and each area may need a different approach. Skin thickness and the underlying structure affect what can safely be changed. The goal is to discuss a balanced result rather than promise a particular narrow shape.",
+        ),
+        keywords=("wide nose", "narrower nose", "nose width"),
+        display_order=90,
+        follow_up_slugs=("nose_shape", "natural_results", "consultation"),
+    ),
+    StarterFaq(
+        slug="revision_surgery",
+        category="rhinoplasty",
+        question="Can I correct a nose surgery done earlier?",
+        short_label="Revision surgery",
+        answer=_answer(
+            "Revision rhinoplasty may help with breathing or appearance concerns after a previous operation. These cases can be more complex and need a careful review.",
+            "A second operation may be considered if you have persistent breathing problems, changes in shape or concerns about healing after previous surgery. Revision cases can be harder because scar tissue and altered structures may limit options. Bring your earlier surgery notes and photographs if available, and the doctor can explain whether further treatment is advisable.",
         ),
         keywords=(
-            "risks of rhinoplasty",
-            "rhinoplasty risks",
-            "what are the risks",
-            "complications of rhinoplasty",
-            "side effects of rhinoplasty",
-            "is rhinoplasty safe",
+            "correct a nose surgery done earlier",
+            "what happens in a revision nose surgery",
+            "revision rhinoplasty",
+            "second nose surgery",
         ),
+        display_order=100,
+        follow_up_slugs=("previous_surgeries", "consultation", "surgery_risks"),
+    ),
+    StarterFaq(
+        slug="surgery_age",
+        category="rhinoplasty",
+        question="What is the right age for rhinoplasty?",
+        short_label="Surgery age",
+        answer=_answer(
+            "Cosmetic rhinoplasty is generally considered after facial growth is complete. Medical needs and individual circumstances can affect timing.",
+            "For cosmetic changes, surgeons generally prefer to wait until the nose and facial bones have largely finished growing. The appropriate timing varies, particularly for teenagers, and a parent or guardian should be involved where relevant. Functional problems or injury-related concerns may require a different assessment. The doctor can advise based on individual circumstances.",
+        ),
+        keywords=("right age for rhinoplasty", "how old for nose surgery", "age for rhinoplasty"),
+        display_order=110,
+        follow_up_slugs=("eligible", "consultation", "what_is_rhinoplasty"),
+    ),
+    StarterFaq(
+        slug="hospital_stay",
+        category="rhinoplasty",
+        question="Will I need to stay in the hospital?",
+        short_label="Hospital stay",
+        answer=_answer(
+            "Some patients go home the same day while others need observation or an overnight stay. The clinic will explain what applies to your procedure.",
+            "Whether you leave on the same day depends on the procedure, anaesthesia, your health and how you recover immediately afterward. Some patients require extra monitoring or an overnight stay. Reception can confirm the planned admission process only after the surgical plan is decided. Arrange for an adult to accompany you home if advised.",
+        ),
+        keywords=("stay in the hospital", "hospital stay", "overnight stay", "go home the same day"),
+        display_order=120,
+        follow_up_slugs=("recovery", "post_surgery_care", "consultation"),
+    ),
+    StarterFaq(
+        slug="final_result",
+        category="rhinoplasty",
+        question="When will I see the final shape of my nose?",
+        short_label="Final result",
+        answer=_answer(
+            "You may notice changes after the initial swelling settles, but fine swelling and the final shape can continue improving over many months.",
+            "The initial change becomes easier to see after dressings are removed and swelling begins to reduce. The bridge may settle sooner than the nasal tip, where subtle swelling can remain for many months. Healing speed varies between patients, so early photos are not the final result. Keep follow-up appointments so the surgeon can monitor progress.",
+        ),
+        keywords=("final shape of my nose", "final result", "when will swelling go", "see the final nose"),
+        display_order=130,
+        follow_up_slugs=("recovery", "before_after", "natural_results"),
+    ),
+    StarterFaq(
+        slug="surgery_risks",
+        category="rhinoplasty",
+        question="Are there any risks with rhinoplasty?",
+        short_label="Surgery risks",
+        answer=_answer(
+            "All operations have risks, including bleeding, infection, breathing problems or an unsatisfactory result. The doctor will explain your individual risks.",
+            "Possible complications include bleeding, infection, breathing changes, asymmetry, poor wound healing and dissatisfaction with the appearance. Anaesthesia also carries risks that your care team will explain. The doctor should review factors specific to your health and the proposed procedure before you consent. Seek immediate medical care for severe breathing difficulty or heavy uncontrolled bleeding.",
+        ),
+        keywords=("risks with rhinoplasty", "rhinoplasty risks", "complications of nose surgery", "is rhinoplasty safe"),
+        display_order=140,
+        follow_up_slugs=("urgent_symptoms", "consultation", "recovery"),
+    ),
+    StarterFaq(
+        slug="post_surgery_care",
+        category="rhinoplasty",
+        question="What precautions are needed after nose surgery?",
+        short_label="After surgery",
+        answer=_answer(
+            "You may need to protect your nose, avoid strenuous activity and attend follow-ups. The exact precautions will be given by your surgical team.",
+            "You may be advised to sleep with your head raised, avoid pressure on the nose and follow instructions for cleaning or medication. Heavy exercise, contact sports, nose blowing or wearing certain glasses may need temporary restrictions. The specific rules and their duration depend on your procedure. Contact the clinic about new fever, worsening pain or unexpected bleeding.",
+        ),
+        keywords=("precautions after nose surgery", "aftercare", "what does aftercare involve", "care after rhinoplasty"),
+        display_order=150,
+        follow_up_slugs=("recovery", "surgery_pain", "hospital_stay"),
+    ),
+    StarterFaq(
+        slug="blocked_nose",
+        category="ent",
+        question="My nose is blocked often. Should I see an ENT doctor?",
+        short_label="Blocked nose",
+        answer=_answer(
+            "Frequent blockage can happen for several reasons, including allergies or a bent nasal partition. An ENT examination can identify the likely cause.",
+            "A blocked nose can be caused by allergies, infection, swollen nasal tissue or a bent internal partition. If blockage is frequent, affects sleep or mainly occurs on one side, an ENT review can help identify the reason. Treatment may involve medicines, allergy care or another approach based on the findings. Sudden severe breathing trouble needs urgent assessment.",
+        ),
+        keywords=("nose is blocked often", "blocked nose", "nasal blockage", "stuffy nose", "nasal congestion", "deviated septum"),
+        display_order=10,
+        follow_up_slugs=("sinusitis", "breathing_and_shape", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="sinusitis",
+        category="ent",
+        question="How do I know if I have sinusitis?",
+        short_label="Sinusitis",
+        answer=_answer(
+            "Sinus problems may cause congestion, facial pressure and nasal discharge. Symptoms can overlap with other conditions, so an examination is useful.",
+            "Sinus symptoms may include congestion, thick nasal discharge, reduced smell and pressure around the cheeks or forehead. Similar symptoms can also occur with colds or allergies, so symptoms alone do not confirm sinusitis. The doctor may examine your nose and decide whether tests are useful. Persistent, recurrent or worsening symptoms deserve assessment.",
+        ),
+        keywords=("do i have sinusitis", "sinus problem", "sinus symptoms", "facial pressure"),
+        display_order=20,
+        follow_up_slugs=("sinus_surgery", "blocked_nose", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="sinus_surgery",
+        category="ent",
+        question="Do all sinus problems need surgery?",
+        short_label="Sinus surgery",
+        answer=_answer(
+            "No. Many sinus conditions improve with medicines and other care. Surgery is considered only when appropriate after evaluation.",
+            "Many sinus problems are initially managed with medicines, nasal care or treatment of allergies when appropriate. Surgery may be discussed for selected ongoing or complicated conditions that do not respond to suitable treatment. An ENT examination helps identify what is causing your symptoms. Do not assume you need an operation based only on a scan or social media post.",
+        ),
+        keywords=("sinus surgery", "do all sinus problems need surgery", "sinus operation"),
+        display_order=30,
+        follow_up_slugs=("sinusitis", "consultation", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="ear_pain",
+        category="ent",
+        question="What should I do if I have ear pain?",
+        short_label="Ear pain",
+        answer=_answer(
+            "Ear pain may have several causes. Avoid putting objects or drops into the ear without advice, and arrange an examination if pain persists or is severe.",
+            "Ear pain may come from an ear infection, wax, jaw problems or even a throat issue. Avoid inserting cotton buds or putting unprescribed drops into the ear, especially if there is discharge. Arrange an ENT examination if pain continues, and seek urgent care for severe pain with swelling, fever, dizziness or facial weakness.",
+        ),
+        keywords=("ear pain", "pain in my ear", "earache"),
+        display_order=40,
+        follow_up_slugs=("ear_discharge", "hearing_loss", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="hearing_loss",
+        category="ent",
+        question="Can your clinic check reduced hearing?",
+        short_label="Hearing loss",
+        answer=_answer(
+            "An ENT assessment can help find the reason for reduced hearing and whether testing is needed. Sudden hearing loss needs urgent same-day medical assessment.",
+            "Hearing can decrease because of wax, infection, middle-ear problems or conditions affecting the inner ear. The doctor may examine your ears and recommend a hearing test when needed. If hearing drops suddenly—particularly in one ear—seek urgent medical evaluation the same day rather than waiting for a routine appointment.",
+        ),
+        keywords=("reduced hearing", "hearing loss", "hearing test", "sudden hearing loss"),
         display_order=50,
-        follow_up_slugs=("consultation", "recovery", "revision_rhinoplasty"),
+        follow_up_slugs=("ear_pain", "ear_discharge", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="ear_discharge",
+        category="ent",
+        question="Is discharge from the ear serious?",
+        short_label="Ear discharge",
+        answer=_answer(
+            "Ear discharge can be caused by an infection or other ear problems. Keep the ear dry and arrange medical assessment; severe symptoms need urgent care.",
+            "Discharge may be watery, thick or blood-stained and can have different causes, including infection or a damaged eardrum. Keep the ear dry and avoid self-cleaning or inserting drops without medical advice. An ENT doctor can examine the ear and decide on treatment. Seek urgent care if you also have severe pain, dizziness, fever or facial weakness.",
+        ),
+        keywords=("discharge from the ear", "ear discharge", "fluid from ear"),
+        display_order=60,
+        follow_up_slugs=("ear_pain", "hearing_loss", "urgent_symptoms"),
+    ),
+    StarterFaq(
+        slug="throat_infection",
+        category="ent",
+        question="I get repeated throat infections. What should I do?",
+        short_label="Throat infections",
+        answer=_answer(
+            "Repeated throat infections deserve an ENT review to identify triggers and possible treatments. Surgery is not necessary for everyone.",
+            "Repeated sore throats may relate to infections, tonsil problems, reflux or other causes. Keep a note of how often episodes occur, whether fever is present and any treatments already tried. An ENT doctor can examine your throat and advise whether further tests or changes in treatment are useful. Difficulty breathing or swallowing saliva needs urgent attention.",
+        ),
+        keywords=("repeated throat infections", "sore throat often", "throat infection"),
+        display_order=70,
+        follow_up_slugs=("tonsil_surgery", "book_appointment", "urgent_symptoms"),
+    ),
+    StarterFaq(
+        slug="tonsil_surgery",
+        category="ent",
+        question="When do tonsils need to be removed?",
+        short_label="Tonsil surgery",
+        answer=_answer(
+            "Tonsil surgery may be considered for repeated severe infections or certain breathing problems. The doctor will review symptoms and treatment history.",
+            "Removal of the tonsils is not recommended for every sore throat. It may be considered for frequent, well-documented severe infections or certain sleep-related breathing problems. The doctor will review your history, prior treatment and the possible benefits and risks. A consultation helps determine whether surgery is appropriate.",
+        ),
+        keywords=("tonsils removed", "tonsil surgery", "tonsillectomy"),
+        display_order=80,
+        follow_up_slugs=("throat_infection", "snoring", "consultation"),
+    ),
+    StarterFaq(
+        slug="snoring",
+        category="ent",
+        question="Can an ENT doctor help with snoring?",
+        short_label="Snoring",
+        answer=_answer(
+            "Yes. Snoring may relate to the nose or throat, and sometimes sleep apnoea. Assessment helps decide whether testing or treatment is needed.",
+            "Snoring can happen because of nasal blockage, throat anatomy or sleeping position, but sometimes it is linked to obstructive sleep apnoea. Warning signs can include pauses in breathing during sleep, choking awakenings or marked daytime sleepiness. An ENT assessment may lead to further sleep-related testing or treatment. Mention these symptoms when booking.",
+        ),
+        keywords=("help with snoring", "snoring problem", "sleep apnoea", "sleep apnea"),
+        display_order=90,
+        follow_up_slugs=("blocked_nose", "tonsil_surgery", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="child_ent",
+        category="ent",
+        question="Do you see children for ENT problems?",
+        short_label="Children ENT",
+        answer=_answer(
+            "Please share your child’s age and symptoms. Reception can confirm the appropriate appointment and whether the doctor sees that concern.",
+            "Children can experience common ENT concerns such as ear pain, repeated infections, nasal blockage and hearing problems. The suitable doctor, appointment type and any age restrictions should be confirmed with reception. Please share the child's age, symptoms and how long they have been present. Serious breathing trouble or unusual drowsiness requires emergency care.",
+        ),
+        keywords=("see children", "child ent", "pediatric ent", "my child ear"),
+        display_order=100,
+        follow_up_slugs=("ear_pain", "book_appointment", "urgent_symptoms"),
+    ),
+    StarterFaq(
+        slug="consultation_cost",
+        category="pricing",
+        question="What is the consultation fee?",
+        short_label="Consultation fee",
+        answer=_answer(
+            "The consultation fee should be confirmed by reception when you book, as rates may change. [CLINIC TO CONFIRM CURRENT FEE]",
+            "Consultation charges can differ by appointment type and may be updated by the clinic. Reception should confirm the current fee before your slot is finalized. If any additional tests or procedures are recommended, ask whether they are billed separately. [CLINIC TO CONFIRM CURRENT FEE AND POLICY]",
+        ),
+        keywords=("consultation fee", "consultation cost", "cost of consultation", "how much is a consultation"),
+        display_order=10,
+        follow_up_slugs=("procedure_cost", "book_appointment", "consultation"),
+    ),
+    StarterFaq(
+        slug="rhinoplasty_price",
+        category="pricing",
+        question="Can you share a rhinoplasty price range?",
+        short_label="Price range",
+        answer=_answer(
+            "Costs vary with the type and complexity of surgery, anaesthesia and hospital needs. [CLINIC TO APPROVE PRICE RANGE OR QUOTE POLICY]",
+            "The estimate may be affected by whether treatment is cosmetic, functional or a revision operation. Hospital, anaesthesia and test requirements can also change the overall bill. The clinic should provide an approved range or individualized estimate only after assessing your case. [CLINIC TO APPROVE PRICE RANGE OR QUOTE POLICY]",
+        ),
+        keywords=("rhinoplasty price range", "share a rhinoplasty price", "price range for rhinoplasty"),
+        display_order=20,
+        follow_up_slugs=("procedure_cost", "surgery_estimate", "consultation_cost"),
+    ),
+    StarterFaq(
+        slug="surgery_estimate",
+        category="pricing",
+        question="What is included in the surgery estimate?",
+        short_label="Surgery estimate",
+        answer=_answer(
+            "Please request a written estimate showing surgeon, hospital, anaesthesia, tests and follow-up charges, plus possible additional costs. [CLINIC TO CONFIRM]",
+            "A written estimate helps you understand which items are included and which may be billed separately. Ask specifically about surgeon and anaesthesia charges, hospital stay, medicines, investigations and follow-up visits. It is also helpful to ask how unforeseen extra treatment would be handled. [CLINIC TO CONFIRM STANDARD ESTIMATE ITEMS]",
+        ),
+        keywords=("included in the surgery estimate", "what is included in the cost", "surgery estimate"),
+        display_order=30,
+        follow_up_slugs=("rhinoplasty_price", "payment_options", "procedure_cost"),
+    ),
+    StarterFaq(
+        slug="payment_options",
+        category="pricing",
+        question="Do you accept UPI, cards or instalments?",
+        short_label="Payment options",
+        answer=_answer(
+            "Payment methods and instalment options must be checked with reception before booking. [CLINIC TO CONFIRM METHODS AND TERMS]",
+            "The clinic should confirm available payment methods before you visit or pay a deposit. If instalments, deposits or refunds are offered, request the conditions in writing. Do not send payment to an unverified number or link. [CLINIC TO CONFIRM ACCEPTED METHODS, DEPOSIT AND REFUND TERMS]",
+        ),
+        keywords=("upi cards or instalments", "payment options", "instalments", "do you accept cards"),
+        display_order=40,
+        follow_up_slugs=("surgery_estimate", "consultation_cost", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="insurance_cover",
+        category="pricing",
+        question="Will insurance cover my nose or ENT surgery?",
+        short_label="Insurance cover",
+        answer=_answer(
+            "Insurance may cover some medically necessary procedures, but cosmetic changes are often excluded. Coverage depends on your policy and insurer approval.",
+            "Insurance coverage often depends on whether a procedure is medically necessary and what your policy specifically includes. Cosmetic changes are frequently excluded even when breathing-related procedures may qualify. Ask the insurer about pre-authorisation, network rules and required documents. Final approval is determined by the insurer, not by the chatbot.",
+        ),
+        keywords=("insurance cover", "will insurance cover", "health insurance surgery"),
+        display_order=50,
+        follow_up_slugs=("procedure_cost", "surgery_estimate", "consultation"),
+    ),
+    StarterFaq(
+        slug="available_slots",
+        category="consultation",
+        question="What appointment slots are available?",
+        short_label="Appointment slots",
+        answer=_answer(
+            "Share your preferred day and time using Book Consultation below. Our team will check the doctor’s schedule and confirm availability.",
+            "Share your preferred date, time window and whether you need an ENT or rhinoplasty consultation. Reception will compare your preference with the doctor's schedule and contact you with an available slot. The appointment is confirmed only after the clinic acknowledges it. For urgent symptoms, do not wait for a routine appointment.",
+        ),
+        keywords=("appointment slots", "available slots", "what times are available"),
+        display_order=10,
+        follow_up_slugs=("book_appointment", "clinic_timings", "consultation"),
+    ),
+    StarterFaq(
+        slug="clinic_timings",
+        category="consultation",
+        question="What are the clinic opening hours?",
+        short_label="Clinic timings",
+        answer=_answer(
+            "Please confirm the latest OPD hours with reception before visiting. [CLINIC TO CONFIRM DAYS, HOURS AND HOLIDAYS]",
+            "OPD hours may change on holidays, during operations or because of the doctor's schedule. Reception should provide the latest opening days and hours before you travel. If you are coming from outside Thane, request confirmation again close to your visit. [CLINIC TO CONFIRM CURRENT HOURS AND HOLIDAY POLICY]",
+        ),
+        keywords=("clinic opening hours", "clinic timings", "clinic hours", "what are your hours"),
+        display_order=20,
+        follow_up_slugs=("book_appointment", "clinic_location", "travel_directions"),
+    ),
+    StarterFaq(
+        slug="what_to_bring",
+        category="consultation",
+        question="What should I carry for my appointment?",
+        short_label="What to bring",
+        answer=_answer(
+            "Bring earlier prescriptions, test reports, scans, surgery records and a list of medicines if you have them. Photos of your concern may also help explain your goals.",
+            "Bring any earlier prescriptions, reports, scans, allergy information and a list of medicines you currently take. For nose surgery enquiries, previous operation records or photographs may be especially useful. You can also write down your main questions so you remember to ask them. The clinic can advise if anything additional is required.",
+        ),
+        keywords=("what should i carry", "what to bring", "documents for appointment"),
+        display_order=30,
+        follow_up_slugs=("consultation", "book_appointment", "previous_surgeries"),
     ),
     StarterFaq(
         slug="consultation",
         category="consultation",
-        question="What happens during consultation?",
-        short_label="How consultation works",
-        answer=(
-            "A consultation is a visit to discuss concerns, examine the nose or ENT area, and talk through options. "
-            "The surgeon decides what is suitable only after that assessment. "
-            "This chat cannot say whether a procedure is right for someone."
+        question="What happens during the first consultation?",
+        short_label="First consultation",
+        answer=_answer(
+            "The doctor usually asks about your concern, examines the relevant area and discusses possible next steps. Tests or follow-up may be advised if needed.",
+            "The doctor will first listen to your symptoms or the change you are considering. After an examination, you may be advised about treatment options, expected benefits, limitations and whether tests are needed. A first visit does not mean you must choose surgery. You should feel comfortable asking about recovery, risks and the likely costs.",
         ),
-        keywords=(
-            "during consultation",
-            "consultation work",
-            "how consultation",
-            "what happens during consultation",
-            "first visit",
-            "what happens at consultation",
-        ),
-        display_order=10,
-        follow_up_slugs=("book_appointment", "consultation_cost", "what_is_rhinoplasty"),
-    ),
-    StarterFaq(
-        slug="consultation_cost",
-        category="costs",
-        question="What does a consultation cost?",
-        short_label="Consultation cost",
-        answer="",
-        keywords=(
-            "consultation cost",
-            "consultation fee",
-            "cost of consultation",
-            "how much is a consultation",
-            "consultation price",
-        ),
-        display_order=10,
-        follow_up_slugs=("procedure_cost", "consultation", "book_appointment"),
-    ),
-    StarterFaq(
-        slug="procedure_cost",
-        category="costs",
-        question="What does rhinoplasty cost?",
-        short_label="Procedure cost",
-        answer="",
-        keywords=(
-            "rhinoplasty cost",
-            "procedure cost",
-            "cost of rhinoplasty",
-            "price of rhinoplasty",
-            "how much does rhinoplasty cost",
-            "nose job cost",
-            "surgery fees",
-        ),
-        display_order=20,
-        follow_up_slugs=("consultation_cost", "consultation", "book_appointment"),
-    ),
-    StarterFaq(
-        slug="ent_conditions",
-        category="ent",
-        question="What ENT conditions do you treat?",
-        short_label="ENT treatments",
-        answer=(
-            "The clinic provides ear, nose, and throat care, including concerns such as nasal blockage, sinus symptoms, "
-            "ear and hearing problems, throat symptoms, allergy symptoms, and balance symptoms such as vertigo. "
-            "A message cannot tell you which condition you have or which treatment you need. "
-            "A consultation is the right next step for a personal concern."
-        ),
-        keywords=(
-            "ent treatments",
-            "ent treatment",
-            "ear nose throat",
-            "ent conditions",
-            "what do you treat",
-            "sinus symptoms",
-            "hearing problem",
-            "vertigo",
-            "allergy symptoms",
-            "throat symptoms",
-            "pediatric ent",
-        ),
-        display_order=10,
-        follow_up_slugs=("deviated_septum", "nasal_blockage", "book_appointment"),
-    ),
-    StarterFaq(
-        slug="deviated_septum",
-        category="ent",
-        question="What is a deviated septum?",
-        short_label="Deviated septum",
-        answer=(
-            "A deviated septum means the wall between the nostrils sits more to one side. Some people notice blockage, "
-            "and others have no symptoms. Only an examination can tell whether the septum is deviated."
-        ),
-        keywords=("deviated septum", "what is a deviated septum", "septum deviation"),
-        display_order=20,
-        follow_up_slugs=("nasal_blockage", "septorhinoplasty", "ent_conditions"),
-    ),
-    StarterFaq(
-        slug="nasal_blockage",
-        category="ent",
-        question="What causes nasal blockage?",
-        short_label="Nasal blockage",
-        answer=(
-            "Nasal blockage can have many causes, such as a cold, allergy, swelling, or the shape of the inside of the nose. "
-            "This chat cannot tell you the cause. A clinician can examine you and advise."
-        ),
-        keywords=(
-            "nasal blockage",
-            "blocked nose",
-            "nasal congestion",
-            "stuffy nose",
-            "what causes nasal blockage",
-            "why is the nose blocked",
-        ),
-        display_order=30,
-        follow_up_slugs=("deviated_septum", "ent_conditions", "book_appointment"),
-    ),
-    StarterFaq(
-        slug="book_appointment",
-        category="appointments",
-        question="How do I book an appointment?",
-        short_label="Book an appointment",
-        answer=(
-            "To request an appointment, reply here with a preferred day and time, or call the clinic. "
-            "The team confirms every appointment. This chat cannot reserve a slot on its own."
-        ),
-        keywords=(
-            "book an appointment",
-            "how do i book",
-            "make an appointment",
-            "booking an appointment",
-            "how to book",
-            "request an appointment",
-            "schedule a visit",
-        ),
-        display_order=10,
-        follow_up_slugs=("clinic_timings", "clinic_contact", "consultation"),
-    ),
-    StarterFaq(
-        slug="clinic_location",
-        category="clinic",
-        question="Where is the clinic?",
-        short_label="Where is the clinic?",
-        answer="",
-        keywords=("where is the clinic", "clinic address", "clinic location", "directions to the clinic", "where are you located"),
-        display_order=10,
-        follow_up_slugs=("clinic_timings", "clinic_contact"),
-    ),
-    StarterFaq(
-        slug="clinic_timings",
-        category="clinic",
-        question="What are the clinic timings?",
-        short_label="Clinic timings",
-        answer="",
-        keywords=("clinic timings", "clinic hours", "opening hours", "what are your hours", "what are the clinic hours"),
-        display_order=20,
-        follow_up_slugs=("book_appointment", "clinic_contact"),
-    ),
-    StarterFaq(
-        slug="clinic_contact",
-        category="clinic",
-        question="How can I contact the clinic?",
-        short_label="Contact the clinic",
-        answer="",
-        keywords=("contact the clinic", "phone number", "how can i contact", "call the clinic", "email address"),
-        display_order=30,
-        follow_up_slugs=("book_appointment", "clinic_location"),
-    ),
-    StarterFaq(
-        slug="doctor_credentials",
-        category="clinic",
-        question="What are the doctor's qualifications?",
-        short_label="Doctor qualifications",
-        answer="",
-        keywords=(
-            "doctor qualifications",
-            "doctor's qualifications",
-            "credentials",
-            "medical registration",
-            "how qualified is the doctor",
-        ),
+        keywords=("first consultation", "what happens during consultation", "during consultation", "first visit"),
         display_order=40,
-        follow_up_slugs=("consultation", "clinic_contact"),
+        follow_up_slugs=("what_to_bring", "book_appointment", "what_is_rhinoplasty"),
+    ),
+    StarterFaq(
+        slug="travel_directions",
+        category="consultation",
+        question="How do I reach the clinic?",
+        short_label="How to reach",
+        answer=_answer(
+            "The published address is 1st Floor, Krishna Tower, above Sanman Hotel, Kapurbawdi, Thane West. Confirm the address and directions before visiting.",
+            "The published address is Krishna Tower in Kapurbawdi, Thane West, above Sanman Hotel. Before leaving, ask reception for the current map pin, landmark and parking or public-transport advice if available. Confirm your appointment and clinic hours at the same time. [CLINIC TO CONFIRM ADDRESS AND DIRECTIONS]",
+        ),
+        keywords=("how do i reach the clinic", "directions to the clinic", "how to reach"),
+        display_order=50,
+        follow_up_slugs=("clinic_location", "clinic_timings", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="family_member",
+        category="consultation",
+        question="Can a family member come with me?",
+        short_label="Family member",
+        answer=_answer(
+            "You may request to bring a family member for support. Reception can confirm any current visitor limits or consultation-room rules.",
+            "A family member can often help you remember information and support decision-making during a consultation. You may ask reception whether someone can accompany you into the consultation room. The clinic may have visitor limits or different rules for examination areas. For a child, a parent or guardian should generally attend.",
+        ),
+        keywords=("family member come with me", "bring someone", "attendant", "visitor"),
+        display_order=60,
+        follow_up_slugs=("consultation", "child_ent", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="reel_result",
+        category="special",
+        question="Can I get the same nose as the person in your Reel?",
+        short_label="Reel result",
+        answer=_answer(
+            "You can share what you like about the result, but every face and nose is different. The doctor can discuss changes that may suit you personally.",
+            "A Reel may show a result you like, but your starting nose shape, skin and facial features are unique. You can tell the doctor which features appeal to you rather than request an exact copy. During consultation, the doctor can explain realistic options and any limits. Individual results and healing cannot be guaranteed.",
+        ),
+        keywords=("same nose as the reel", "instagram reel", "same result as the video"),
+        display_order=10,
+        follow_up_slugs=("natural_results", "before_after", "consultation"),
+    ),
+    StarterFaq(
+        slug="outstation",
+        category="special",
+        question="I live outside Thane. Can I plan surgery here?",
+        short_label="Outstation patient",
+        answer=_answer(
+            "Yes, you can enquire from another city. Share where you live so the team can explain consultation, travel and follow-up planning.",
+            "Patients travelling from another city may need to plan more than one visit for assessment, surgery and follow-up. Ask whether any preliminary discussion can be done remotely and when in-person examination is necessary. If surgery is advised, the team can explain the likely local stay and review schedule. Do not book travel based on an unconfirmed surgical date.",
+        ),
+        keywords=("outside thane", "outstation patient", "another city", "plan surgery from another city"),
+        display_order=20,
+        follow_up_slugs=("online_consultation", "hospital_stay", "book_appointment"),
+    ),
+    StarterFaq(
+        slug="previous_surgeries",
+        category="special",
+        question="I have had two nose surgeries. Can the doctor help?",
+        short_label="Previous surgeries",
+        answer=_answer(
+            "The doctor can assess complex revision concerns, but treatment depends on the condition of your nose. Please bring previous surgery records if available.",
+            "After multiple operations, the nose may have scar tissue or limited remaining cartilage, which can make additional correction more complex. The doctor needs to understand your current breathing or appearance concerns and review previous operation details if available. Further surgery is not always advisable or able to achieve every requested change. A specialist assessment is the next step.",
+        ),
+        keywords=("two nose surgeries", "previous surgeries", "multiple nose operations", "operated twice"),
+        display_order=30,
+        follow_up_slugs=("revision_surgery", "what_to_bring", "consultation"),
+    ),
+    StarterFaq(
+        slug="urgent_symptoms",
+        category="special",
+        question="What if I have severe bleeding or trouble breathing?",
+        short_label="Urgent symptoms",
+        answer=_answer(
+            "Heavy uncontrolled bleeding, serious breathing difficulty or other emergency symptoms need urgent medical help. Please go to the nearest emergency department; do not wait for a chatbot reply.",
+            "If you have heavy bleeding that does not stop, major difficulty breathing, fainting or rapidly worsening symptoms, seek emergency care immediately. Call local emergency services or go to the nearest emergency department; do not wait for a WhatsApp reply. The bot cannot diagnose or manage an emergency. A routine consultation can be arranged later if appropriate.",
+        ),
+        keywords=("severe bleeding", "trouble breathing emergency", "emergency symptoms"),
+        display_order=40,
+        follow_up_slugs=("surgery_risks", "book_appointment", "ear_pain"),
     ),
 )
 
 
 CATEGORY_LABELS = {
+    "top_questions": "Top questions",
     "rhinoplasty": "Rhinoplasty",
+    "ent": "ENT",
+    "pricing": "Pricing",
+    "consultation": "Consultation",
+    "special": "Special questions",
     "candidacy": "Candidacy",
     "cosmetic_functional": "Shape and breathing",
     "preservation_revision": "Preservation & revision",
     "preparation_recovery": "Recovery and aftercare",
     "costs": "Costs",
-    "consultation": "Consultation",
-    "ent": "ENT",
     "clinic": "Clinic",
     "appointments": "Appointments",
 }
 
 CATEGORY_ORDER = (
+    "top_questions",
     "rhinoplasty",
+    "ent",
+    "pricing",
+    "consultation",
+    "special",
     "candidacy",
     "cosmetic_functional",
     "preservation_revision",
     "preparation_recovery",
     "costs",
-    "consultation",
-    "ent",
     "clinic",
     "appointments",
 )

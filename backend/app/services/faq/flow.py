@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.services.faq.content import CATEGORY_LABELS, CATEGORY_ORDER
-from app.services.faq.matching import FaqEntry, Match, decide, is_patient_ready
+from app.services.faq.matching import FaqEntry, Match, decide, formatted_answer, is_patient_ready
 
 WELCOME_TEXT = (
     "Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋\n\n"
@@ -124,7 +124,7 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
         return _turn(
             match,
             [
-                OutPart(body=faq.answer.strip()),
+                OutPart(body=formatted_answer(faq)),
                 _follow_up(faq, by_slug),
             ],
             auto_resolved=True,
@@ -176,7 +176,7 @@ def patient_ready(faqs: list[FaqEntry]) -> list[FaqEntry]:
 
 def preview_faq(faq: FaqEntry, faqs: list[FaqEntry]) -> list[OutPart]:
     by_slug = {item.slug: item for item in patient_ready(faqs)}
-    return [OutPart(body=(faq.answer or "").strip() or "(No answer saved yet)"), _follow_up(faq, by_slug)]
+    return [OutPart(body=formatted_answer(faq) or "(No answer saved yet)"), _follow_up(faq, by_slug)]
 
 
 PERSONAL_HANDOFF = (

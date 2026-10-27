@@ -165,7 +165,11 @@ export type FaqItem = {
   category: string;
   question: string;
   short_label: string;
+  summary: string;
+  read_more: string;
   answer: string;
+  verification_required: boolean;
+  verification_resolved: boolean;
   keywords: string[];
   display_order: number;
   active: boolean;
@@ -193,14 +197,17 @@ export type FaqTestResult = {
 };
 
 export const FAQ_CATEGORIES = [
+  ["top_questions", "Top questions"],
   ["rhinoplasty", "Rhinoplasty"],
+  ["ent", "ENT"],
+  ["pricing", "Pricing"],
+  ["consultation", "Consultation"],
+  ["special", "Special questions"],
   ["candidacy", "Candidacy and expectations"],
   ["cosmetic_functional", "Cosmetic and functional"],
   ["preservation_revision", "Preservation and revision"],
   ["preparation_recovery", "Preparation, recovery, and aftercare"],
   ["costs", "Consultation and procedure costs"],
-  ["consultation", "Consultation"],
-  ["ent", "General ENT"],
   ["clinic", "Location, hours, and contact"],
   ["appointments", "Booking"],
 ] as const;

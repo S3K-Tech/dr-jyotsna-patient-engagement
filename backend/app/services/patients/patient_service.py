@@ -383,43 +383,139 @@ def patient_filter_options(db: Session) -> dict:
     }
 
 
+def _clean_text(value: str | None) -> str:
+    return " ".join((value or "").split())
+
+
+def _display_name(name: str | None, given_name: str | None, surname: str | None) -> str:
+    """One stored name. Given name and surname win when either was sent; age never becomes a birth date."""
+    given = _clean_text(given_name)
+    family = _clean_text(surname)
+    if given or family:
+        if not given:
+            raise PatientError("Given name is required.", 422)
+        if not any(char.isalpha() for char in given):
+            raise PatientError("Enter the patient's given name using letters.", 422)
+        display = _clean_text(f"{given} {family}")
+    else:
+        display = _clean_text(name)
+    if not display:
+        raise PatientError("Given name is required.", 422)
+    if not any(char.isalpha() for char in display):
+        raise PatientError("Enter the patient's name using letters.", 422)
+    if len(display) > 255:
+        raise PatientError("Name is too long.", 422)
+    return display
+
+
+def _name_key(name: str) -> str:
+    return " ".join(name.casefold().split())
+
+
+def _optional_text(value: str | None, *, label: str, limit: int) -> str | None:
+    cleaned = _clean_text(value) or None
+    if cleaned is not None and len(cleaned) > limit:
+        raise PatientError(f"{label} is too long.", 422)
+    return cleaned
+
+
 def create_patient(
     db: Session,
     *,
-    name: str,
+    name: str | None,
     phone_number: str,
     email: str | None,
     segment_slugs: list[str],
     opt_in: bool,
     consent_source: str | None,
     actor_id: str | None,
+    given_name: str | None = None,
+    surname: str | None = None,
+    age: int | None = None,
+    gender: str | None = None,
+    address: str | None = None,
+    city: str | None = None,
+    confirm_shared_phone: bool = False,
 ) -> Patient:
+    """Add one person. The same name on the same phone is refused. A different person needs confirmation.
+
+    Confirmation adds a household member and leaves the number's WhatsApp contact in place.
+    Nothing is merged, and WhatsApp consent is written only when opt_in is true.
+    """
+    display = _display_name(name, given_name, surname)
     phone = normalize_phone(phone_number)
-    if patients_on_phone(db, phone):
-        raise PatientError("A patient with this phone number already exists.", 409)
-    if not opt_in:
-        raise PatientError("WhatsApp consent is required to add a patient.")
-    if not consent_source or not consent_source.strip():
-        raise PatientError("Record where WhatsApp consent was collected.")
+    if gender is not None and gender not in GENDERS:
+        raise PatientError("Gender must be female, male, transgender, or other.", 422)
+    if age is not None and not 0 <= age <= MAX_AGE:
+        raise PatientError(f"Age must be between 0 and {MAX_AGE}.", 422)
+    address = (address or "").strip() or None
+    if address is not None and len(address) > 1000:
+        raise PatientError("Address is too long.", 422)
+    city = _optional_text(city, label="City", limit=120)
+    source = _clean_text(consent_source) or None
+    if opt_in and not source:
+        raise PatientError("Record where WhatsApp consent was collected.", 422)
+
+    existing = patients_on_phone(db, phone)
+    key = _name_key(display)
+    same = next((item for item in existing if _name_key(item.name) == key), None)
+    if same is not None:
+        raise PatientError(
+            "This patient is already in the list. Open their record instead of adding them again.",
+            409,
+            code="duplicate_patient",
+            extra={"patient_id": same.id},
+        )
+    if existing and not confirm_shared_phone:
+        has_contact = any(item.is_primary_contact for item in existing)
+        raise PatientError(
+            f"{len(existing)} other patient{'s already use' if len(existing) != 1 else ' already uses'} this phone number. "
+            "Confirm that this patient shares it. They will be a household member on that number: "
+            "WhatsApp conversations and campaigns stay with the number's WhatsApp contact.",
+            409,
+            code="shared_phone",
+            extra={"patients_on_phone": len(existing), "has_whatsapp_contact": has_contact},
+        )
+    if opt_in:
+        holders = [
+            item
+            for item in existing
+            if (row := whatsapp_opt_in(item)) is not None and row.opted_out_at is not None
+        ]
+        if holders:
+            raise PatientError(
+                f"This phone number opted out on another patient record ({holders[0].name}). "
+                "Add this patient without WhatsApp consent, or record a re-subscription on that record first.",
+                409,
+                code="phone_opted_out_elsewhere",
+                extra={"patient_id": holders[0].id},
+            )
+
     patient = Patient(
-        name=name.strip(),
+        name=display,
         phone_number=phone,
         email=email,
+        gender=gender,
+        age=age,
+        age_recorded_on=utcnow().date() if age is not None else None,
+        address=address,
+        city=city,
         status=PatientStatus.active.value,
-        is_primary_contact=True,
+        is_primary_contact=not existing,
         source=PatientSource.manual.value,
     )
     db.add(patient)
     db.flush()
     _set_segments(db, patient, segment_slugs)
-    record_opt_in(db, patient, consent_source.strip(), actor_id)
+    if opt_in and source:
+        record_opt_in(db, patient, source, actor_id)
     write_audit(
         db,
         action="patient.created",
         entity_type="patient",
         entity_id=patient.id,
         actor_id=actor_id,
-        details={"opt_in": True},
+        details={"opt_in": bool(opt_in), "household_member": bool(existing)},
     )
     db.commit()
     db.refresh(patient)

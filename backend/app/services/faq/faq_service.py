@@ -7,8 +7,8 @@ import re
 from sqlalchemy.orm import Session
 
 from app.models.faq import Faq
-from app.services.faq.content import STARTER_FAQS
-from app.services.faq.matching import is_placeholder_answer
+from app.services.faq.content import RETIRED_STARTER_SLUGS, STARTER_FAQS
+from app.services.faq.matching import formatted_answer, is_placeholder_answer, verification_pending
 
 
 class FaqError(Exception):
@@ -28,17 +28,23 @@ def get_faq(db: Session, faq_id: str) -> Faq | None:
 def create_faq(db: Session, data: dict) -> Faq:
     slug = _unique_slug(db, data["question"])
     follow_ups = _clean_follow_ups(db, data.get("follow_up_slugs") or [], slug)
-    answer = (data.get("answer") or "").strip()
+    summary, read_more, answer = _sections(data, "")
     approved = data.get("approved")
     if approved is None:
         approved = not is_placeholder_answer(answer)
+    if approved and data.get("verification_required"):
+        raise FaqError("Clinic verification is still required before this answer can be approved.")
     _check_approvable(answer, approved)
     faq = Faq(
         slug=slug,
         category=data["category"],
         question=data["question"].strip(),
         short_label=_short_label(data.get("short_label") or "", data["question"]),
+        summary=summary,
+        read_more=read_more,
         answer=answer,
+        verification_required=bool(data.get("verification_required", False)),
+        verification_resolved=False,
         keywords=_keywords(data.get("keywords") or []),
         display_order=int(data.get("display_order") or 0),
         active=bool(data.get("active", True)),
@@ -58,8 +64,11 @@ def update_faq(db: Session, faq: Faq, data: dict) -> Faq:
         faq.question = data["question"].strip()
     if "short_label" in data and data["short_label"] is not None:
         faq.short_label = _short_label(data["short_label"], faq.question)
-    if "answer" in data and data["answer"] is not None:
-        faq.answer = data["answer"].strip()
+    if any(key in data and data[key] is not None for key in ("summary", "read_more", "answer")):
+        summary, read_more, answer = _sections(data, faq)
+        faq.summary = summary
+        faq.read_more = read_more
+        faq.answer = answer
     if "keywords" in data and data["keywords"] is not None:
         faq.keywords = _keywords(data["keywords"])
     if "display_order" in data and data["display_order"] is not None:
@@ -68,10 +77,17 @@ def update_faq(db: Session, faq: Faq, data: dict) -> Faq:
         faq.active = bool(data["active"])
     if "follow_up_slugs" in data and data["follow_up_slugs"] is not None:
         faq.follow_up_slugs = _clean_follow_ups(db, data["follow_up_slugs"], faq.slug)
+    pending_before = verification_pending(faq)
+    if data.get("verification_resolved") is not None:
+        faq.verification_resolved = bool(data["verification_resolved"])
+        if faq.verification_resolved:
+            faq.needs_review = True
+    if data.get("approved") is True and pending_before:
+        raise FaqError("Clinic verification is still required before this answer can be approved.")
     if data.get("approved") is not None:
-        _check_approvable(faq.answer, bool(data["approved"]))
+        _check_approvable(formatted_answer(faq), bool(data["approved"]))
         faq.needs_review = not data["approved"]
-    if is_placeholder_answer(faq.answer):
+    if is_placeholder_answer(formatted_answer(faq)) or verification_pending(faq):
         faq.needs_review = True
     db.commit()
     db.refresh(faq)
@@ -113,7 +129,11 @@ def seed_faqs(db: Session) -> None:
                 category=starter.category,
                 question=starter.question,
                 short_label=starter.short_label,
+                summary=starter.summary,
+                read_more=starter.read_more,
                 answer=starter.answer,
+                verification_required=starter.verification_required,
+                verification_resolved=False,
                 keywords=list(starter.keywords),
                 display_order=starter.display_order,
                 active=starter.active,
@@ -121,7 +141,59 @@ def seed_faqs(db: Session) -> None:
                 needs_review=starter.needs_review or is_placeholder_answer(starter.answer),
             )
         )
+    current = {starter.slug for starter in STARTER_FAQS}
+    for row in db.query(Faq).all():
+        if row.slug in current or row.slug not in RETIRED_STARTER_SLUGS:
+            continue
+        if row.needs_review:
+            row.active = False
     db.commit()
+
+
+def backfill_faq_sections(connection) -> None:
+    """Copy summary and read-more only when the stored answer still equals the starter text.
+
+    Edited answers are left unchanged. Verification-required slugs get the flag
+    without changing their approval state or their text.
+    """
+    from sqlalchemy.orm import Session
+
+    db = Session(bind=connection)
+    by_slug = {starter.slug: starter for starter in STARTER_FAQS}
+    for row in db.query(Faq).all():
+        starter = by_slug.get(row.slug)
+        if starter is None:
+            continue
+        if (row.answer or "").strip() == starter.answer.strip():
+            row.summary = starter.summary
+            row.read_more = starter.read_more
+        if starter.verification_required:
+            row.verification_required = True
+    db.flush()
+
+
+def _sections(data: dict, current) -> tuple[str, str, str]:
+    """Keep summary and read-more when the request sends them. Never split a legacy answer."""
+    if current == "":
+        summary = (data.get("summary") or "").strip()
+        read_more = (data.get("read_more") or "").strip()
+        legacy = (data.get("answer") or "").strip()
+    else:
+        summary = (data["summary"] if data.get("summary") is not None else current.summary or "").strip()
+        read_more = (data["read_more"] if data.get("read_more") is not None else current.read_more or "").strip()
+        legacy = (data["answer"] if data.get("answer") is not None else current.answer or "").strip()
+        if "summary" not in data and "read_more" not in data and data.get("answer") is not None:
+            return "", "", legacy
+    if summary or read_more:
+        return summary, read_more, formatted_answer(_SectionText(summary, read_more, legacy))
+    return summary, read_more, legacy
+
+
+class _SectionText:
+    def __init__(self, summary: str, read_more: str, answer: str) -> None:
+        self.summary = summary
+        self.read_more = read_more
+        self.answer = answer
 
 
 def _check_approvable(answer: str, approved: bool) -> None:
@@ -171,11 +243,14 @@ def _refresh_unedited_starter(existing: Faq, starter) -> None:
     if existing.question.strip() != starter.question.strip():
         return
     draft = existing.answer.strip()
-    if draft and draft != starter.answer.strip() and not is_placeholder_answer(draft):
+    if draft and draft != starter.answer.strip():
         return
     existing.category = starter.category
     existing.short_label = starter.short_label
-    existing.answer = "" if is_placeholder_answer(starter.answer) else starter.answer
+    existing.summary = starter.summary
+    existing.read_more = starter.read_more
+    existing.answer = starter.answer
+    existing.verification_required = starter.verification_required
     existing.keywords = list(starter.keywords)
     existing.display_order = starter.display_order
     existing.follow_up_slugs = list(starter.follow_up_slugs)

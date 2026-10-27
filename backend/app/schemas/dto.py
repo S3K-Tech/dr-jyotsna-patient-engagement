@@ -53,12 +53,41 @@ class OptInRead(BaseModel):
 
 
 class PatientCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
-    phone_number: str = Field(min_length=8, max_length=20)
+    """A person added by staff. Consent is stored only when opt_in is explicitly true.
+
+    `name` remains for existing callers. The clinic form sends given_name and surname,
+    which are stored together in the single name column. Age is never turned into a date of birth.
+    """
+
+    name: str | None = Field(default=None, max_length=255)
+    given_name: str | None = Field(default=None, max_length=120)
+    surname: str | None = Field(default=None, max_length=120)
+    phone_number: str = Field(min_length=8, max_length=32)
     email: str | None = None
+    age: int | None = Field(default=None, ge=0, le=130)
+    gender: str | None = Field(default=None, max_length=16)
+    address: str | None = Field(default=None, max_length=1000)
+    city: str | None = Field(default=None, max_length=120)
     segment_slugs: list[str] = []
-    opt_in: bool = True
-    consent_source: str = Field(min_length=1, max_length=120)
+    opt_in: bool = False
+    consent_source: str | None = Field(default=None, max_length=120)
+    confirm_shared_phone: bool = False
+
+    @field_validator("name", "given_name", "surname", "city", "consent_source")
+    @classmethod
+    def strip_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.split())
+        return cleaned or None
+
+    @field_validator("address")
+    @classmethod
+    def strip_address(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("email")
     @classmethod
@@ -67,22 +96,48 @@ class PatientCreate(BaseModel):
             return None
         return _email(value)
 
-    @field_validator("consent_source")
+    @field_validator("gender")
     @classmethod
-    def clean_consent_source(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("consent_source is required")
+    def clean_gender(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip().lower()
+        if cleaned not in {"female", "male", "transgender", "other"}:
+            raise ValueError("Gender must be female, male, transgender, or other.")
         return cleaned
 
-    @model_validator(mode="after")
-    def consent_is_required(self):
-        if not self.opt_in:
-            raise ValueError("WhatsApp consent is required to add a patient")
+    @field_validator("segment_slugs")
+    @classmethod
+    def known_segments(cls, value: list[str]) -> list[str]:
         allowed = {item.value for item in AudienceType if item != AudienceType.all_opted_in}
-        unknown = [slug for slug in self.segment_slugs if slug not in allowed]
-        if unknown:
+        if any(slug not in allowed for slug in value):
             raise ValueError("Segments must be communication preferences, not medical conditions")
+        return value
+
+    @model_validator(mode="after")
+    def name_and_consent(self):
+        given = self.given_name or ""
+        family = self.surname or ""
+        if given or family:
+            if not given:
+                raise ValueError("Given name is required.")
+            if not any(char.isalpha() for char in given):
+                raise ValueError("Enter the patient's given name using letters.")
+            display = " ".join(part for part in (given, family) if part)
+        else:
+            display = self.name or ""
+        if not display:
+            raise ValueError("Given name is required.")
+        if not any(char.isalpha() for char in display):
+            raise ValueError("Enter the patient's name using letters.")
+        if len(display) > 255:
+            raise ValueError("Name is too long.")
+        if self.opt_in:
+            if not self.consent_source:
+                raise ValueError("Record where WhatsApp consent was collected.")
+        else:
+            # A source without an explicit yes must not be stored as consent.
+            self.consent_source = None
         return self
 
 
@@ -485,6 +540,8 @@ class FaqWrite(BaseModel):
     category: FaqCategory
     question: str = Field(min_length=3, max_length=255)
     short_label: str = Field(default="", max_length=24)
+    summary: str = Field(default="", max_length=2000)
+    read_more: str = Field(default="", max_length=4000)
     answer: str = Field(default="", max_length=4000)
     keywords: list[str] = []
     display_order: int = 0
@@ -497,7 +554,10 @@ class FaqUpdate(BaseModel):
     category: FaqCategory | None = None
     question: str | None = Field(default=None, min_length=3, max_length=255)
     short_label: str | None = Field(default=None, max_length=24)
+    summary: str | None = Field(default=None, max_length=2000)
+    read_more: str | None = Field(default=None, max_length=4000)
     answer: str | None = Field(default=None, max_length=4000)
+    verification_resolved: bool | None = None
     keywords: list[str] | None = None
     display_order: int | None = None
     active: bool | None = None
@@ -511,7 +571,11 @@ class FaqRead(BaseModel):
     category: str
     question: str
     short_label: str
+    summary: str = ""
+    read_more: str = ""
     answer: str
+    verification_required: bool = False
+    verification_resolved: bool = False
     keywords: list[str]
     display_order: int
     active: bool

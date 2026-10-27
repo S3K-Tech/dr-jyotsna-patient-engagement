@@ -20,7 +20,7 @@ def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str)
     response = client.post(
         "/api/patients",
         headers=headers,
-        json={"name": name, "phone_number": phone, "consent_source": "Front desk"},
+        json={"name": name, "phone_number": phone, "opt_in": True, "consent_source": "Front desk"},
     )
     assert response.status_code == 201, response.text
     return response.json()

@@ -27,7 +27,7 @@ class FaqEntry(Protocol):
 MatchKind = Literal["faq", "menu", "ask", "no_match", "clarify", "handoff", "personal", "emergency"]
 
 _PLACEHOLDER = re.compile(
-    r"(_{3,}|still needs? to be added|\bplaceholder\b|\bTBD\b|\bTODO\b|\[add\b)",
+    r"(_{3,}|still needs? to be added|\bplaceholder\b|\bTBD\b|\bTODO\b|\[add\b|\[CLINIC TO\b)",
     re.IGNORECASE,
 )
 
@@ -71,20 +71,40 @@ _STOP = {
 }
 
 
+def formatted_answer(faq: FaqEntry) -> str:
+    """WhatsApp text. Separate summary and read-more win; otherwise the stored answer is used."""
+    summary = (getattr(faq, "summary", None) or "").strip()
+    read_more = (getattr(faq, "read_more", None) or "").strip()
+    if summary and read_more:
+        return f"{summary}\n\n{read_more}"
+    if summary or read_more:
+        return summary or read_more
+    return (getattr(faq, "answer", None) or "").strip()
+
+
 def is_placeholder_answer(answer: str | None) -> bool:
     text = (answer or "").strip()
     return not text or _PLACEHOLDER.search(text) is not None
 
 
+def verification_pending(faq: FaqEntry) -> bool:
+    return bool(getattr(faq, "verification_required", False)) and not bool(getattr(faq, "verification_resolved", False))
+
+
 def is_patient_ready(faq: FaqEntry) -> bool:
-    """Only active, approved FAQs with a real saved answer may be shown to patients."""
-    return bool(faq.active) and not faq.needs_review and not is_placeholder_answer(faq.answer)
+    """Only active, approved, verified FAQs with a real saved answer may be shown to patients."""
+    return (
+        bool(faq.active)
+        and not faq.needs_review
+        and not verification_pending(faq)
+        and not is_placeholder_answer(formatted_answer(faq))
+    )
 
 
 def answer_status(faq: FaqEntry) -> str:
-    if is_placeholder_answer(faq.answer):
+    if is_placeholder_answer(formatted_answer(faq)):
         return "needs_answer"
-    if faq.needs_review:
+    if faq.needs_review or verification_pending(faq):
         return "needs_review"
     return "approved"
 
@@ -321,8 +341,22 @@ def _withheld_if_stronger(normalized: str, faqs: list[FaqEntry], ready: list[Faq
     )
 
 
+_COST_CATEGORIES = {"costs", "pricing"}
+_COST_SLUGS = {
+    "consultation_cost",
+    "procedure_cost",
+    "rhinoplasty_price",
+    "surgery_estimate",
+    "payment_options",
+}
+
+
+def _is_cost_faq(faq: FaqEntry) -> bool:
+    return faq.category in _COST_CATEGORIES or faq.slug in _COST_SLUGS
+
+
 def _withheld_topic(faq: FaqEntry) -> str:
-    if faq.category == "costs" or faq.slug in {"consultation_cost", "procedure_cost"}:
+    if _is_cost_faq(faq):
         return "cost"
     if faq.slug == "doctor_credentials":
         return "credentials"
@@ -332,7 +366,7 @@ def _withheld_topic(faq: FaqEntry) -> str:
 
 
 def _cost_match(raw: str, normalized: str, faqs: list[FaqEntry], ready: list[FaqEntry]) -> Match:
-    cost_ready = [faq for faq in ready if faq.category == "costs"]
+    cost_ready = [faq for faq in ready if _is_cost_faq(faq)]
     hit = _confident_faq(normalized, cost_ready)
     if hit is not None and hit.kind == "faq":
         return hit
@@ -351,6 +385,8 @@ def _cost_slug(raw: str, faqs: list[FaqEntry]) -> str | None:
     text = (raw or "").lower()
     if "consult" in text and "consultation_cost" in slugs:
         return "consultation_cost"
+    if re.search(r"price range|rhinoplasty price", text) and "rhinoplasty_price" in slugs:
+        return "rhinoplasty_price"
     if "procedure_cost" in slugs and re.search(r"procedure|surgery|operation|rhinoplasty|nose", text):
         return "procedure_cost"
     return None

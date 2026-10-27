@@ -171,16 +171,23 @@ def post_patient(
         patient = create_patient(
             db,
             name=body.name,
+            given_name=body.given_name,
+            surname=body.surname,
             phone_number=body.phone_number,
             email=body.email,
+            age=body.age,
+            gender=body.gender,
+            address=body.address,
+            city=body.city,
             segment_slugs=body.segment_slugs,
             opt_in=body.opt_in,
             consent_source=body.consent_source,
+            confirm_shared_phone=body.confirm_shared_phone,
             actor_id=user.id,
         )
     except (PatientError, PhoneNumberError) as exc:
-        status = getattr(exc, "status_code", 400)
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
+        db.rollback()
+        raise _error(exc) from exc
     return _read(db, _load(db, patient.id))
 
 

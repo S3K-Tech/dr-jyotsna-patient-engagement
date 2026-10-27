@@ -17,7 +17,7 @@ from app.schemas.dto import (
 )
 from app.services.faq.faq_service import FaqError, create_faq, delete_faq, get_faq, list_faqs, reorder_faqs, update_faq
 from app.services.faq.flow import OutPart, patient_ready, plan_turn, preview_faq, welcome_parts
-from app.services.faq.matching import answer_status, is_patient_ready
+from app.services.faq.matching import answer_status, formatted_answer, is_patient_ready
 
 router = APIRouter()
 
@@ -41,7 +41,11 @@ def _read(row: Faq) -> FaqRead:
         category=row.category,
         question=row.question,
         short_label=row.short_label or "",
-        answer=row.answer,
+        summary=row.summary or "",
+        read_more=row.read_more or "",
+        answer=formatted_answer(row),
+        verification_required=bool(row.verification_required),
+        verification_resolved=bool(row.verification_resolved),
         keywords=list(row.keywords or []),
         display_order=row.display_order,
         active=row.active,

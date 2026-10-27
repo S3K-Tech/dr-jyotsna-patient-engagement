@@ -4,8 +4,16 @@ import { LoadingRow, PageHeader } from "../components/Layout";
 import { PatientFiltersPopover } from "../components/PatientFiltersPopover";
 import { useAuth } from "../hooks/useAuth";
 import {
+  createPatientPayload,
+  EMPTY_CREATE_FORM,
+  validateCreatePatient,
+  type CreatePatientErrors,
+  type CreatePatientForm,
+} from "../lib/patientCreate";
+import {
   activeChips,
   apiParams,
+  EMPTY_FILTERS,
   filtersFromParams,
   filtersToParams,
   genderLabel,
@@ -13,7 +21,8 @@ import {
   pageRange,
   type PatientFilters,
 } from "../lib/patientFilters";
-import { api } from "../services/api";
+import { GENDER_OPTIONS } from "../lib/patientEdit";
+import { api, errorDetail } from "../services/api";
 import type { Patient, PatientFilterOptions } from "../types";
 
 const COLUMNS = 5;
@@ -31,6 +40,7 @@ export function PatientsPage() {
   const [total, setTotal] = useState(0);
   const [options, setOptions] = useState<PatientFilterOptions | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
@@ -78,10 +88,11 @@ export function PatientsPage() {
         action={
           <div className="flex gap-2">
             {admin?.role === "admin" && <Link className="secondary" to="/patients/import">Import patients</Link>}
-            <button className="primary" onClick={() => setOpen(true)} type="button">Add patient</button>
+            <button className="primary" onClick={() => { setNotice(""); setOpen(true); }} type="button">Add patient</button>
           </div>
         }
       />
+      {notice && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-950" role="status">{notice}</p>}
       {error && <p className="mb-4 text-clay">{error}</p>}
       <div className="mb-3 flex flex-wrap items-start gap-3">
         <form
@@ -176,7 +187,18 @@ export function PatientsPage() {
           </button>
         </nav>
       )}
-      {open && <CreatePatient onClose={() => { setOpen(false); setReload((value) => value + 1); }} />}
+      {open && (
+        <CreatePatient
+          onClose={() => setOpen(false)}
+          onCreated={(patient) => {
+            setOpen(false);
+            setNotice(`${patient.name} was added.`);
+            setSearchDraft(patient.phone_number);
+            setParams(filtersToParams(EMPTY_FILTERS, patient.phone_number, 1));
+            setReload((value) => value + 1);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -189,88 +211,183 @@ const CONSENT_SOURCES = [
   "Other",
 ] as const;
 
-export function CreatePatient({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [email, setEmail] = useState("");
-  const [source, setSource] = useState("");
+type SharedPhone = { patients_on_phone: number; has_whatsapp_contact: boolean; message: string };
+
+export function CreatePatient({ onClose, onCreated }: { onClose: () => void; onCreated: (patient: Patient) => void }) {
+  const [form, setForm] = useState<CreatePatientForm>(EMPTY_CREATE_FORM);
+  const [errors, setErrors] = useState<CreatePatientErrors>({});
   const [error, setError] = useState("");
-  const [nameError, setNameError] = useState("");
-  const [phoneError, setPhoneError] = useState("");
-  const [sourceError, setSourceError] = useState("");
+  const [sharedPhone, setSharedPhone] = useState<SharedPhone | null>(null);
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
+
+  function set<K extends keyof CreatePatientForm>(key: K, value: CreatePatientForm[K]) {
+    const resetsShare = key === "phone" || key === "givenName" || key === "surname";
+    if (resetsShare) setSharedPhone(null);
+    setForm((current) => ({
+      ...current,
+      [key]: value,
+      ...(resetsShare ? { confirmSharedPhone: false } : {}),
+    }));
+    if (key === "givenName" || key === "surname" || key === "phone" || key === "age" || key === "email" || key === "address" || key === "city" || key === "optIn" || key === "consentSource") {
+      setErrors((current) => ({ ...current, [key]: undefined, ...(key === "optIn" && value !== "yes" ? { consentSource: undefined } : {}) }));
+    }
+  }
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     if (lock.current) return;
-    const nextName = name.trim() ? "" : "Enter the patient's name.";
-    const nextPhone = phone.trim() ? "" : "Enter a phone number.";
-    const nextSource = source.trim() ? "" : "Select where WhatsApp consent was collected.";
-    setNameError(nextName);
-    setPhoneError(nextPhone);
-    setSourceError(nextSource);
-    if (nextName || nextPhone || nextSource) return;
+    const found = validateCreatePatient(form);
+    setErrors(found);
+    setError("");
+    if (Object.keys(found).length > 0) return;
+    if (sharedPhone && !form.confirmSharedPhone) {
+      setError("Confirm that this patient shares the phone number, or enter a different number.");
+      return;
+    }
     lock.current = true;
     setSaving(true);
-    setError("");
     try {
-      await api("/api/patients", {
+      const saved = await api<Patient>("/api/patients", {
         method: "POST",
-        body: JSON.stringify({
-          name,
-          phone_number: phone,
-          email: email || null,
-          opt_in: true,
-          consent_source: source,
-        }),
+        body: JSON.stringify(createPatientPayload(form)),
       });
-      onClose();
+      setForm(EMPTY_CREATE_FORM);
+      onCreated(saved);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save patient");
+      const detail = errorDetail(err, "The patient could not be saved.");
+      if (detail.code === "shared_phone") {
+        setSharedPhone({
+          patients_on_phone: Number(detail.patients_on_phone ?? 0),
+          has_whatsapp_contact: Boolean(detail.has_whatsapp_contact),
+          message: detail.message,
+        });
+        setError("");
+      } else {
+        setError(detail.message);
+      }
+    } finally {
       lock.current = false;
       setSaving(false);
     }
   }
 
+  const field = (key: keyof CreatePatientErrors) => ({
+    "aria-invalid": Boolean(errors[key]),
+    "aria-describedby": errors[key] ? `add-${key}-error` : undefined,
+  });
+  const fieldError = (key: keyof CreatePatientErrors) =>
+    errors[key] ? <p id={`add-${key}-error`} className="mt-1 text-xs text-clay">{errors[key]}</p> : null;
+
   return (
-    <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4">
-      <form className="panel max-h-[90vh] w-full max-w-lg space-y-3 overflow-auto p-6" noValidate onSubmit={onSubmit}>
-        <h2 className="font-display text-3xl">Add patient</h2>
-        <div className="rounded-xl border border-line bg-paper px-3 py-2 text-sm text-ink/80">
-          <p>WhatsApp consent is required to add a patient.</p>
-          <p>Add only patients who have already agreed to receive WhatsApp messages.</p>
+    <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4" onClick={() => !saving && onClose()}>
+      <form
+        className="panel max-h-[90vh] w-full max-w-lg space-y-4 overflow-auto p-6 text-sm"
+        noValidate
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-patient-title"
+        onClick={(event) => event.stopPropagation()}
+        onSubmit={onSubmit}
+      >
+        <h2 id="add-patient-title" className="font-display text-3xl">Add patient</h2>
+        <p className="text-ink/70">Fields marked * are required. Age is stored as entered and is not turned into a date of birth.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="font-medium">Given name *</span>
+            <input className="mt-1" value={form.givenName} maxLength={120} autoComplete="given-name" onChange={(event) => set("givenName", event.target.value)} {...field("givenName")} />
+            {fieldError("givenName")}
+          </label>
+          <label className="block">
+            <span className="font-medium">Surname (optional)</span>
+            <input className="mt-1" value={form.surname} maxLength={120} autoComplete="family-name" onChange={(event) => set("surname", event.target.value)} {...field("surname")} />
+            {fieldError("surname")}
+          </label>
         </div>
-        <div>
-          <input placeholder="Name" value={name} aria-invalid={Boolean(nameError)} onChange={(event) => { setName(event.target.value); setNameError(""); }} />
-          {nameError && <p className="mt-1 text-xs text-clay">{nameError}</p>}
+        <label className="block">
+          <span className="font-medium">Phone number *</span>
+          <input className="mt-1" inputMode="tel" value={form.phone} autoComplete="tel" onChange={(event) => set("phone", event.target.value)} {...field("phone")} />
+          {fieldError("phone")}
+        </label>
+        {sharedPhone && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+            <p>{sharedPhone.message}</p>
+            <p className="mt-1">This does not merge the two records. The existing WhatsApp contact for this number stays the contact.</p>
+            <label className="mt-2 flex items-start gap-2">
+              <input
+                className="mt-0.5 w-auto"
+                type="checkbox"
+                checked={form.confirmSharedPhone}
+                onChange={(event) => set("confirmSharedPhone", event.target.checked)}
+              />
+              <span>This is a different person who shares this number with {sharedPhone.patients_on_phone} other patient{sharedPhone.patients_on_phone === 1 ? "" : "s"}.</span>
+            </label>
+          </div>
+        )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block">
+            <span className="font-medium">Age (optional)</span>
+            <input className="mt-1" inputMode="numeric" value={form.age} onChange={(event) => set("age", event.target.value)} {...field("age")} />
+            {fieldError("age")}
+            <span className="mt-1 block text-xs text-ink/60">Years, as of today.</span>
+          </label>
+          <label className="block">
+            <span className="font-medium">Gender (optional)</span>
+            <select className={`mt-1 ${form.gender ? "is-set" : ""}`} value={form.gender} onChange={(event) => set("gender", event.target.value)}>
+              <option value="">Not recorded</option>
+              {GENDER_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
         </div>
-        <div>
-          <input placeholder="Phone" value={phone} aria-invalid={Boolean(phoneError)} onChange={(event) => { setPhone(event.target.value); setPhoneError(""); }} />
-          {phoneError && <p className="mt-1 text-xs text-clay">{phoneError}</p>}
-        </div>
-        <input placeholder="Email (optional)" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
-        <div>
-          <select
-            className={source ? "is-set" : ""}
-            value={source}
-            aria-invalid={Boolean(sourceError)}
-            aria-label="Where was WhatsApp consent collected?"
-            onChange={(event) => {
-              setSource(event.target.value);
-              setSourceError("");
-            }}
-          >
-            <option value="">Where was consent collected?</option>
-            {CONSENT_SOURCES.map((item) => (
-              <option key={item} value={item}>{item}</option>
-            ))}
-          </select>
-          {sourceError && <p className="mt-1 text-xs text-clay">{sourceError}</p>}
-        </div>
+        <label className="block">
+          <span className="font-medium">Full address (optional)</span>
+          <textarea className="mt-1" rows={2} value={form.address} maxLength={1000} onChange={(event) => set("address", event.target.value)} {...field("address")} />
+          {fieldError("address")}
+        </label>
+        <label className="block">
+          <span className="font-medium">City (optional)</span>
+          <input className="mt-1" value={form.city} maxLength={120} onChange={(event) => set("city", event.target.value)} {...field("city")} />
+          {fieldError("city")}
+        </label>
+        <label className="block">
+          <span className="font-medium">Email (optional)</span>
+          <input className="mt-1" type="email" value={form.email} maxLength={255} onChange={(event) => set("email", event.target.value)} {...field("email")} />
+          {fieldError("email")}
+        </label>
+        <fieldset className="space-y-2 rounded-xl border border-line bg-paper px-3 py-3">
+          <legend className="px-1 font-medium">WhatsApp consent *</legend>
+          <p className="text-ink/70">Record consent only when the patient has agreed. Choosing No does not opt them out and does not send a message.</p>
+          <label className="flex items-start gap-2">
+            <input className="mt-0.5 w-auto" type="radio" name="whatsapp-consent" checked={form.optIn === "yes"} onChange={() => set("optIn", "yes")} />
+            <span>Yes — the patient has agreed to WhatsApp messages</span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input className="mt-0.5 w-auto" type="radio" name="whatsapp-consent" checked={form.optIn === "no"} onChange={() => set("optIn", "no")} />
+            <span>No — consent has not been given</span>
+          </label>
+          {fieldError("optIn")}
+          {form.optIn === "yes" && (
+            <div>
+              <label className="mt-2 block font-medium" htmlFor="consent-source">Where was consent collected? *</label>
+              <select
+                id="consent-source"
+                className={`mt-1 ${form.consentSource ? "is-set" : ""}`}
+                value={form.consentSource}
+                onChange={(event) => set("consentSource", event.target.value)}
+                {...field("consentSource")}
+              >
+                <option value="">Select a source</option>
+                {CONSENT_SOURCES.map((item) => (
+                  <option key={item} value={item}>{item}</option>
+                ))}
+              </select>
+              {fieldError("consentSource")}
+            </div>
+          )}
+        </fieldset>
         {error && <p className="text-sm text-clay" role="alert">{error}</p>}
         <div className="flex gap-2">
-          <button className="primary" type="submit" disabled={saving} aria-busy={saving}>{saving ? "Saving…" : "Save"}</button>
+          <button className="primary" type="submit" disabled={saving} aria-busy={saving}>{saving ? "Saving…" : "Save patient"}</button>
           <button className="secondary" type="button" onClick={onClose} disabled={saving}>Cancel</button>
         </div>
       </form>

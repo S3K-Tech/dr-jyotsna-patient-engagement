@@ -7,7 +7,10 @@ const emptyForm = {
   category: "rhinoplasty",
   question: "",
   short_label: "",
+  summary: "",
+  read_more: "",
   answer: "",
+  verification_resolved: false,
   keywords: "",
   follow_up_slugs: [] as string[],
   active: true,
@@ -191,10 +194,22 @@ export function FaqPage() {
                           <span className="rounded-full bg-stone-100 px-2 py-1 text-stone-700">{labelFor(FAQ_CATEGORIES, item.category)}</span>
                         </div>
                         <h3 className="mt-2 font-medium">{item.question}</h3>
-                        {item.answer.trim() ? (
+                        {item.summary.trim() || item.read_more.trim() ? (
+                          <div className="mt-1 space-y-2 text-sm text-ink/70">
+                            {item.summary.trim() && (
+                              <p className="whitespace-pre-wrap"><span className="font-medium text-ink">Summary. </span>{item.summary}</p>
+                            )}
+                            {item.read_more.trim() && (
+                              <p className="whitespace-pre-wrap"><span className="font-medium text-ink">Read more. </span>{item.read_more}</p>
+                            )}
+                          </div>
+                        ) : item.answer.trim() ? (
                           <p className="mt-1 whitespace-pre-wrap text-sm text-ink/70">{item.answer}</p>
                         ) : (
                           <p className="mt-1 text-sm italic text-rose-800">No answer yet.</p>
+                        )}
+                        {item.verification_required && !item.verification_resolved && (
+                          <p className="mt-1 text-xs text-amber-900">Clinic verification is still required.</p>
                         )}
                         <p className={`mt-2 text-xs ${item.shown_to_patients ? "text-emerald-800" : "text-ink/60"}`}>
                           {item.shown_to_patients ? "Shown on WhatsApp" : reason}
@@ -210,8 +225,13 @@ export function FaqPage() {
                             Edit
                           </button>
                         )}
+                        {item.verification_required && !item.verification_resolved && (
+                          <button className="secondary" type="button" disabled={rowBusy} onClick={() => patch(item, { verification_resolved: true }, "verify")}>
+                            {pending[`${item.id}:verify`] ? "Saving…" : "Mark verified"}
+                          </button>
+                        )}
                         {item.answer_status === "needs_review" && (
-                          <button className="primary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:approve`])} onClick={() => patch(item, { approved: true }, "approve")}>
+                          <button className="primary" type="button" disabled={rowBusy || (item.verification_required && !item.verification_resolved)} aria-busy={Boolean(pending[`${item.id}:approve`])} onClick={() => patch(item, { approved: true }, "approve")}>
                             {pending[`${item.id}:approve`] ? "Approving…" : "Approve"}
                           </button>
                         )}
@@ -361,7 +381,10 @@ function FaqForm({
     category: initial?.category ?? "rhinoplasty",
     question: initial?.question ?? "",
     short_label: initial?.short_label ?? "",
+    summary: initial?.summary ?? "",
+    read_more: initial?.read_more ?? "",
     answer: initial?.answer ?? "",
+    verification_resolved: initial?.verification_resolved ?? false,
     keywords: initial?.keywords.join(", ") ?? "",
     follow_up_slugs: initial?.follow_up_slugs ?? [],
     active: initial?.active ?? true,
@@ -371,8 +394,10 @@ function FaqForm({
   const [questionError, setQuestionError] = useState("");
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
-  const hasAnswer = form.answer.trim().length > 0;
-  const approved = form.approved && hasAnswer;
+  const hasSections = form.summary.trim().length > 0 || form.read_more.trim().length > 0;
+  const hasAnswer = hasSections || form.answer.trim().length > 0;
+  const verificationPending = Boolean(initial?.verification_required) && !form.verification_resolved;
+  const approved = form.approved && hasAnswer && !verificationPending;
 
   function toggleFollowUp(slug: string) {
     setForm((current) => ({
@@ -398,7 +423,10 @@ function FaqForm({
       category: form.category,
       question: form.question,
       short_label: form.short_label,
-      answer: form.answer,
+      summary: form.summary,
+      read_more: form.read_more,
+      answer: hasSections ? "" : form.answer,
+      verification_resolved: form.verification_resolved,
       keywords: form.keywords.split(",").map((item) => item.trim()).filter(Boolean),
       follow_up_slugs: form.follow_up_slugs,
       active: form.active,
@@ -437,15 +465,20 @@ function FaqForm({
           {questionError && <p className="mt-1 text-xs font-normal text-clay">{questionError}</p>}
         </label>
         <label className="block text-sm font-medium">
-          Answer
-          <span className="ml-2 font-normal text-ink/60">Sent to patients exactly as written</span>
-          <textarea
-            className="mt-1 min-h-40 font-normal"
-            value={form.answer}
-            onChange={(event) => setForm({ ...form, answer: event.target.value })}
-            placeholder="Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center is located at …"
-          />
+          Summary
+          <textarea className="mt-1 min-h-20 font-normal" value={form.summary} onChange={(event) => setForm({ ...form, summary: event.target.value })} />
         </label>
+        <label className="block text-sm font-medium">
+          Read more
+          <textarea className="mt-1 min-h-32 font-normal" value={form.read_more} onChange={(event) => setForm({ ...form, read_more: event.target.value })} />
+        </label>
+        {!hasSections && (
+          <label className="block text-sm font-medium">
+            Existing answer
+            <span className="ml-2 font-normal text-ink/60">Kept as one block until summary and read more are saved</span>
+            <textarea className="mt-1 min-h-32 font-normal" value={form.answer} onChange={(event) => setForm({ ...form, answer: event.target.value })} />
+          </label>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-medium">
             Category
@@ -488,15 +521,22 @@ function FaqForm({
             <input type="checkbox" className="h-4 w-4" checked={form.active} onChange={(event) => setForm({ ...form, active: event.target.checked })} />
             Active
           </label>
-          <label className={`flex items-center gap-2 text-sm ${hasAnswer ? "" : "text-ink/40"}`}>
+          {initial?.verification_required && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" className="h-4 w-4" checked={form.verification_resolved} onChange={(event) => setForm({ ...form, verification_resolved: event.target.checked, approved: event.target.checked ? form.approved : false })} />
+              Clinic verification complete
+            </label>
+          )}
+          <label className={`flex items-center gap-2 text-sm ${hasAnswer && !verificationPending ? "" : "text-ink/40"}`}>
             <input
               type="checkbox"
               className="h-4 w-4"
               checked={approved}
-              disabled={!hasAnswer}
+              disabled={!hasAnswer || verificationPending}
               onChange={(event) => setForm({ ...form, approved: event.target.checked })}
             />
             Reviewed and approved for patients
+            {verificationPending && <span className="text-xs">(verification is still required)</span>}
             {!hasAnswer && <span className="text-xs">(write an answer first)</span>}
           </label>
           <p className="text-xs text-ink/70">{outcome}</p>
