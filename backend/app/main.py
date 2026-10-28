@@ -13,6 +13,7 @@ from app.api.routes import (
     appointments,
     auth,
     campaigns,
+    consultation_requests,
     content,
     conversations,
     faqs,
@@ -91,6 +92,11 @@ def create_app() -> FastAPI:
     app.include_router(patients.router, prefix="/api/patients", tags=["patients"])
     app.include_router(patient_imports.router, prefix="/api/patient-imports", tags=["patient-imports"])
     app.include_router(appointments.router, prefix="/api/appointments", tags=["appointments"])
+    app.include_router(
+        consultation_requests.router,
+        prefix="/api/consultation-requests",
+        tags=["consultation-requests"],
+    )
     app.include_router(content.router, prefix="/api/content", tags=["content"])
     app.include_router(campaigns.router, prefix="/api/campaigns", tags=["campaigns"])
     app.include_router(templates.router, prefix="/api/templates", tags=["templates"])

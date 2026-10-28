@@ -392,6 +392,7 @@ export function appointmentTypeLabel(value: string) {
 
 export function formatVisitDate(value: string) {
   return new Date(value).toLocaleDateString("en-GB", {
+    timeZone: "Asia/Kolkata",
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -399,8 +400,24 @@ export function formatVisitDate(value: string) {
 }
 
 export function formatVisitTime(value: string) {
-  return new Date(value).toLocaleTimeString("en-US", {
+  return new Date(value).toLocaleTimeString("en-IN", {
+    timeZone: "Asia/Kolkata",
     hour: "numeric",
     minute: "2-digit",
   });
 }
+
+export type ScheduleBlock = {
+  id: string;
+  kind: "unavailable" | "closure";
+  start_time: string;
+  end_time: string;
+  reason: string;
+};
+
+export type AppointmentTypeSetting = {
+  appointment_type: string;
+  duration_minutes: number;
+  buffer_before_minutes: number;
+  buffer_after_minutes: number;
+};

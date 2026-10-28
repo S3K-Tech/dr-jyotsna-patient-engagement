@@ -272,9 +272,9 @@ def test_completed_and_no_show_skip_reminders(
     client: TestClient, auth_header: dict[str, str], reminder_meta
 ):
     _seed_template()
-    for status, phone in (("completed", "9000000006"), ("no_show", "9000000007")):
+    for index, (status, phone) in enumerate((("completed", "9000000006"), ("no_show", "9000000007"))):
         patient_id = _patient(client, auth_header, f"Status {status}", phone)
-        start = datetime.now(IST) + timedelta(hours=48)
+        start = datetime.now(IST) + timedelta(hours=48 + index * 5)
         created = _book(client, auth_header, patient_id, start)
         appointment_id = created.json()["id"]
         patched = client.patch(

@@ -1,15 +1,22 @@
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { AppointmentCalendar } from "../components/AppointmentCalendar";
+import { AppointmentPanel } from "../components/AppointmentPanel";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { AppointmentForm } from "../components/AppointmentForm";
 import { LoadingRow, PageHeader } from "../components/Layout";
+import { shiftAnchor, visibleRange, type CalendarMode } from "../lib/calendarView";
+import { clinicIso, todayClinicDate, visitTimeError } from "../lib/clinicTime";
+import type { ConsultationRequest } from "../lib/consultationRequest";
 import { api, friendlyError } from "../services/api";
 import {
   appointmentTypeLabel,
   formatVisitDate,
   formatVisitTime,
   type Appointment,
+  type AppointmentTypeSetting,
   type AppointmentView,
+  type ScheduleBlock,
 } from "../types";
 
 const FILTERS: Array<[AppointmentView, string]> = [
@@ -29,41 +36,131 @@ const EMPTY: Record<AppointmentView, string> = {
 };
 
 export function AppointmentsPage() {
+  const [params] = useSearchParams();
+  const requestId = params.get("request");
+  const [layout, setLayout] = useState<"calendar" | "list">("calendar");
+  const [mode, setMode] = useState<CalendarMode>("week");
+  const [anchor, setAnchor] = useState(todayClinicDate);
   const [items, setItems] = useState<Appointment[]>([]);
+  const [blocks, setBlocks] = useState<ScheduleBlock[]>([]);
+  const [settings, setSettings] = useState<AppointmentTypeSetting[]>([]);
   const [filter, setFilter] = useState<AppointmentView>("upcoming");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [panelError, setPanelError] = useState("");
   const [open, setOpen] = useState(false);
+  const [blocking, setBlocking] = useState(false);
+  const [selected, setSelected] = useState<Appointment | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [requestPatient, setRequestPatient] = useState<{ id: string; name: string; phone_number: string } | undefined>();
+  const [requestNotes, setRequestNotes] = useState("");
+  const [requestType, setRequestType] = useState("");
+  const [requestLink, setRequestLink] = useState<string | undefined>();
   const [reloadToken, setReloadToken] = useState(0);
-  const requestId = useRef(0);
+  const requestSeq = useRef(0);
+
+  const range = visibleRange(anchor, mode);
+  const duration = settings.find((item) => item.appointment_type === "ent_consultation");
 
   useEffect(() => {
-    const id = ++requestId.current;
+    const id = ++requestSeq.current;
     setLoading(true);
     setError("");
-    api<{ items: Appointment[] }>(`/api/appointments?view=${filter}`)
-      .then((result) => {
-        if (id === requestId.current) setItems(result.items);
+    const path = layout === "list"
+      ? `/api/appointments?view=${filter}`
+      : `/api/appointments?range_start=${encodeURIComponent(range.start)}&range_end=${encodeURIComponent(range.end)}&limit=500`;
+    const blocksPath = `/api/appointments/blocks?range_start=${encodeURIComponent(range.start)}&range_end=${encodeURIComponent(range.end)}`;
+    Promise.all([
+      api<{ items: Appointment[] }>(path),
+      layout === "calendar" ? api<{ items: ScheduleBlock[] }>(blocksPath) : Promise.resolve({ items: [] as ScheduleBlock[] }),
+      api<AppointmentTypeSetting[]>("/api/appointments/settings"),
+    ])
+      .then(([appointments, schedule, timing]) => {
+        if (id !== requestSeq.current) return;
+        setItems(appointments.items);
+        setBlocks(schedule.items);
+        setSettings(timing);
       })
       .catch((err: unknown) => {
-        if (id === requestId.current) {
-          setItems([]);
-          setError(friendlyError(err, "Appointments could not be loaded. Try again."));
-        }
+        if (id !== requestSeq.current) return;
+        setItems([]);
+        setBlocks([]);
+        setError(friendlyError(err, "Appointments could not be loaded. Try again."));
       })
       .finally(() => {
-        if (id === requestId.current) setLoading(false);
+        if (id === requestSeq.current) setLoading(false);
       });
-  }, [filter, reloadToken]);
+  }, [layout, filter, range.start, range.end, reloadToken]);
 
-  function choose(value: AppointmentView) {
-    if (value === filter) return;
-    setFilter(value);
-    setItems([]);
-    setLoading(true);
+  useEffect(() => {
+    if (!requestId) return;
+    api<ConsultationRequest>(`/api/consultation-requests/${requestId}`)
+      .then((request) => {
+        if (request.appointment_id) {
+          setNotice("This request is already linked to an appointment.");
+          return;
+        }
+        if (!request.patient_id) {
+          setError("Link a patient on the request before booking a visit.");
+          return;
+        }
+        setRequestPatient({ id: request.patient_id, name: request.name, phone_number: request.phone_number });
+        setRequestNotes(request.concern);
+        setRequestType(request.service || "ent_consultation");
+        setRequestLink(request.id);
+        setOpen(true);
+      })
+      .catch((err: unknown) => setError(friendlyError(err, "That consultation request could not be loaded.")));
+  }, [requestId]);
+
+  function refresh() {
+    setReloadToken((value) => value + 1);
+  }
+
+  async function markCompleted(appointment: Appointment) {
+    setPending("complete");
+    setPanelError("");
+    try {
+      const updated = await api<Appointment>(`/api/appointments/${appointment.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "completed" }),
+      });
+      setSelected(updated);
+      setNotice("Marked as completed.");
+      refresh();
+    } catch (err) {
+      setPanelError(friendlyError(err, "The appointment could not be updated. Please try again."));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function cancelVisit(appointment: Appointment) {
+    setPending("cancel");
+    setPanelError("");
+    try {
+      const updated = await api<Appointment>(`/api/appointments/${appointment.id}/cancel`, { method: "POST" });
+      setSelected(updated);
+      setNotice("Appointment cancelled. That time is free to book again.");
+      refresh();
+    } catch (err) {
+      setPanelError(friendlyError(err, "The appointment could not be cancelled. Please try again."));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function removeBlock(block: ScheduleBlock) {
     setError("");
-    setNotice("");
+    try {
+      await api(`/api/appointments/blocks/${block.id}`, { method: "DELETE" });
+      setNotice(block.kind === "closure" ? "Clinic closure removed." : "Unavailable time removed.");
+      refresh();
+    } catch (err) {
+      setError(friendlyError(err, "That time block could not be removed."));
+    }
   }
 
   return (
@@ -71,105 +168,185 @@ export function AppointmentsPage() {
       <PageHeader
         title="Appointments"
         action={
-          <button
-            className="primary"
-            type="button"
-            onClick={() => {
-              setNotice("");
-              setOpen(true);
-            }}
-          >
-            + New appointment
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <Link className="secondary" to="/appointments/requests">Consultation requests</Link>
+            <button className="secondary" type="button" onClick={() => { setNotice(""); setBlocking(true); }}>Block time</button>
+            <button className="primary" type="button" onClick={() => { setNotice(""); setRequestPatient(undefined); setRequestLink(undefined); setRequestNotes(""); setOpen(true); }}>
+              + New appointment
+            </button>
+          </div>
         }
       />
-      {notice && (
-        <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-950" role="status">
-          {notice}
-        </p>
-      )}
+      {notice && <p className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-950" role="status">{notice}</p>}
       {error && (
         <p className="mb-4 text-sm text-clay" role="alert">
           {error}{" "}
-          <button className="underline" type="button" onClick={() => setReloadToken((value) => value + 1)}>
-            Try again
-          </button>
+          <button className="underline" type="button" onClick={refresh}>Try again</button>
         </p>
       )}
-      <div className="mb-5 flex flex-wrap gap-2">
-        {FILTERS.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={filter === value}
-            onClick={() => choose(value)}
-            className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${
-              filter === value ? "border-deep bg-deep text-white" : "border-line bg-white text-ink/80 hover:bg-paper"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="mb-4 flex flex-wrap gap-2">
+        <button type="button" className={layout === "calendar" ? "primary" : "secondary"} aria-pressed={layout === "calendar"} onClick={() => setLayout("calendar")}>Calendar</button>
+        <button type="button" className={layout === "list" ? "primary" : "secondary"} aria-pressed={layout === "list"} onClick={() => setLayout("list")}>List</button>
       </div>
-      {loading && (
-        <p className="mb-2 text-sm text-ink/60" role="status">
-          Loading appointments…
-        </p>
+      {layout === "list" && (
+        <div className="mb-5 flex flex-wrap gap-2">
+          {FILTERS.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter === value}
+              onClick={() => { setFilter(value); setItems([]); setLoading(true); setError(""); setNotice(""); }}
+              className={`rounded-full border px-3 py-1.5 text-sm ${filter === value ? "border-deep bg-deep text-white" : "border-line bg-white text-ink/80"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       )}
-      <div className={`panel overflow-x-auto ${loading && items.length > 0 ? "opacity-70" : ""}`} aria-busy={loading}>
-        <table className="w-full text-left text-sm">
-          <thead className="text-ink/60">
-            <tr>
-              <th className="px-4 py-3">Patient</th>
-              <th className="px-4 py-3">Appointment</th>
-              <th className="px-4 py-3">Date</th>
-              <th className="px-4 py-3">Time</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && items.length === 0 && <LoadingRow cols={6} label="Loading appointments…" />}
-            {items.map((item) => (
-              <tr key={item.id} className="border-t border-line">
-                <td className="px-4 py-3">{item.patient_name}</td>
-                <td className="px-4 py-3">{appointmentTypeLabel(item.appointment_type)}</td>
-                <td className="px-4 py-3 whitespace-nowrap">{formatVisitDate(item.start_time)}</td>
-                <td className="px-4 py-3 whitespace-nowrap">{formatVisitTime(item.start_time)}</td>
-                <td className="px-4 py-3">
-                  <AppointmentStatus value={item.status} />
-                </td>
-                <td className="px-4 py-3">
-                  <Link className="underline" to={`/appointments/${item.id}`}>
-                    View
-                  </Link>
-                </td>
-              </tr>
-            ))}
-            {!loading && !error && items.length === 0 && (
+      {loading && <p className="mb-2 text-sm text-ink/60" role="status">Loading appointments…</p>}
+      {layout === "calendar" ? (
+        <AppointmentCalendar
+          mode={mode}
+          anchor={anchor}
+          appointments={items}
+          blocks={blocks}
+          onMode={setMode}
+          onAnchor={(direction) => setAnchor((current) => shiftAnchor(current, mode, direction))}
+          onToday={() => setAnchor(todayClinicDate())}
+          onSelect={(appointment) => { setSelected(appointment); setPanelError(""); }}
+          onRemoveBlock={removeBlock}
+        />
+      ) : (
+        <div className={`panel overflow-x-auto ${loading && items.length > 0 ? "opacity-70" : ""}`} aria-busy={loading}>
+          <table className="w-full text-left text-sm">
+            <thead className="text-ink/60">
               <tr>
-                <td className="px-4 py-6 text-ink/60" colSpan={6}>
-                  {EMPTY[filter]}
-                </td>
+                <th className="px-4 py-3">Patient</th>
+                <th className="px-4 py-3">Appointment</th>
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3">Time</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Actions</th>
               </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      {open && (
+            </thead>
+            <tbody>
+              {loading && items.length === 0 && <LoadingRow cols={6} label="Loading appointments…" />}
+              {items.map((item) => (
+                <tr key={item.id} className="border-t border-line">
+                  <td className="px-4 py-3">{item.patient_name}</td>
+                  <td className="px-4 py-3">{appointmentTypeLabel(item.appointment_type)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap">{formatVisitDate(item.start_time)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap">{formatVisitTime(item.start_time)}</td>
+                  <td className="px-4 py-3"><AppointmentStatus value={item.status} /></td>
+                  <td className="px-4 py-3">
+                    <button type="button" className="underline" onClick={() => { setSelected(item); setPanelError(""); }}>View</button>
+                  </td>
+                </tr>
+              ))}
+              {!loading && !error && items.length === 0 && (
+                <tr><td className="px-4 py-6 text-ink/60" colSpan={6}>{EMPTY[filter]}</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {selected && !editing && (
+        <AppointmentPanel
+          appointment={selected}
+          error={panelError}
+          pending={pending}
+          onClose={() => setSelected(null)}
+          onReschedule={() => setEditing(true)}
+          onComplete={() => markCompleted(selected)}
+          onCancel={() => cancelVisit(selected)}
+        />
+      )}
+      {(open || editing) && (
         <AppointmentForm
-          mode="create"
-          onClose={() => setOpen(false)}
+          mode={editing ? "edit" : "create"}
+          initial={editing ? selected ?? undefined : undefined}
+          lockedPatient={editing ? undefined : requestPatient}
+          initialNotes={editing ? "" : requestNotes}
+          initialType={editing ? "" : requestType}
+          durationMinutes={duration?.duration_minutes ?? 30}
+          bufferMinutes={duration?.buffer_before_minutes ?? 60}
+          consultationRequestId={editing ? undefined : requestLink}
+          onClose={() => { setOpen(false); setEditing(false); }}
           onSaved={() => {
             setOpen(false);
-            setNotice("Appointment created.");
-            setItems([]);
-            setLoading(true);
-            setFilter("upcoming");
-            setReloadToken((value) => value + 1);
+            setEditing(false);
+            setSelected(null);
+            setNotice(editing ? "Appointment rescheduled." : "Appointment created.");
+            refresh();
           }}
         />
       )}
+      {blocking && (
+        <BlockTimeForm
+          onClose={() => setBlocking(false)}
+          onSaved={() => { setBlocking(false); setNotice("Unavailable time saved."); refresh(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function BlockTimeForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const [kind, setKind] = useState<"unavailable" | "closure">("unavailable");
+  const [date, setDate] = useState(todayClinicDate());
+  const [start, setStart] = useState("13:00");
+  const [end, setEnd] = useState("14:00");
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    const startIso = clinicIso(date, kind === "closure" ? "00:00" : start);
+    const endIso = kind === "closure" ? clinicIso(shiftAnchor(date, "day", 1), "00:00") : clinicIso(date, end);
+    const order = visitTimeError(startIso, endIso);
+    if (order) {
+      setError(order);
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await api("/api/appointments/blocks", {
+        method: "POST",
+        body: JSON.stringify({ kind, start_time: startIso, end_time: endIso, reason }),
+      });
+      onSaved();
+    } catch (err) {
+      setError(friendlyError(err, "That time could not be blocked."));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-30 grid place-items-center bg-ink/40 p-4">
+      <form className="panel w-full max-w-md space-y-3 p-6" onSubmit={onSubmit}>
+        <h2 className="font-display text-3xl">Block time</h2>
+        <label className="block text-sm text-ink/70" htmlFor="block-kind">Type</label>
+        <select id="block-kind" value={kind} onChange={(event) => setKind(event.target.value as "unavailable" | "closure")}>
+          <option value="unavailable">Unavailable</option>
+          <option value="closure">Clinic closure</option>
+        </select>
+        <label className="block text-sm text-ink/70" htmlFor="block-date">Date</label>
+        <input id="block-date" type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
+        {kind === "unavailable" && (
+          <div className="grid grid-cols-2 gap-2">
+            <input aria-label="Block start" type="time" value={start} onChange={(event) => setStart(event.target.value)} required />
+            <input aria-label="Block end" type="time" value={end} onChange={(event) => setEnd(event.target.value)} required />
+          </div>
+        )}
+        <input aria-label="Reason" placeholder="Reason" value={reason} onChange={(event) => setReason(event.target.value)} />
+        {error && <p className="text-sm text-clay" role="alert">{error}</p>}
+        <div className="flex gap-2">
+          <button className="primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save block"}</button>
+          <button className="secondary" type="button" onClick={onClose}>Close</button>
+        </div>
+      </form>
     </div>
   );
 }

@@ -35,12 +35,20 @@ def _template(client: TestClient, headers: dict[str, str]) -> str:
     return response.json()["id"]
 
 
-def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str) -> str:
-    response = client.post(
-        "/api/patients",
-        headers=headers,
-        json={"name": name, "phone_number": phone, "consent_source": "Front desk"},
-    )
+def _patient(
+    client: TestClient,
+    headers: dict[str, str],
+    name: str,
+    phone: str,
+    *,
+    opted_in: bool = False,
+) -> str:
+    """Create a patient. Consent is stored only when opted_in is explicitly true."""
+    body: dict[str, object] = {"name": name, "phone_number": phone}
+    if opted_in:
+        body["opt_in"] = True
+        body["consent_source"] = "Front desk"
+    response = client.post("/api/patients", headers=headers, json=body)
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
@@ -92,7 +100,7 @@ def _assert_display_matches_sending(client: TestClient, headers: dict[str, str],
 
 def test_inactive_opted_in_patient_is_blocked_for_inactivity_not_consent(client: TestClient, auth_header):
     template_id = _template(client, auth_header)
-    patient_id = _patient(client, auth_header, "Rachy (TEST)", "9000000701")
+    patient_id = _patient(client, auth_header, "Rachy (TEST)", "9000000701", opted_in=True)
     assert client.patch(f"/api/patients/{patient_id}", headers=auth_header, json={"status": "inactive"}).status_code == 200
 
     shown = _assert_display_matches_sending(client, auth_header, patient_id)
@@ -117,7 +125,7 @@ def test_inactive_opted_in_patient_is_blocked_for_inactivity_not_consent(client:
 def test_stop_then_start_resubscribes_and_display_follows(client: TestClient, auth_header, monkeypatch):
     template_id = _template(client, auth_header)
     sent = _record_sends(monkeypatch)
-    patient_id = _patient(client, auth_header, "Stop Then Start", "+14155550701")
+    patient_id = _patient(client, auth_header, "Stop Then Start", "+14155550701", opted_in=True)
 
     stop = _payload("14155550701", "wamid.in.stop.701", "STOP")
     assert client.post("/api/webhooks/whatsapp", content=stop, headers=_signed(stop)).status_code == 200

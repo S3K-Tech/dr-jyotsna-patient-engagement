@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { addClinicMinutes, clinicDateInput, clinicIso, clinicTimeInput, visitTimeError } from "../lib/clinicTime";
 import { api, friendlyError } from "../services/api";
 import { APPOINTMENT_TYPES, type Appointment, type Patient } from "../types";
 
@@ -8,52 +9,45 @@ type PickedPatient = {
   phone_number: string;
 };
 
-function pad(value: number) {
-  return String(value).padStart(2, "0");
-}
-
-function localDate(value: string) {
-  const date = new Date(value);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function localTime(value: string) {
-  const date = new Date(value);
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function toIso(day: string, clock: string) {
-  const [year, month, date] = day.split("-").map(Number);
-  const [hour, minute] = clock.split(":").map(Number);
-  return new Date(year, month - 1, date, hour, minute, 0, 0).toISOString();
-}
-
 export function AppointmentForm({
   mode,
   initial,
   onClose,
   onSaved,
+  durationMinutes = 30,
+  bufferMinutes = 60,
+  consultationRequestId,
+  lockedPatient,
+  initialNotes = "",
+  initialType = "",
 }: {
   mode: "create" | "edit";
   initial?: Appointment;
   onClose: () => void;
   onSaved: (appointment: Appointment) => void;
+  durationMinutes?: number;
+  bufferMinutes?: number;
+  consultationRequestId?: string;
+  lockedPatient?: { id: string; name: string; phone_number: string };
+  initialNotes?: string;
+  initialType?: string;
 }) {
   const [patient, setPatient] = useState<PickedPatient | null>(
-    initial
-      ? { id: initial.patient_id, name: initial.patient_name, phone_number: initial.patient_phone }
-      : null,
+    lockedPatient ??
+      (initial
+        ? { id: initial.patient_id, name: initial.patient_name, phone_number: initial.patient_phone }
+        : null),
   );
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Patient[]>([]);
   const [searching, setSearching] = useState(!initial);
   const [searched, setSearched] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [appointmentType, setAppointmentType] = useState(initial?.appointment_type ?? "");
-  const [date, setDate] = useState(initial ? localDate(initial.start_time) : "");
-  const [startTime, setStartTime] = useState(initial ? localTime(initial.start_time) : "");
-  const [endTime, setEndTime] = useState(initial ? localTime(initial.end_time) : "");
-  const [notes, setNotes] = useState(initial?.notes ?? "");
+  const [appointmentType, setAppointmentType] = useState(initial?.appointment_type || initialType);
+  const [date, setDate] = useState(initial ? clinicDateInput(initial.start_time) : "");
+  const [startTime, setStartTime] = useState(initial ? clinicTimeInput(initial.start_time) : "");
+  const [endTime, setEndTime] = useState(initial ? clinicTimeInput(initial.end_time) : "");
+  const [notes, setNotes] = useState(initial?.notes || initialNotes);
   const [patientError, setPatientError] = useState("");
   const [typeError, setTypeError] = useState("");
   const [dateError, setDateError] = useState("");
@@ -96,12 +90,8 @@ export function AppointmentForm({
     setStartTime(value);
     setStartError("");
     if (endTime || !date || !value) return;
-    const [year, month, day] = date.split("-").map(Number);
-    const [hour, minute] = value.split(":").map(Number);
-    const start = new Date(year, month - 1, day, hour, minute, 0, 0);
-    const end = new Date(start.getTime() + 30 * 60 * 1000);
-    if (end.getDate() !== start.getDate()) return;
-    setEndTime(`${pad(end.getHours())}:${pad(end.getMinutes())}`);
+    const end = addClinicMinutes(date, value, durationMinutes);
+    if (end) setEndTime(end.time);
   }
 
   async function onSubmit(event: FormEvent) {
@@ -114,9 +104,7 @@ export function AppointmentForm({
     const nextEnd = endTime ? "" : "Choose an end time.";
     let orderError = "";
     if (date && startTime && endTime) {
-      const startAt = new Date(toIso(date, startTime));
-      const endAt = new Date(toIso(date, endTime));
-      if (endAt <= startAt) orderError = "The end time must be after the start time.";
+      orderError = visitTimeError(clinicIso(date, startTime), clinicIso(date, endTime));
     }
     setPatientError(nextPatient);
     setTypeError(nextType);
@@ -131,9 +119,10 @@ export function AppointmentForm({
     const payload = {
       patient_id: patient?.id,
       appointment_type: appointmentType,
-      start_time: toIso(date, startTime),
-      end_time: toIso(date, endTime),
+      start_time: clinicIso(date, startTime),
+      end_time: clinicIso(date, endTime),
       notes,
+      ...(consultationRequestId ? { consultation_request_id: consultationRequestId } : {}),
     };
     try {
       const saved = await api<Appointment>(mode === "create" ? "/api/appointments" : `/api/appointments/${initial?.id}`, {
@@ -152,6 +141,9 @@ export function AppointmentForm({
     <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4">
       <form className="panel max-h-[90vh] w-full max-w-lg space-y-3 overflow-auto p-6" noValidate onSubmit={onSubmit}>
         <h2 className="font-display text-3xl">{mode === "create" ? "New appointment" : "Edit appointment"}</h2>
+        <p className="text-sm text-ink/60">
+          Times are India time. This visit holds {bufferMinutes} minutes of rest before and after.
+        </p>
         <div>
           <span className="mb-1 block text-sm text-ink/70">Patient</span>
           {patient ? (
@@ -163,7 +155,7 @@ export function AppointmentForm({
               <button
                 className="secondary"
                 type="button"
-                disabled={saving}
+                disabled={saving || Boolean(consultationRequestId)}
                 onClick={() => {
                   setPatient(null);
                   setQuery("");

@@ -29,6 +29,7 @@ from app.models.enums import (
 from app.models.message import Message
 from app.models.patient import Patient
 from app.services.audit import write_audit
+from app.services.consultations.consultation_service import record_whatsapp_appointment_request
 from app.services.faq.faq_service import list_faqs
 from app.services.faq.flow import TurnPlan, plan_turn, sections_payload
 from app.services.patients.patient_service import (
@@ -234,6 +235,15 @@ class ConversationService:
     ) -> None:
         plan = plan_turn(text, selection_id, list_faqs(db))
         _apply_plan(conversation, plan)
+        # Only the appointment detector opens a consultation request. Talking to
+        # the clinic, a medical question, or an FAQ answer does not.
+        if plan.attention_reason == AttentionReason.appointment_request.value:
+            record_whatsapp_appointment_request(
+                db,
+                patient=patient,
+                conversation=conversation,
+                message=text,
+            )
         db.commit()
         first_key = f"{idempotency_key}:0"
         already_replied = self._outbound_exists(db, first_key)

@@ -12,7 +12,12 @@ from app.schemas.dto import (
     AppointmentList,
     AppointmentRead,
     AppointmentReminderRead,
+    AppointmentTypeSettingRead,
+    AppointmentTypeSettingUpdate,
     AppointmentUpdate,
+    ScheduleBlockCreate,
+    ScheduleBlockList,
+    ScheduleBlockRead,
 )
 from app.services.appointments.appointment_service import (
     AppointmentError,
@@ -21,6 +26,13 @@ from app.services.appointments.appointment_service import (
     get_appointment,
     list_appointments,
     update_appointment,
+)
+from app.services.appointments.availability import (
+    create_schedule_block,
+    delete_schedule_block,
+    list_schedule_blocks,
+    list_type_settings,
+    save_type_setting,
 )
 from app.services.appointments.reminder_service import (
     ReminderError,
@@ -82,6 +94,105 @@ def _load(db: Session, appointment_id: str) -> Appointment:
     return appointment
 
 
+@router.get("/settings", response_model=list[AppointmentTypeSettingRead])
+def get_settings(
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> list[AppointmentTypeSettingRead]:
+    return [AppointmentTypeSettingRead(**row) for row in list_type_settings(db)]
+
+
+@router.put("/settings/{appointment_type}", response_model=AppointmentTypeSettingRead)
+def put_setting(
+    appointment_type: str,
+    body: AppointmentTypeSettingUpdate,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> AppointmentTypeSettingRead:
+    try:
+        row = save_type_setting(
+            db,
+            appointment_type,
+            duration_minutes=body.duration_minutes,
+            buffer_before_minutes=body.buffer_before_minutes,
+            buffer_after_minutes=body.buffer_after_minutes,
+        )
+    except AppointmentError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return AppointmentTypeSettingRead(
+        appointment_type=row.appointment_type,
+        duration_minutes=row.duration_minutes,
+        buffer_before_minutes=row.buffer_before_minutes,
+        buffer_after_minutes=row.buffer_after_minutes,
+    )
+
+
+@router.get("/blocks", response_model=ScheduleBlockList)
+def get_blocks(
+    range_start: datetime | None = None,
+    range_end: datetime | None = None,
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> ScheduleBlockList:
+    try:
+        rows = list_schedule_blocks(db, range_start=range_start, range_end=range_end)
+    except AppointmentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return ScheduleBlockList(
+        items=[
+            ScheduleBlockRead(
+                id=row.id,
+                kind=row.kind,
+                start_time=_utc(row.start_time),
+                end_time=_utc(row.end_time),
+                reason=row.reason or "",
+            )
+            for row in rows
+        ]
+    )
+
+
+@router.post("/blocks", response_model=ScheduleBlockRead, status_code=201)
+def post_block(
+    body: ScheduleBlockCreate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(get_current_user),
+) -> ScheduleBlockRead:
+    try:
+        row = create_schedule_block(
+            db,
+            kind=body.kind,
+            start_time=body.start_time,
+            end_time=body.end_time,
+            reason=body.reason,
+            actor_id=user.id,
+        )
+    except AppointmentError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return ScheduleBlockRead(
+        id=row.id,
+        kind=row.kind,
+        start_time=_utc(row.start_time),
+        end_time=_utc(row.end_time),
+        reason=row.reason or "",
+    )
+
+
+@router.delete("/blocks/{block_id}", status_code=204)
+def remove_block(
+    block_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(get_current_user),
+) -> None:
+    try:
+        delete_schedule_block(db, block_id, user.id)
+    except AppointmentError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @router.get("", response_model=AppointmentList)
 def get_appointments(
     view: str | None = Query(default=None, pattern="^(all|today|upcoming|completed|cancelled)$"),
@@ -91,20 +202,27 @@ def get_appointments(
     ),
     patient_id: str | None = None,
     on_date: date | None = None,
+    range_start: datetime | None = None,
+    range_end: datetime | None = None,
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: AdminUser = Depends(get_current_user),
 ) -> AppointmentList:
-    rows, total = list_appointments(
-        db,
-        view=None if view in {None, "all"} else view,
-        status=status,
-        patient_id=patient_id,
-        on_date=on_date,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        rows, total = list_appointments(
+            db,
+            view=None if view in {None, "all"} else view,
+            status=status,
+            patient_id=patient_id,
+            on_date=on_date,
+            range_start=range_start,
+            range_end=range_end,
+            limit=limit,
+            offset=offset,
+        )
+    except AppointmentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return AppointmentList(items=[_read(db, row) for row in rows], total=total)
 
 
@@ -124,8 +242,10 @@ def post_appointment(
             notes=body.notes,
             status=body.status.value,
             actor_id=user.id,
+            consultation_request_id=body.consultation_request_id,
         )
     except AppointmentError as exc:
+        db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return _read(db, appointment, sync_reminders=True)
 
@@ -150,6 +270,7 @@ def patch_appointment(
     try:
         updated = update_appointment(db, appointment, body.model_dump(exclude_unset=True), user.id)
     except AppointmentError as exc:
+        db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return _read(db, updated, sync_reminders=True)
 
@@ -164,6 +285,7 @@ def post_cancel(
     try:
         cancelled = cancel_appointment(db, appointment, user.id)
     except AppointmentError as exc:
+        db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return _read(db, cancelled, sync_reminders=True)
 

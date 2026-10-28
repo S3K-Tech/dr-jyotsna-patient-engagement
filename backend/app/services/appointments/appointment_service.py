@@ -32,6 +32,11 @@ UPCOMING_STATUSES = {
     AppointmentStatus.confirmed.value,
     AppointmentStatus.rescheduled.value,
 }
+# Cancelled visits release the slot. A completed visit or a no-show still occupies it.
+BLOCKING_STATUSES = UPCOMING_STATUSES | {
+    AppointmentStatus.completed.value,
+    AppointmentStatus.no_show.value,
+}
 
 
 class AppointmentError(Exception):
@@ -51,13 +56,26 @@ def create_appointment(
     status: str,
     actor_id: str | None,
     calendar: CalendarGateway | None = None,
+    consultation_request_id: str | None = None,
 ) -> Appointment:
+    from app.services.appointments.availability import assert_slot_available, lock_schedule
+
+    lock_schedule(db)
     patient = _patient(db, patient_id)
     kind = _appointment_type(appointment_type)
     visit_status = _status(status)
     start = _require_aware(start_time, "start time")
     end = _require_aware(end_time, "end time")
     _check_order(start, end)
+    request = _request_ready_to_link(db, consultation_request_id, patient.id)
+    assert_slot_available(
+        db,
+        start=start,
+        end=end,
+        appointment_type=kind,
+        status=visit_status,
+        already_locked=True,
+    )
     cleaned_notes = notes.strip()
     appointment = Appointment(
         patient_id=patient.id,
@@ -89,6 +107,8 @@ def create_appointment(
     from app.services.appointments.reminder_service import ensure_reminders
 
     ensure_reminders(db, appointment)
+    if request is not None:
+        _link_request(db, request, appointment, actor_id)
     db.commit()
     return _reload(db, appointment.id)
 
@@ -100,6 +120,8 @@ def list_appointments(
     status: str | None = None,
     patient_id: str | None = None,
     on_date: date | None = None,
+    range_start: datetime | None = None,
+    range_end: datetime | None = None,
     limit: int = 200,
     offset: int = 0,
 ) -> tuple[list[Appointment], int]:
@@ -108,7 +130,11 @@ def list_appointments(
         query = query.filter(Appointment.patient_id == patient_id)
     if status:
         query = query.filter(Appointment.status == _status(status))
-    if on_date is not None:
+    if range_start is not None and range_end is not None:
+        start = _require_aware(range_start, "range start")
+        end = _require_aware(range_end, "range end")
+        query = query.filter(Appointment.start_time < end, Appointment.end_time > start)
+    elif on_date is not None:
         start, end = _day_bounds(on_date)
         query = query.filter(Appointment.start_time >= start, Appointment.start_time < end)
     elif view == "today":
@@ -149,27 +175,56 @@ def update_appointment(
     actor_id: str | None,
     calendar: CalendarGateway | None = None,
 ) -> Appointment:
+    from app.services.appointments.availability import assert_slot_available, lock_schedule
+
+    lock_schedule(db)
+    proposed_patient = appointment.patient_id
     if "patient_id" in changes and changes["patient_id"] is not None:
-        appointment.patient_id = _patient(db, str(changes["patient_id"])).id
+        proposed_patient = _patient(db, str(changes["patient_id"])).id
+    proposed_type = appointment.appointment_type
     if "appointment_type" in changes and changes["appointment_type"] is not None:
-        appointment.appointment_type = _appointment_type(_enum_text(changes["appointment_type"]))
+        proposed_type = _appointment_type(_enum_text(changes["appointment_type"]))
+    proposed_status = appointment.status
     if "status" in changes and changes["status"] is not None:
-        appointment.status = _status(_enum_text(changes["status"]))
+        proposed_status = _status(_enum_text(changes["status"]))
+    proposed_notes = appointment.notes
     if "notes" in changes and changes["notes"] is not None:
-        appointment.notes = str(changes["notes"]).strip()
+        proposed_notes = str(changes["notes"]).strip()
 
     previous_start = _as_utc(appointment.start_time)
-    start = appointment.start_time
-    end = appointment.end_time
+    previous_end = _as_utc(appointment.end_time)
+    start = previous_start
+    end = previous_end
     if "start_time" in changes and changes["start_time"] is not None:
         start = _require_aware(changes["start_time"], "start time")
-    else:
-        start = _as_utc(start)
     if "end_time" in changes and changes["end_time"] is not None:
         end = _require_aware(changes["end_time"], "end time")
-    else:
-        end = _as_utc(end)
     _check_order(start, end)
+    times_changed = previous_start != start or previous_end != end
+    type_changed = proposed_type != appointment.appointment_type
+    confirming = (
+        proposed_status == AppointmentStatus.confirmed.value
+        and appointment.status != AppointmentStatus.confirmed.value
+    )
+    marking_rescheduled = (
+        proposed_status == AppointmentStatus.rescheduled.value
+        and appointment.status != AppointmentStatus.rescheduled.value
+    )
+    if times_changed or type_changed or confirming or marking_rescheduled:
+        assert_slot_available(
+            db,
+            start=start,
+            end=end,
+            appointment_type=proposed_type,
+            status=proposed_status,
+            ignore_appointment_id=appointment.id,
+            already_locked=True,
+        )
+
+    appointment.patient_id = proposed_patient
+    appointment.appointment_type = proposed_type
+    appointment.status = proposed_status
+    appointment.notes = proposed_notes
     appointment.start_time = start
     appointment.end_time = end
     appointment.updated_at = utcnow()
@@ -226,6 +281,43 @@ def cancel_appointment(
     mark_reminders_not_applicable(db, appointment.id)
     db.commit()
     return _reload(db, appointment.id)
+
+
+def _request_ready_to_link(db: Session, request_id: str | None, patient_id: str):
+    if not request_id or not request_id.strip():
+        return None
+    from app.models.consultation_request import ConsultationRequest
+
+    row = db.get(ConsultationRequest, request_id.strip())
+    if row is None:
+        raise AppointmentError("That consultation request was not found.", 404)
+    if row.appointment_id:
+        raise AppointmentError("That consultation request is already linked to an appointment.", 409)
+    if row.patient_id and row.patient_id != patient_id:
+        raise AppointmentError("That consultation request belongs to a different patient.", 409)
+    return row
+
+
+def _link_request(db: Session, request, appointment: Appointment, actor_id: str | None) -> None:
+    from app.models.enums import ConsultationStatus
+
+    if request.patient_id is None:
+        request.patient_id = appointment.patient_id
+    request.appointment_id = appointment.id
+    request.status = ConsultationStatus.scheduled.value
+    request.updated_at = utcnow()
+    write_audit(
+        db,
+        action="consultation_request.updated",
+        entity_type="consultation_request",
+        entity_id=request.id,
+        actor_id=actor_id,
+        details={
+            "status": request.status,
+            "patient_id": request.patient_id,
+            "appointment_id": appointment.id,
+        },
+    )
 
 
 def _reload(db: Session, appointment_id: str) -> Appointment:

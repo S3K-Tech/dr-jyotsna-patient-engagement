@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.models.enums import (
     AppointmentStatus,
     AppointmentType,
+    ConsultationSource,
+    ConsultationStatus,
     AudienceType,
     CampaignType,
     ContentCategory,
@@ -622,6 +624,7 @@ class AppointmentCreate(BaseModel):
     end_time: datetime
     notes: str = Field(default="", max_length=4000)
     status: AppointmentStatus = AppointmentStatus.scheduled
+    consultation_request_id: str | None = Field(default=None, max_length=36)
 
 
 class AppointmentUpdate(BaseModel):
@@ -660,4 +663,137 @@ class AppointmentRead(BaseModel):
 
 class AppointmentList(BaseModel):
     items: list[AppointmentRead]
+    total: int
+
+
+class AppointmentTypeSettingRead(BaseModel):
+    appointment_type: str
+    duration_minutes: int
+    buffer_before_minutes: int
+    buffer_after_minutes: int
+
+
+class AppointmentTypeSettingUpdate(BaseModel):
+    duration_minutes: int = Field(ge=5, le=480)
+    buffer_before_minutes: int = Field(ge=0, le=720)
+    buffer_after_minutes: int = Field(ge=0, le=720)
+
+
+class ScheduleBlockCreate(BaseModel):
+    kind: str = Field(pattern="^(unavailable|closure)$")
+    start_time: datetime
+    end_time: datetime
+    reason: str = Field(default="", max_length=4000)
+
+
+class ScheduleBlockRead(BaseModel):
+    id: str
+    kind: str
+    start_time: datetime
+    end_time: datetime
+    reason: str
+
+
+class ScheduleBlockList(BaseModel):
+    items: list[ScheduleBlockRead]
+
+
+class ConsultationRequestCreate(BaseModel):
+    patient_id: str | None = Field(default=None, max_length=36)
+    name: str | None = Field(default=None, max_length=255)
+    phone_number: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=255)
+    service: AppointmentType | None = None
+    concern: str = Field(min_length=1, max_length=4000)
+    preferred_timing: str = Field(default="", max_length=255)
+    source: ConsultationSource = ConsultationSource.staff
+    status: ConsultationStatus = ConsultationStatus.new
+    conversation_id: str | None = Field(default=None, max_length=36)
+    appointment_id: str | None = Field(default=None, max_length=36)
+    notes: str = Field(default="", max_length=4000)
+
+    @field_validator("patient_id", "name", "phone_number", "conversation_id", "appointment_id")
+    @classmethod
+    def blank_to_none(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return _email(cleaned)
+
+    @field_validator("concern", "preferred_timing", "notes")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class ConsultationRequestUpdate(BaseModel):
+    patient_id: str | None = Field(default=None, max_length=36)
+    name: str | None = Field(default=None, max_length=255)
+    phone_number: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=255)
+    service: AppointmentType | None = None
+    concern: str | None = Field(default=None, max_length=4000)
+    preferred_timing: str | None = Field(default=None, max_length=255)
+    source: ConsultationSource | None = None
+    status: ConsultationStatus | None = None
+    conversation_id: str | None = Field(default=None, max_length=36)
+    appointment_id: str | None = Field(default=None, max_length=36)
+    notes: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("name", "phone_number", "concern", "preferred_timing", "notes")
+    @classmethod
+    def strip_optional(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return " ".join(value.split())
+
+    @field_validator("patient_id", "conversation_id", "appointment_id")
+    @classmethod
+    def blank_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return _email(cleaned)
+
+
+class ConsultationRequestRead(BaseModel):
+    id: str
+    patient_id: str | None
+    name: str
+    phone_number: str
+    email: str | None
+    service: str | None
+    concern: str
+    preferred_timing: str
+    source: str
+    status: str
+    conversation_id: str | None
+    appointment_id: str | None
+    notes: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConsultationRequestList(BaseModel):
+    items: list[ConsultationRequestRead]
     total: int

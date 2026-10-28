@@ -97,9 +97,19 @@ const navItem = (isActive: boolean) =>
   }`;
 
 // Primary navigation — daily workflow items
-const primaryLinks = [
+const primaryLinks: Array<{
+  to: string;
+  label: string;
+  icon: string;
+  children?: Array<{ to: string; label: string }>;
+}> = [
   { to: "/patients", label: "Patients", icon: "user" },
-  { to: "/appointments", label: "Appointments", icon: "calendar" },
+  {
+    to: "/appointments",
+    label: "Appointments",
+    icon: "calendar",
+    children: [{ to: "/appointments/requests", label: "Consultation requests" }],
+  },
   { to: "/campaigns", label: "Campaigns", icon: "megaphone" },
   { to: "/conversations", label: "Conversations", icon: "message" },
   { to: "/analytics", label: "Analytics", icon: "chart" },
@@ -144,14 +154,30 @@ export function Layout() {
               <NavIcon name="home" /> Dashboard
             </NavLink>
 
-            {primaryLinks.map(({ to, label, icon }) => (
-              <NavLink
-                key={to}
-                to={linkTarget(to)}
-                className={() => navItem(pathname === to || pathname.startsWith(`${to}/`))}
-              >
-                <NavIcon name={icon} /> {label}
-              </NavLink>
+            {primaryLinks.map(({ to, label, icon, children }) => (
+              <div key={to}>
+                <NavLink
+                  to={linkTarget(to)}
+                  className={() => navItem(pathname === to || pathname.startsWith(`${to}/`))}
+                >
+                  <NavIcon name={icon} /> {label}
+                </NavLink>
+                {children?.map((child) => (
+                  <NavLink
+                    key={child.to}
+                    to={child.to}
+                    className={() =>
+                      `ml-7 flex items-center rounded-lg px-3 py-1.5 text-sm ${linkFocus} ${
+                        pathname === child.to || pathname.startsWith(`${child.to}/`)
+                          ? "bg-white/20 font-medium text-white"
+                          : "text-paper/70 hover:bg-white/10"
+                      }`
+                    }
+                  >
+                    {child.label}
+                  </NavLink>
+                ))}
+              </div>
             ))}
 
             {/* Settings section */}

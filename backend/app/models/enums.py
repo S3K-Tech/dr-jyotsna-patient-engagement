@@ -203,6 +203,24 @@ class ReminderWindow(StrEnum):
     hours_2 = "2h"
 
 
+class ConsultationSource(StrEnum):
+    """Where the enquiry was recorded. This is not a message channel consent flag."""
+
+    staff = "staff"
+    whatsapp = "whatsapp"
+    website = "website"
+
+
+class ConsultationStatus(StrEnum):
+    """Review state for a consultation request. Booking a visit is a separate appointment."""
+
+    new = "new"
+    contacted = "contacted"
+    scheduled = "scheduled"
+    declined = "declined"
+    withdrawn = "withdrawn"
+
+
 class ReminderStatus(StrEnum):
     """Local reminder lifecycle. Delivery detail after send comes from Message.status."""
 

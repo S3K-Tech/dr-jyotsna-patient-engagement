@@ -4,6 +4,8 @@ import { useAuth } from "./hooks/useAuth";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { AppointmentDetailPage } from "./pages/AppointmentDetailPage";
 import { AppointmentsPage } from "./pages/AppointmentsPage";
+import { ConsultationRequestDetailPage } from "./pages/ConsultationRequestDetailPage";
+import { ConsultationRequestsPage } from "./pages/ConsultationRequestsPage";
 import { CampaignCreatePage } from "./pages/CampaignCreatePage";
 import { CampaignDetailPage } from "./pages/CampaignDetailPage";
 import { CampaignsPage } from "./pages/CampaignsPage";
@@ -36,6 +38,8 @@ export default function App() {
         <Route path="/patients/import" element={<PatientImportPage />} />
         <Route path="/patients/:id" element={<PatientDetailPage />} />
         <Route path="/appointments" element={<AppointmentsPage />} />
+        <Route path="/appointments/requests" element={<ConsultationRequestsPage />} />
+        <Route path="/appointments/requests/:id" element={<ConsultationRequestDetailPage />} />
         <Route path="/appointments/:id" element={<AppointmentDetailPage />} />
         <Route path="/content" element={<ContentPage />} />
         <Route path="/campaigns" element={<CampaignsPage />} />

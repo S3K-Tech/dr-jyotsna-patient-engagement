@@ -26,7 +26,10 @@ INITIAL = "8ea4619fa379"
 PREVIOUS = "a1b2c3d4e5f6"
 IMPORT_MIGRATION = "e2d7b4c9a610"
 FAQ_REVISION = "f8c2a91d4e77"
-HEAD = "d5e1a7c3b920"
+AGE_REVISION = "d5e1a7c3b920"
+FAQ_SECTIONS = "c8f4a2e91b06"
+CONSULTATION_REVISION = "b4e8c1d90a27"
+HEAD = "e7a1c4b92d08"
 REAL_MIGRATIONS = [
     INITIAL,
     "b7c1e4a92f10",
@@ -34,7 +37,7 @@ REAL_MIGRATIONS = [
     "f3a9c2e81b70",
     PREVIOUS,
 ]
-DESCENDANTS = [IMPORT_MIGRATION, FAQ_REVISION, HEAD]
+DESCENDANTS = [IMPORT_MIGRATION, FAQ_REVISION, AGE_REVISION, FAQ_SECTIONS, CONSULTATION_REVISION, HEAD]
 REVISIONS = REAL_MIGRATIONS + DESCENDANTS
 PHONE_A = "+919000000001"
 PHONE_B = "+919000000002"
@@ -124,6 +127,50 @@ ALTER TABLE patients ADD COLUMN age_recorded_on DATE;
 ALTER TABLE patients ADD COLUMN city VARCHAR(120);
 """
 
+FAQ_SECTIONS_SCHEMA = """
+ALTER TABLE faqs ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE faqs ADD COLUMN read_more TEXT NOT NULL DEFAULT '';
+ALTER TABLE faqs ADD COLUMN verification_required BOOLEAN NOT NULL DEFAULT 0;
+ALTER TABLE faqs ADD COLUMN verification_resolved BOOLEAN NOT NULL DEFAULT 0;
+"""
+
+CONSULTATION_SCHEMA = """
+CREATE TABLE consultation_requests (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    patient_id VARCHAR(36),
+    name VARCHAR(255) NOT NULL,
+    phone_number VARCHAR(20) NOT NULL,
+    concern TEXT NOT NULL,
+    source VARCHAR(32) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    notes TEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL
+);
+"""
+
+AVAILABILITY_SCHEMA = """
+CREATE TABLE appointment_type_settings (
+    appointment_type VARCHAR(64) NOT NULL PRIMARY KEY,
+    duration_minutes INTEGER NOT NULL,
+    buffer_before_minutes INTEGER NOT NULL,
+    buffer_after_minutes INTEGER NOT NULL
+);
+CREATE TABLE schedule_blocks (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    kind VARCHAR(32) NOT NULL,
+    start_time DATETIME NOT NULL,
+    end_time DATETIME NOT NULL,
+    reason TEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL
+);
+CREATE TABLE schedule_guard (
+    id INTEGER NOT NULL PRIMARY KEY,
+    token INTEGER NOT NULL
+);
+"""
+
 
 def build_revision_databases(directory: Path) -> dict[str, Path]:
     paths: dict[str, Path] = {}
@@ -146,9 +193,24 @@ def build_revision_databases(directory: Path) -> dict[str, Path]:
     apply_script(faq, FAQ_SCHEMA, FAQ_REVISION)
     paths[FAQ_REVISION] = faq
 
+    age = directory / f"{AGE_REVISION}.db"
+    shutil.copy(faq, age)
+    apply_script(age, AGE_SCHEMA, AGE_REVISION)
+    paths[AGE_REVISION] = age
+
+    sections = directory / f"{FAQ_SECTIONS}.db"
+    shutil.copy(age, sections)
+    apply_script(sections, FAQ_SECTIONS_SCHEMA, FAQ_SECTIONS)
+    paths[FAQ_SECTIONS] = sections
+
+    consultation = directory / f"{CONSULTATION_REVISION}.db"
+    shutil.copy(sections, consultation)
+    apply_script(consultation, CONSULTATION_SCHEMA, CONSULTATION_REVISION)
+    paths[CONSULTATION_REVISION] = consultation
+
     head = directory / f"{HEAD}.db"
-    shutil.copy(faq, head)
-    apply_script(head, AGE_SCHEMA, HEAD)
+    shutil.copy(consultation, head)
+    apply_script(head, AVAILABILITY_SCHEMA, HEAD)
     paths[HEAD] = head
     return paths
 
