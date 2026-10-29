@@ -5806,6 +5806,130 @@ textarea:focus-visible {
   font-size: 14px;
 }
 
+.privacy-hero {
+  padding: clamp(72px, 8vw, 120px) var(--page-gutter) clamp(40px, 5vw, 64px);
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: clamp(48px, 8vw, 120px);
+  align-items: end;
+  background: var(--color-ivory);
+}
+
+.privacy-hero h1 {
+  max-width: 14ch;
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(48px, 5.4vw, 76px);
+  line-height: 0.96;
+  letter-spacing: -0.035em;
+}
+
+.privacy-hero > div:last-child > p {
+  max-width: 38rem;
+  margin: 0;
+  color: var(--color-grey);
+  font-size: 16px;
+  line-height: 1.7;
+}
+
+.privacy-hero > div:last-child > p.privacy-meta {
+  margin-top: 18px;
+  color: var(--color-graphite);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.privacy-toc {
+  padding: 0 var(--page-gutter) 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  background: var(--color-ivory);
+}
+
+.privacy-toc a {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-blue);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.privacy-body {
+  padding: 8px var(--page-gutter) clamp(48px, 6vw, 88px);
+  background: var(--color-ivory);
+}
+
+.privacy-section {
+  padding: 40px 0;
+  display: grid;
+  grid-template-columns: minmax(180px, 0.72fr) 1.28fr;
+  gap: clamp(24px, 4vw, 64px);
+  border-top: 1px solid var(--color-mist);
+  scroll-margin-top: 96px;
+}
+
+.privacy-section h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(32px, 3vw, 42px);
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+
+.privacy-section p,
+.privacy-section li {
+  color: var(--color-charcoal);
+  font-size: 16px;
+  line-height: 1.7;
+}
+
+.privacy-section p {
+  margin: 0 0 16px;
+}
+
+.privacy-section ul {
+  margin: 0 0 16px;
+  padding-left: 1.15rem;
+}
+
+.privacy-section li + li {
+  margin-top: 8px;
+}
+
+.privacy-section p.privacy-confirm {
+  margin: 8px 0 0;
+  padding: 14px 16px;
+  border-left: 3px solid var(--color-blue);
+  color: var(--color-charcoal);
+  background: var(--color-stone);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.privacy-confirm strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.privacy-page .clinic-contact {
+  scroll-margin-top: 96px;
+}
+
+.privacy-page .clinic-contact dd > a:not(.button) {
+  color: var(--color-ivory);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .outstation-enquiry form .button {
   width: 100%;
   margin-top: 8px;
@@ -5955,6 +6079,35 @@ textarea:focus-visible {
 
   .outstation-enquiry form {
     padding: 28px 22px;
+  }
+
+  .privacy-hero {
+    grid-template-columns: 1fr;
+    gap: 32px;
+    padding: 32px var(--page-gutter) 28px;
+  }
+
+  .privacy-hero h1 {
+    font-size: clamp(40px, 12vw, 46px);
+  }
+
+  .privacy-toc {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .privacy-toc a {
+    min-height: 44px;
+  }
+
+  .privacy-section {
+    grid-template-columns: 1fr;
+    gap: 16px;
+    padding: 36px 0;
+  }
+
+  .privacy-section h2 {
+    font-size: 32px;
   }
 
   .site-footer__links {

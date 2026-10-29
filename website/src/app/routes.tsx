@@ -9,6 +9,7 @@ import { EntServicePage } from "../pages/EntServicePage";
 import { ExplainsPage } from "../pages/ExplainsPage";
 import { OutstationPage } from "../pages/OutstationPage";
 import { ContactPage } from "../pages/ContactPage";
+import { PrivacyPolicyPage } from "../pages/PrivacyPolicyPage";
 import { ConsultationFormPage } from "../pages/ConsultationFormPage";
 import { PreservationPage } from "../pages/PreservationPage";
 import { RevisionPage } from "../pages/RevisionPage";
@@ -32,6 +33,7 @@ export const router = createBrowserRouter([
       { path: "outstation", Component: OutstationPage },
       { path: "consultation/rhinoplasty", Component: ConsultationFormPage },
       { path: "contact", Component: ContactPage },
+      { path: "privacy", Component: PrivacyPolicyPage },
       { path: "*", Component: HomePage },
     ],
   },

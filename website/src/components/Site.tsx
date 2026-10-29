@@ -252,7 +252,10 @@ function Footer() {
       </div>
       <div className="site-footer__legal">
         <span>Medical outcomes vary with anatomy, healing and clinical variables.</span>
-        <span>Privacy · Medical disclaimer · Patient consent</span>
+        <span>
+          <Link to="/privacy">Privacy</Link>
+          {" · Medical disclaimer · Patient consent"}
+        </span>
       </div>
     </footer>
   );
