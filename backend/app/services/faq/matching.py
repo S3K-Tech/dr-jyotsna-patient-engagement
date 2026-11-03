@@ -263,6 +263,8 @@ def decide(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Match:
         return Match(kind="menu")
     if selection == "action:ask":
         return Match(kind="ask")
+    if selection.startswith("menu:"):
+        return Match(kind="category", reason=selection)
     if selection.startswith("faq:"):
         slug = selection[4:]
         if slug in by_slug:

@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.services.faq.content import CATEGORY_LABELS, CATEGORY_ORDER
 from app.services.faq.matching import FaqEntry, Match, decide, formatted_answer, is_patient_ready
 
 WELCOME_TEXT = (
     "Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋\n\n"
-    "How can we help you today?"
+    "How can we help you today?\n\n"
+    "Please select an option below:"
 )
-LIST_INTRO = "Here are some questions we can help with."
-MENU_TEXT = "Here are the questions we can help with. You can also type your question."
-CONTINUED_TEXT = "More questions we can help with:"
-ACTIONS_TEXT = "Can't find your question?"
+MENU_TEXT = "Please select an option below:"
+SEE_MORE = "See more questions"
+MAIN_MENU = "Main menu"
 NO_FAQS_TEXT = "Type your question in your own words, or ask the clinic team to help."
 ASK_TEXT = "Sure. Please type your question and we'll check our saved answers."
 FOLLOW_UP_TEXT = "Would you like to know more?"
@@ -28,7 +27,7 @@ EMERGENCY_TEXT = (
 )
 ASK_ANOTHER = "Ask another question"
 TALK_TO_CLINIC = "Talk to the clinic"
-LIST_BUTTON = "View questions"
+LIST_BUTTON = "Select option"
 UNMATCHED_TEXT = (
     "I don't have a saved answer that matches that question, so I won't guess. "
     "You can choose a question below, rephrase it, or ask the clinic team."
@@ -57,7 +56,6 @@ AWAITING_TEXT = {
 LIST_TITLE_LIMIT = 24
 BUTTON_TITLE_LIMIT = 20
 DESCRIPTION_LIMIT = 72
-SECTION_LIMIT = 24
 MAX_LIST_ROWS = 10
 
 
@@ -129,6 +127,8 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
             ],
             auto_resolved=True,
         )
+    if match.kind == "category":
+        return _turn(match, category_parts(ready, match.reason or ""))
     if match.kind == "menu":
         greet = (selection_id or "").strip() not in ("action:menu", "action:other")
         return _turn(match, welcome_parts(ready, greet=greet))
@@ -197,49 +197,191 @@ def _personal_text(topic: str | None) -> str:
     )
 
 
+# Navigation groups. Stored FAQ categories and answers stay as they are.
+# Slugs missing from this map are appended from their stored category.
+_MENU_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "rhinoplasty",
+        "Rhinoplasty & Nose Surgery",
+        (
+            "what_is_rhinoplasty",
+            "eligible",
+            "surgery_age",
+            "nose_shape",
+            "breathing_and_shape",
+            "crooked_nose",
+            "nose_hump",
+            "wide_nose",
+            "nose_tip",
+            "open_closed",
+            "closed_scars",
+            "revision_surgery",
+            "natural_results",
+            "before_after",
+            "reel_result",
+        ),
+    ),
+    (
+        "ent",
+        "ENT Treatments",
+        (
+            "sinusitis",
+            "blocked_nose",
+            "ear_pain",
+            "hearing_loss",
+            "ear_discharge",
+            "tonsil_surgery",
+            "throat_infection",
+            "snoring",
+            "child_ent",
+            "sinus_surgery",
+        ),
+    ),
+    (
+        "consultations",
+        "Consultations & Appointments",
+        (
+            "book_appointment",
+            "available_slots",
+            "online_consultation",
+            "consultation",
+            "what_to_bring",
+            "doctor_experience",
+        ),
+    ),
+    (
+        "recovery",
+        "Surgery & Recovery",
+        (
+            "surgery_pain",
+            "recovery",
+            "surgery_risks",
+            "hospital_stay",
+            "post_surgery_care",
+            "final_result",
+            "previous_surgeries",
+            "urgent_symptoms",
+        ),
+    ),
+    (
+        "fees",
+        "Fees & Insurance",
+        (
+            "rhinoplasty_price",
+            "procedure_cost",
+            "surgery_estimate",
+            "consultation_cost",
+            "payment_options",
+            "insurance_cover",
+        ),
+    ),
+    (
+        "clinic",
+        "Clinic Location & Timings",
+        (
+            "clinic_location",
+            "clinic_timings",
+            "travel_directions",
+            "outstation",
+            "family_member",
+        ),
+    ),
+)
+
+_STORED_CATEGORY_MENU = {
+    "top_questions": "rhinoplasty",
+    "rhinoplasty": "rhinoplasty",
+    "candidacy": "rhinoplasty",
+    "cosmetic_functional": "rhinoplasty",
+    "preservation_revision": "rhinoplasty",
+    "ent": "ent",
+    "consultation": "consultations",
+    "appointments": "consultations",
+    "preparation_recovery": "recovery",
+    "special": "recovery",
+    "pricing": "fees",
+    "costs": "fees",
+    "clinic": "clinic",
+}
+
+_NAV_ROWS = (
+    Row(id="action:menu", title=MAIN_MENU),
+    Row(id="action:ask", title=ASK_ANOTHER),
+)
+
+
 def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | None = None) -> list[OutPart]:
-    """Every patient-ready FAQ in one list, split only where WhatsApp's 10-row limit forces it."""
-    if intro is None:
-        intro = f"{WELCOME_TEXT}\n\n{LIST_INTRO}" if greet else MENU_TEXT
+    """Category menu only. Individual FAQs appear after a category is chosen."""
+    if intro is not None:
+        body = intro
+    elif greet:
+        body = WELCOME_TEXT
+    else:
+        body = MENU_TEXT
     actions = [
         Row(id="action:ask", title=ASK_ANOTHER),
         Row(id="action:talk", title=TALK_TO_CLINIC),
     ]
-    rows_by_category = _rows_by_category(ready)
-    total = sum(len(rows) for _label, rows in rows_by_category)
-    if total == 0:
-        if intro is None:
-            body = f"{WELCOME_TEXT}\n\n{NO_FAQS_TEXT}" if greet else NO_FAQS_TEXT
-        else:
-            body = f"{intro}\n\n{NO_FAQS_TEXT}"
-        return [OutPart(body=body, kind="buttons", sections=[Section(title="Options", rows=actions)])]
+    if not ready:
+        text = body if NO_FAQS_TEXT in body else f"{body}\n\n{NO_FAQS_TEXT}"
+        return [OutPart(body=text, kind="buttons", sections=[Section(title="Options", rows=actions)])]
+    rows = _category_rows(ready)
+    if not rows:
+        text = body if NO_FAQS_TEXT in body else f"{body}\n\n{NO_FAQS_TEXT}"
+        return [OutPart(body=text, kind="buttons", sections=[Section(title="Options", rows=actions)])]
+    return [
+        OutPart(
+            body=body,
+            kind="list",
+            sections=[Section(title="How we can help", rows=rows)],
+            list_button=LIST_BUTTON,
+        )
+    ]
 
-    if total + len(actions) <= MAX_LIST_ROWS:
-        sections = [Section(title=label, rows=rows) for label, rows in rows_by_category]
-        sections.append(Section(title="Next step", rows=actions))
-        return [OutPart(body=intro, kind="list", sections=sections, list_button=LIST_BUTTON)]
 
-    parts: list[OutPart] = []
-    current: list[Section] = []
-    room = MAX_LIST_ROWS
-    for label, rows in rows_by_category:
-        pending = list(rows)
-        while pending:
-            if room == 0:
-                parts.append(_list_part(intro if not parts else CONTINUED_TEXT, current))
-                current, room = [], MAX_LIST_ROWS
-            take = pending[:room]
-            pending = pending[room:]
-            current.append(Section(title=label, rows=take))
-            room -= len(take)
-    if current and room >= len(actions):
-        current.append(Section(title="Next step", rows=actions))
-        parts.append(_list_part(intro if not parts else CONTINUED_TEXT, current))
-        return parts
-    if current:
-        parts.append(_list_part(intro if not parts else CONTINUED_TEXT, current))
-    parts.append(OutPart(body=ACTIONS_TEXT, kind="buttons", sections=[Section(title="Options", rows=actions)]))
-    return parts
+def category_parts(ready: list[FaqEntry], selection: str) -> list[OutPart]:
+    key, page = _parse_menu(selection)
+    grouped = {group_key: (label, faqs) for group_key, label, faqs in _grouped_faqs(ready)}
+    found = grouped.get(key)
+    if found is None:
+        return welcome_parts(ready, greet=False)
+    label, faqs = found
+    if not faqs:
+        return [
+            OutPart(
+                body=(
+                    f"{label}\n\nThe clinic has not approved a saved answer for this topic yet. "
+                    "Type your question, or talk to the team."
+                ),
+                kind="buttons",
+                sections=[
+                    Section(
+                        title="Next step",
+                        rows=[*_NAV_ROWS, Row(id="action:talk", title=TALK_TO_CLINIC)],
+                    )
+                ],
+            )
+        ]
+    offset = page
+    if offset >= len(faqs) and offset > 0:
+        return category_parts(ready, f"menu:{key}")
+    room = MAX_LIST_ROWS - len(_NAV_ROWS)
+    chunk = faqs[offset : offset + room]
+    more = offset + room < len(faqs)
+    if more:
+        chunk = chunk[:-1]
+    rows = [_faq_row(faq) for faq in chunk]
+    if more:
+        rows.append(Row(id=f"menu:{key}:{offset + len(chunk)}", title=SEE_MORE))
+    rows.extend(_NAV_ROWS)
+    return [
+        OutPart(
+            body=f"{label}\n\nChoose a question, or type your own.",
+            kind="list",
+            sections=[Section(title="Questions", rows=rows)],
+            list_button=LIST_BUTTON,
+        )
+    ]
 
 
 def _list_part(body: str, sections: list[Section]) -> OutPart:
@@ -275,19 +417,56 @@ def _awaiting_parts(topic: str | None, ready: list[FaqEntry]) -> list[OutPart]:
     return [OutPart(body=body, kind=kind, sections=[Section(title="Next step", rows=rows)], list_button="Next step")]
 
 
-def _rows_by_category(ready: list[FaqEntry]) -> list[tuple[str, list[Row]]]:
-    order = {category: index for index, category in enumerate(CATEGORY_ORDER)}
-    ordered = sorted(
-        ready,
-        key=lambda faq: (order.get(faq.category, len(order)), faq.category, faq.display_order, faq.question),
-    )
-    grouped: list[tuple[str, list[Row]]] = []
-    for faq in ordered:
-        label = clip(CATEGORY_LABELS.get(faq.category, faq.category.title()), SECTION_LIMIT)
-        if not grouped or grouped[-1][0] != label:
-            grouped.append((label, []))
-        grouped[-1][1].append(_faq_row(faq))
-    return grouped
+def _category_rows(ready: list[FaqEntry]) -> list[Row]:
+    rows: list[Row] = []
+    for key, label, _faqs in _grouped_faqs(ready):
+        if key == "other" and not _faqs:
+            continue
+        title = clip(label, LIST_TITLE_LIMIT)
+        description = "" if title == label else clip(label, DESCRIPTION_LIMIT)
+        rows.append(Row(id=f"menu:{key}", title=title, description=description))
+    rows.append(Row(id="action:talk", title="Talk to our Team"))
+    return rows[:MAX_LIST_ROWS]
+
+
+def _grouped_faqs(ready: list[FaqEntry]) -> list[tuple[str, str, list[FaqEntry]]]:
+    by_slug = {faq.slug: faq for faq in ready}
+    placed: set[str] = set()
+    groups: list[tuple[str, str, list[FaqEntry]]] = []
+    for key, label, slugs in _MENU_CATEGORIES:
+        faqs = []
+        for slug in slugs:
+            faq = by_slug.get(slug)
+            if faq is None or faq.slug in placed:
+                continue
+            faqs.append(faq)
+            placed.add(faq.slug)
+        groups.append((key, label, faqs))
+    extras: dict[str, list[FaqEntry]] = {key: [] for key, _label, _slugs in _MENU_CATEGORIES}
+    other: list[FaqEntry] = []
+    for faq in sorted(ready, key=lambda item: (item.display_order, item.question)):
+        if faq.slug in placed:
+            continue
+        target = _STORED_CATEGORY_MENU.get(faq.category)
+        if target in extras:
+            extras[target].append(faq)
+        else:
+            other.append(faq)
+    merged: list[tuple[str, str, list[FaqEntry]]] = []
+    for key, label, faqs in groups:
+        merged.append((key, label, faqs + extras[key]))
+    if other:
+        merged.append(("other", "Other questions", other))
+    return merged
+
+
+def _parse_menu(selection: str) -> tuple[str, int]:
+    parts = (selection or "").split(":")
+    key = parts[1] if len(parts) > 1 else ""
+    page = 0
+    if len(parts) > 2 and parts[2].isdigit():
+        page = int(parts[2])
+    return key, page
 
 
 def _faq_row(faq: FaqEntry) -> Row:
@@ -302,8 +481,9 @@ def _follow_up(faq: FaqEntry, by_slug: dict[str, FaqEntry]) -> OutPart:
         if related is None or related.slug == faq.slug:
             continue
         rows.append(_faq_row(related))
-    rows = rows[: MAX_LIST_ROWS - 2]
-    rows.append(Row(id="action:menu", title=ASK_ANOTHER))
+    rows = rows[: MAX_LIST_ROWS - 3]
+    rows.append(Row(id="action:menu", title=MAIN_MENU))
+    rows.append(Row(id="action:ask", title=ASK_ANOTHER))
     rows.append(Row(id="action:talk", title=TALK_TO_CLINIC))
     kind = "buttons" if len(rows) <= 3 and all(len(row.title) <= BUTTON_TITLE_LIMIT for row in rows) else "list"
     return OutPart(
