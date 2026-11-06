@@ -17,6 +17,13 @@ export type CreatePatientForm = {
 
 export type CreatePatientErrors = Partial<Record<"givenName" | "surname" | "phone" | "age" | "email" | "address" | "city" | "optIn" | "consentSource", string>>;
 
+export const DUPLICATE_PATIENT_MESSAGE =
+  "Patient record already exists. Please open the existing patient profile.";
+
+export function patientDisplayName(form: Pick<CreatePatientForm, "givenName" | "surname">): string {
+  return [form.givenName.trim(), form.surname.trim()].filter(Boolean).join(" ");
+}
+
 export const EMPTY_CREATE_FORM: CreatePatientForm = {
   givenName: "",
   surname: "",

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createPatientPayload, EMPTY_CREATE_FORM, validateCreatePatient, type CreatePatientForm } from "./patientCreate";
+import {
+  createPatientPayload,
+  DUPLICATE_PATIENT_MESSAGE,
+  EMPTY_CREATE_FORM,
+  patientDisplayName,
+  validateCreatePatient,
+  type CreatePatientForm,
+} from "./patientCreate";
 
 function form(overrides: Partial<CreatePatientForm> = {}): CreatePatientForm {
   return { ...EMPTY_CREATE_FORM, givenName: "Asha", phone: "9000000901", optIn: "no", ...overrides };
@@ -68,5 +75,12 @@ describe("createPatientPayload", () => {
     expect(payload.consent_source).toBeNull();
     expect(payload.age).toBeNull();
     expect(payload.surname).toBeNull();
+  });
+});
+
+describe("patientDisplayName", () => {
+  it("joins the given name and surname the same way the record is stored", () => {
+    expect(patientDisplayName(form({ givenName: " Asha ", surname: " Rao " }))).toBe("Asha Rao");
+    expect(DUPLICATE_PATIENT_MESSAGE).toBe("Patient record already exists. Please open the existing patient profile.");
   });
 });

@@ -13,6 +13,7 @@ from app.schemas.dto import (
     PatientCreate,
     PatientFilterOptions,
     PatientList,
+    PatientLookup,
     PatientRead,
     PatientUpdate,
     SendBlockRead,
@@ -25,6 +26,7 @@ from app.services.patients.patient_service import (
     create_patient,
     designate_primary_contact,
     list_patients,
+    lookup_same_patient,
     opted_out_phones,
     patient_filter_options,
     record_opt_out,
@@ -159,6 +161,25 @@ def get_filter_options(
     _: AdminUser = Depends(get_current_user),
 ) -> PatientFilterOptions:
     return PatientFilterOptions(**patient_filter_options(db))
+
+
+@router.get("/lookup", response_model=PatientLookup)
+def lookup_patient(
+    phone_number: str = Query(min_length=8, max_length=32),
+    name: str = Query(min_length=1, max_length=255),
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+) -> PatientLookup:
+    try:
+        phone, match, existing = lookup_same_patient(db, phone_number, name)
+    except (PatientError, PhoneNumberError) as exc:
+        raise _error(exc) from exc
+    return PatientLookup(
+        phone_number=phone,
+        patient_id=match.id if match is not None else None,
+        name=match.name if match is not None else None,
+        others_on_phone=len(existing),
+    )
 
 
 @router.post("", response_model=PatientRead, status_code=201)

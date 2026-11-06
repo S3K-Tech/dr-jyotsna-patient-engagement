@@ -29,6 +29,9 @@ EXPECTED_COUNTS = {
     "pricing": 5,
     "consultation": 6,
     "special": 4,
+    "ear": 8,
+    "sinus": 8,
+    "allergy": 8,
 }
 
 # Summary sentence and a sentence that appears only in the Read More paragraph.
@@ -98,7 +101,7 @@ def _rows() -> list[Faq]:
 
 
 def test_catalog_has_fifty_faqs_in_six_categories():
-    assert len(STARTER_FAQS) == 50
+    assert len(STARTER_FAQS) == 74
     counts: dict[str, int] = {}
     for faq in STARTER_FAQS:
         assert faq.category in EXPECTED_COUNTS
@@ -108,7 +111,7 @@ def test_catalog_has_fifty_faqs_in_six_categories():
         assert summary.strip()
         assert detail.strip()
     assert counts == EXPECTED_COUNTS
-    assert CATEGORY_ORDER[:6] == tuple(EXPECTED_COUNTS)
+    assert CATEGORY_ORDER[: len(EXPECTED_COUNTS)] == tuple(EXPECTED_COUNTS)
     for category in EXPECTED_COUNTS:
         assert CATEGORY_LABELS[category]
 
@@ -126,7 +129,7 @@ def test_both_placeholder_markers_stay_on_exactly_six_drafts():
 def test_unapproved_faqs_are_not_usable_answers(client: TestClient, auth_header):
     rows = _rows()
     starters = {faq.slug: faq for faq in rows if faq.slug in {item.slug for item in STARTER_FAQS}}
-    assert len(starters) == 50
+    assert len(starters) == 74
     assert not any(is_patient_ready(faq) for faq in starters.values())
 
     listed = client.get("/api/faqs", headers=auth_header).json()

@@ -238,6 +238,15 @@ class PatientList(BaseModel):
     total: int
 
 
+class PatientLookup(BaseModel):
+    """Whether this name and phone already belong to one patient. Other names on the phone are not a match."""
+
+    phone_number: str
+    patient_id: str | None = None
+    name: str | None = None
+    others_on_phone: int = 0
+
+
 class PatientFilterOption(BaseModel):
     value: str
     count: int

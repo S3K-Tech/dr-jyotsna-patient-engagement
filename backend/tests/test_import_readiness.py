@@ -29,7 +29,8 @@ FAQ_REVISION = "f8c2a91d4e77"
 AGE_REVISION = "d5e1a7c3b920"
 FAQ_SECTIONS = "c8f4a2e91b06"
 CONSULTATION_REVISION = "b4e8c1d90a27"
-HEAD = "e7a1c4b92d08"
+AVAILABILITY_REVISION = "e7a1c4b92d08"
+HEAD = "a9c3e1b74f20"
 REAL_MIGRATIONS = [
     INITIAL,
     "b7c1e4a92f10",
@@ -37,7 +38,15 @@ REAL_MIGRATIONS = [
     "f3a9c2e81b70",
     PREVIOUS,
 ]
-DESCENDANTS = [IMPORT_MIGRATION, FAQ_REVISION, AGE_REVISION, FAQ_SECTIONS, CONSULTATION_REVISION, HEAD]
+DESCENDANTS = [
+    IMPORT_MIGRATION,
+    FAQ_REVISION,
+    AGE_REVISION,
+    FAQ_SECTIONS,
+    CONSULTATION_REVISION,
+    AVAILABILITY_REVISION,
+    HEAD,
+]
 REVISIONS = REAL_MIGRATIONS + DESCENDANTS
 PHONE_A = "+919000000001"
 PHONE_B = "+919000000002"
@@ -171,6 +180,14 @@ CREATE TABLE schedule_guard (
 );
 """
 
+IDENTITY_SCHEMA = """
+ALTER TABLE conversations ADD COLUMN booking_step VARCHAR(16);
+ALTER TABLE conversations ADD COLUMN booking_concern TEXT;
+ALTER TABLE patients ADD COLUMN name_key VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE patients ADD COLUMN birth_key VARCHAR(10) NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX uq_patients_identity ON patients (phone_number, name_key, birth_key);
+"""
+
 
 def build_revision_databases(directory: Path) -> dict[str, Path]:
     paths: dict[str, Path] = {}
@@ -208,9 +225,14 @@ def build_revision_databases(directory: Path) -> dict[str, Path]:
     apply_script(consultation, CONSULTATION_SCHEMA, CONSULTATION_REVISION)
     paths[CONSULTATION_REVISION] = consultation
 
+    availability = directory / f"{AVAILABILITY_REVISION}.db"
+    shutil.copy(consultation, availability)
+    apply_script(availability, AVAILABILITY_SCHEMA, AVAILABILITY_REVISION)
+    paths[AVAILABILITY_REVISION] = availability
+
     head = directory / f"{HEAD}.db"
-    shutil.copy(consultation, head)
-    apply_script(head, AVAILABILITY_SCHEMA, HEAD)
+    shutil.copy(availability, head)
+    apply_script(head, IDENTITY_SCHEMA, HEAD)
     paths[HEAD] = head
     return paths
 
@@ -259,16 +281,29 @@ def seed_before_import(conn) -> None:
 
 
 def seed_after_import(conn) -> None:
-    conn.execute(
-        text(
-            """
-            INSERT INTO patients (
-                id, name, phone_number, status, is_primary_contact, source, created_at, updated_at
-            )
-            VALUES
+    columns = {row[1] for row in conn.execute(text("PRAGMA table_info(patients)")).fetchall()}
+    identity = ""
+    if "name_key" in columns:
+        identity = ", name_key, birth_key"
+        values = """
+            ('p1', 'Synthetic One', :phone_a, 'active', 1, NULL, 'synthetic one', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+            ('p2', 'Synthetic Household', :phone_a, 'active', 0, 'household_contact', 'synthetic household', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+            ('p3', 'Synthetic Unassigned', :phone_c, 'active', 0, 'household_contact', 'synthetic unassigned', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """
+    else:
+        values = """
             ('p1', 'Synthetic One', :phone_a, 'active', 1, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
             ('p2', 'Synthetic Household', :phone_a, 'active', 0, 'household_contact', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
             ('p3', 'Synthetic Unassigned', :phone_c, 'active', 0, 'household_contact', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """
+    conn.execute(
+        text(
+            f"""
+            INSERT INTO patients (
+                id, name, phone_number, status, is_primary_contact, source{identity}, created_at, updated_at
+            )
+            VALUES
+            {values}
             """
         ),
         {"phone_a": PHONE_A, "phone_c": PHONE_C},

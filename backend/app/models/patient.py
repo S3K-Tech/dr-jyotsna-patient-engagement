@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     text,
     true,
 )
@@ -67,10 +68,16 @@ class Patient(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("is_primary_contact"),
             sqlite_where=text("is_primary_contact = 1"),
         ),
+        # Same person: same phone, folded name, and birth date (blank when no date is recorded).
+        # A different name, or the same name with a different birth date, stays a separate record.
+        UniqueConstraint("phone_number", "name_key", "birth_key", name="uq_patients_identity"),
         CheckConstraint("age IS NULL OR (age >= 0 AND age <= 130)", name="age_range"),
     )
 
     name: Mapped[str] = mapped_column(String(255))
+    # Folded name and birth date. Blank birth_key means no date of birth was recorded.
+    name_key: Mapped[str] = mapped_column(String(255), default="")
+    birth_key: Mapped[str] = mapped_column(String(10), default="")
     phone_number: Mapped[str] = mapped_column(String(20), index=True)
     is_primary_contact: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -138,3 +145,15 @@ class PatientConsentEvent(UUIDPrimaryKeyMixin, Base):
         index=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+def _sync_patient_name_key(_mapper, _connection, target: Patient) -> None:
+    from app.services.patient_import.parsing import name_key
+
+    target.name_key = name_key(target.name or "")
+    born = target.date_of_birth
+    target.birth_key = born.isoformat() if born is not None else ""
+
+
+event.listen(Patient, "before_insert", _sync_patient_name_key)
+event.listen(Patient, "before_update", _sync_patient_name_key)

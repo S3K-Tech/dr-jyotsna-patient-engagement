@@ -233,8 +233,15 @@ class ConversationService:
         selection_id: str | None,
         idempotency_key: str,
     ) -> None:
-        plan = plan_turn(text, selection_id, list_faqs(db))
+        plan = plan_turn(
+            text,
+            selection_id,
+            list_faqs(db),
+            booking_step=conversation.booking_step,
+            booking_concern=conversation.booking_concern,
+        )
         _apply_plan(conversation, plan)
+        _apply_booking(conversation, plan)
         # Only the appointment detector opens a consultation request. Talking to
         # the clinic, a medical question, or an FAQ answer does not.
         if plan.attention_reason == AttentionReason.appointment_request.value:
@@ -243,6 +250,8 @@ class ConversationService:
                 patient=patient,
                 conversation=conversation,
                 message=text,
+                concern=plan.request_concern,
+                preferred_timing=plan.request_timing,
             )
         db.commit()
         first_key = f"{idempotency_key}:0"
@@ -584,6 +593,21 @@ def extract_incoming(raw: dict) -> tuple[str, str | None]:
 def extract_incoming_text(raw: dict) -> str:
     text, _selection = extract_incoming(raw)
     return text
+
+
+def _apply_booking(conversation: Conversation, plan: TurnPlan) -> None:
+    action = plan.booking_step_set
+    if action is None:
+        return
+    if action == "clear":
+        conversation.booking_step = None
+        conversation.booking_concern = None
+    elif action == "concern":
+        conversation.booking_step = "concern"
+        conversation.booking_concern = None
+    elif action == "timing":
+        conversation.booking_step = "timing"
+        conversation.booking_concern = (plan.booking_concern or "")[:4000] or None
 
 
 def _apply_plan(conversation: Conversation, plan: TurnPlan) -> None:

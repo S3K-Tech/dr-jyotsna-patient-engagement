@@ -7,7 +7,15 @@ from fastapi.testclient import TestClient
 
 from app.models.faq_reply_log import FaqReplyLog
 from app.services.faq.content import CLINIC_APPROVAL_REQUIRED, STARTER_FAQS
-from app.services.faq.flow import AWAITING_TEXT, EMERGENCY_TEXT, MAX_LIST_ROWS, UNMATCHED_TEXT, plan_turn
+from app.services.faq.flow import (
+    AWAITING_TEXT,
+    BOOKING_RECEIVED_TEXT,
+    EMERGENCY_TEXT,
+    HANDOFF_TEXT,
+    MAX_LIST_ROWS,
+    UNMATCHED_TEXT,
+    plan_turn,
+)
 from app.services.faq.matching import decide, is_patient_ready, is_placeholder_answer
 from app.services.whatsapp.meta_whatsapp_service import SentMessage
 
@@ -52,7 +60,7 @@ def test_starter_clinic_faqs_ship_without_answers():
     for slug in UNANSWERED_SLUGS:
         assert is_placeholder_answer(starters[slug].answer)
     assert not any(is_patient_ready(faq) for faq in STARTER_FAQS)
-    assert len(STARTER_FAQS) == 50
+    assert len(STARTER_FAQS) == 74
 
 
 def test_needs_review_faq_is_never_matched_or_listed():
@@ -119,9 +127,15 @@ def test_welcome_lists_seven_categories_and_not_every_question():
     assert "Please select an option below:" in body
     assert not any(row_id.startswith("faq:") for row_id in _ids(plan.parts))
     titles = _titles(plan.parts[0])
+    assert titles[0] == "Book Consultation"
     assert titles[-1] == "Talk to our Team"
-    assert len(titles) == 7
+    assert "More topics" in titles
+    assert "Ear Treatments" not in titles
+    assert len(titles) == 9
+    assert _ids(plan.parts)[0] == "action:book"
+    assert plan.parts[0].sections[0].rows[0].description == "Book a Consultation / Appointment"
     assert plan.parts[0].list_button == "Select option"
+    assert sum(len(section.rows) for section in plan.parts[0].sections) <= MAX_LIST_ROWS
 
 
 def test_category_selection_lists_only_that_category_and_can_page():
@@ -144,7 +158,7 @@ def test_category_selection_lists_only_that_category_and_can_page():
     assert not back.parts[0].body.startswith("Hi! Welcome")
 
     every: set[str] = set()
-    for key in ("rhinoplasty", "ent", "consultations", "recovery", "fees", "clinic"):
+    for key in ("rhinoplasty", "ent", "consultations", "recovery", "fees", "clinic", "ear", "sinus", "allergy"):
         selection = f"menu:{key}"
         while selection:
             page = plan_turn("", selection, APPROVED)
@@ -162,8 +176,10 @@ def test_small_faq_set_opens_only_categories_that_have_answers():
     assert not any(row_id.startswith("faq:") for row_id in ids)
     assert "menu:rhinoplasty" in ids
     assert "menu:clinic" in ids
+    assert ids[0] == "action:book"
     assert ids[-1] == "action:talk"
-    assert len(ids) == 7
+    assert "menu:topics" not in ids
+    assert len(ids) == 8
 
 
 def test_extra_questions_stay_inside_a_category_page():
@@ -187,7 +203,7 @@ def test_extra_questions_stay_inside_a_category_page():
 def test_no_approved_faqs_still_offers_the_clinic():
     plan = plan_turn("Hi", None, list(STARTER_FAQS))
     assert len(plan.parts) == 1
-    assert _titles(plan.parts[0]) == ["Ask another question", "Talk to the clinic"]
+    assert _titles(plan.parts[0]) == ["Book Consultation", "Ask another question", "Talk to the clinic"]
 
 
 def test_ask_another_question_from_welcome_prompts_for_typing():
@@ -717,3 +733,88 @@ def test_stop_still_opts_out_and_bad_signatures_are_rejected(client: TestClient,
 
     rejected = client.post("/api/webhooks/whatsapp", content=b"{}", headers={"X-Hub-Signature-256": "sha256=deadbeef"})
     assert rejected.status_code == 403
+
+
+def test_book_option_collects_concern_and_time_and_does_not_confirm():
+    welcome = plan_turn("Hi", None, APPROVED)
+    assert _ids(welcome.parts)[0] == "action:book"
+    assert not any(row_id.startswith("faq:") for row_id in _ids(welcome.parts))
+
+    started = plan_turn("", "action:book", APPROVED)
+    assert started.set_status is None
+    assert started.attention is None
+    assert started.booking_step_set == "concern"
+    assert "sudden hearing loss" in started.parts[0].body
+    assert _ids(started.parts)[-2:] == ["action:menu", "action:talk"]
+
+    concern = plan_turn("Ear pain for three days", None, APPROVED, booking_step="concern")
+    assert concern.booking_step_set == "timing"
+    assert concern.booking_concern == "Ear pain for three days"
+    assert concern.request_concern is None
+    assert "does not confirm" in concern.parts[0].body
+
+    finished = plan_turn(
+        "Tuesday morning",
+        None,
+        APPROVED,
+        booking_step="timing",
+        booking_concern=concern.booking_concern,
+    )
+    assert finished.attention_reason == "appointment_request"
+    assert finished.set_status == "pending_human"
+    assert finished.request_concern == "Ear pain for three days"
+    assert finished.request_timing == "Tuesday morning"
+    assert finished.parts[0].body == BOOKING_RECEIVED_TEXT
+    assert "not a confirmed appointment" in finished.parts[0].body
+
+    typed = plan_turn("Please book me tomorrow at 3 pm", None, APPROVED)
+    assert typed.attention_reason == "appointment_request"
+    assert typed.parts[0].body == HANDOFF_TEXT
+    assert typed.request_concern is None
+
+
+def test_booking_still_allows_the_menu_the_clinic_and_an_emergency():
+    menu = plan_turn("menu", None, APPROVED, booking_step="concern")
+    assert menu.booking_step_set == "clear"
+    assert _ids(menu.parts)[0] == "action:book"
+
+    talk = plan_turn("", "action:talk", APPROVED, booking_step="timing", booking_concern="Ear pain")
+    assert talk.attention_reason == "human_requested"
+    assert talk.booking_step_set == "clear"
+    assert talk.request_concern is None
+    assert talk.parts[0].body == HANDOFF_TEXT
+
+    emergency = plan_turn("I can't breathe", None, APPROVED, booking_step="concern")
+    assert emergency.attention_reason == "emergency"
+    assert emergency.booking_step_set == "clear"
+    assert emergency.request_concern is None
+
+
+def test_new_treatment_questions_open_from_their_category_and_return_home():
+    topics = plan_turn("", "menu:topics", APPROVED)
+    assert _ids(topics.parts)[:3] == ["menu:ear", "menu:sinus", "menu:allergy"]
+    assert _ids(topics.parts)[-2:] == ["action:menu", "action:talk"]
+    assert sum(len(section.rows) for section in topics.parts[0].sections) <= MAX_LIST_ROWS
+
+    ear = plan_turn("", "menu:ear", APPROVED)
+    ear_ids = _ids(ear.parts)
+    assert ear_ids[0] == "faq:ear_pain_cause"
+    assert "faq:sinus_symptoms" not in ear_ids
+    assert "faq:morning_sneezing" not in ear_ids
+    assert ear_ids[-2:] == ["action:menu", "action:ask"]
+    assert sum(len(section.rows) for section in ear.parts[0].sections) <= MAX_LIST_ROWS
+
+    hearing = plan_turn("", "faq:sudden_hearing_loss", APPROVED)
+    assert hearing.answer_intended is True
+    assert "same day" in hearing.parts[0].body.lower()
+    breath = plan_turn("", "faq:allergy_breathing_sleep", APPROVED)
+    assert "emergency care" in breath.parts[0].body.lower()
+
+    home = plan_turn("", "action:menu", APPROVED)
+    assert _ids(home.parts)[0] == "action:book"
+    assert not any(row_id.startswith("faq:") for row_id in _ids(home.parts))
+
+    existing = plan_turn("What should I do if I have ear pain?", None, APPROVED)
+    assert existing.matched_slug == "ear_pain"
+    added = plan_turn("Why do I have ear pain?", None, APPROVED)
+    assert added.matched_slug == "ear_pain_cause"

@@ -27,6 +27,24 @@ EMERGENCY_TEXT = (
 )
 ASK_ANOTHER = "Ask another question"
 TALK_TO_CLINIC = "Talk to the clinic"
+BOOK_TITLE = "Book Consultation"
+BOOK_DESCRIPTION = "Book a Consultation / Appointment"
+MORE_TOPICS = "More topics"
+ASK_CONCERN_TEXT = (
+    "Please describe your concern in one message. "
+    "If you have sudden hearing loss, trouble breathing, heavy bleeding, or severe pain, "
+    "seek medical care now instead of waiting for an appointment."
+)
+ASK_TIMING_TEXT = (
+    "What day and time would you prefer? "
+    "The clinic checks the schedule and confirms a time. "
+    "This message does not confirm the appointment."
+)
+BOOKING_RECEIVED_TEXT = (
+    "Thank you. We've passed your consultation request to the clinic. "
+    "This is not a confirmed appointment until the clinic approves a time. "
+    "Someone from the team will get back to you."
+)
 LIST_BUTTON = "Select option"
 UNMATCHED_TEXT = (
     "I don't have a saved answer that matches that question, so I won't guess. "
@@ -98,6 +116,11 @@ class TurnPlan:
     matched_slug: str | None = None
     match_reason: str | None = None
     answer_intended: bool = False
+    # clear | concern | timing. None leaves a booking the patient already started.
+    booking_step_set: str | None = None
+    booking_concern: str | None = None
+    request_concern: str | None = None
+    request_timing: str | None = None
 
 
 def _turn(match: Match, parts: list[OutPart], **kwargs) -> TurnPlan:
@@ -111,7 +134,34 @@ def _turn(match: Match, parts: list[OutPart], **kwargs) -> TurnPlan:
     )
 
 
-def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> TurnPlan:
+def plan_turn(
+    text: str,
+    selection_id: str | None,
+    faqs: list[FaqEntry],
+    *,
+    booking_step: str | None = None,
+    booking_concern: str | None = None,
+) -> TurnPlan:
+    """Reply for one inbound message.
+
+    `booking_step` is the consultation request the patient is in the middle of.
+    Free text there is their concern or preferred time. Emergency wording and an
+    explicit menu or handoff selection still leave that request unfinished.
+    """
+    selection = (selection_id or "").strip()
+    if selection == "action:book":
+        return _ask_concern()
+    if booking_step in {"concern", "timing"}:
+        match = decide(text, selection_id, faqs)
+        if _booking_captures(match, text or "", selection):
+            return _capture_booking(booking_step, booking_concern, text or "")
+        plan = _plan_matched(text, selection_id, faqs)
+        plan.booking_step_set = "clear"
+        return plan
+    return _plan_matched(text, selection_id, faqs)
+
+
+def _plan_matched(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> TurnPlan:
     match = decide(text, selection_id, faqs)
     ready = patient_ready(faqs)
     by_slug = {faq.slug: faq for faq in ready}
@@ -128,6 +178,8 @@ def plan_turn(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Turn
             auto_resolved=True,
         )
     if match.kind == "category":
+        if (match.reason or "").startswith("menu:topics"):
+            return _turn(match, topics_parts(ready))
         return _turn(match, category_parts(ready, match.reason or ""))
     if match.kind == "menu":
         greet = (selection_id or "").strip() not in ("action:menu", "action:other")
@@ -286,7 +338,52 @@ _MENU_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "family_member",
         ),
     ),
+    (
+        "ear",
+        "Ear Treatments",
+        (
+            "ear_pain_cause",
+            "ear_fullness",
+            "ear_ringing",
+            "sudden_hearing_loss",
+            "ear_itch_discharge",
+            "frequent_ear_infection",
+            "ear_vertigo",
+            "ear_wax_removal",
+        ),
+    ),
+    (
+        "sinus",
+        "Sinus Treatments",
+        (
+            "sinus_symptoms",
+            "frequent_nasal_block",
+            "sinus_facial_pain",
+            "repeated_sinus_infection",
+            "sinus_headache",
+            "cold_or_sinusitis",
+            "sinus_when_to_consult",
+            "chronic_sinusitis",
+        ),
+    ),
+    (
+        "allergy",
+        "Allergy Treatments",
+        (
+            "morning_sneezing",
+            "sneeze_runny_nose",
+            "dust_pollen_allergy",
+            "allergic_rhinitis",
+            "allergy_blocked_nose",
+            "allergy_breathing_sleep",
+            "allergy_treatment",
+            "allergy_when_to_consult",
+        ),
+    ),
 )
+
+# Ear, sinus, and allergy open from "More topics" so the first list stays within WhatsApp's 10-row limit.
+_EXTRA_MENU_KEYS = ("ear", "sinus", "allergy")
 
 _STORED_CATEGORY_MENU = {
     "top_questions": "rhinoplasty",
@@ -302,12 +399,97 @@ _STORED_CATEGORY_MENU = {
     "pricing": "fees",
     "costs": "fees",
     "clinic": "clinic",
+    "ear": "ear",
+    "sinus": "sinus",
+    "allergy": "allergy",
 }
 
 _NAV_ROWS = (
     Row(id="action:menu", title=MAIN_MENU),
     Row(id="action:ask", title=ASK_ANOTHER),
 )
+
+
+def _booking_nav() -> list[Row]:
+    return [
+        Row(id="action:menu", title=MAIN_MENU),
+        Row(id="action:talk", title=TALK_TO_CLINIC),
+    ]
+
+
+def _ask_concern() -> TurnPlan:
+    return TurnPlan(
+        parts=[
+            OutPart(
+                body=ASK_CONCERN_TEXT,
+                kind="buttons",
+                sections=[Section(title="Next step", rows=_booking_nav())],
+            )
+        ],
+        booking_step_set="concern",
+        match_kind="menu",
+    )
+
+
+def _booking_captures(match: Match, text: str, selection: str) -> bool:
+    """Free text answers the booking question. Safety and explicit navigation do not."""
+    if selection:
+        return False
+    if match.kind in {"emergency", "personal"}:
+        return False
+    if match.kind == "handoff" and match.reason != "appointment_request":
+        return False
+    # "hi" or "menu" leaves the booking and shows the welcome list again.
+    if match.kind == "menu" and text.strip():
+        return False
+    return True
+
+
+def _capture_booking(step: str, saved_concern: str | None, text: str) -> TurnPlan:
+    cleaned = " ".join(text.split())
+    if step == "concern":
+        if not cleaned:
+            return _ask_concern()
+        return TurnPlan(
+            parts=[
+                OutPart(
+                    body=ASK_TIMING_TEXT,
+                    kind="buttons",
+                    sections=[Section(title="Next step", rows=_booking_nav())],
+                )
+            ],
+            booking_step_set="timing",
+            booking_concern=cleaned[:4000],
+            match_kind="menu",
+        )
+    concern = " ".join((saved_concern or "").split())
+    if not concern:
+        return _ask_concern()
+    if not cleaned:
+        return TurnPlan(
+            parts=[
+                OutPart(
+                    body=ASK_TIMING_TEXT,
+                    kind="buttons",
+                    sections=[Section(title="Next step", rows=_booking_nav())],
+                )
+            ],
+            booking_step_set="timing",
+            booking_concern=concern[:4000],
+            match_kind="menu",
+        )
+    return TurnPlan(
+        parts=[OutPart(body=BOOKING_RECEIVED_TEXT)],
+        set_status="pending_human",
+        attention=True,
+        attention_reason="appointment_request",
+        auto_resolved=False,
+        booking_step_set="clear",
+        request_concern=concern[:4000],
+        request_timing=cleaned[:255],
+        match_kind="handoff",
+        match_reason="appointment_request",
+    )
 
 
 def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | None = None) -> list[OutPart]:
@@ -319,13 +501,14 @@ def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | Non
     else:
         body = MENU_TEXT
     actions = [
+        Row(id="action:book", title=BOOK_TITLE),
         Row(id="action:ask", title=ASK_ANOTHER),
         Row(id="action:talk", title=TALK_TO_CLINIC),
     ]
     if not ready:
         text = body if NO_FAQS_TEXT in body else f"{body}\n\n{NO_FAQS_TEXT}"
         return [OutPart(body=text, kind="buttons", sections=[Section(title="Options", rows=actions)])]
-    rows = _category_rows(ready)
+    rows = _welcome_rows(ready)
     if not rows:
         text = body if NO_FAQS_TEXT in body else f"{body}\n\n{NO_FAQS_TEXT}"
         return [OutPart(body=text, kind="buttons", sections=[Section(title="Options", rows=actions)])]
@@ -334,6 +517,23 @@ def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | Non
             body=body,
             kind="list",
             sections=[Section(title="How we can help", rows=rows)],
+            list_button=LIST_BUTTON,
+        )
+    ]
+
+
+def topics_parts(ready: list[FaqEntry]) -> list[OutPart]:
+    """Ear, sinus, and allergy, plus any category that did not fit on the first page."""
+    _shown, overflow, extras = _split_welcome_groups(ready)
+    rows = [_category_row(key, label) for key, label, _faqs in (*overflow, *extras)]
+    rows.append(Row(id="action:menu", title=MAIN_MENU))
+    rows.append(Row(id="action:talk", title=TALK_TO_CLINIC))
+    rows = rows[:MAX_LIST_ROWS]
+    return [
+        OutPart(
+            body="Ear, sinus and allergy treatments\n\nChoose a topic, or return to the main menu.",
+            kind="list",
+            sections=[Section(title="More topics", rows=rows)],
             list_button=LIST_BUTTON,
         )
     ]
@@ -417,14 +617,39 @@ def _awaiting_parts(topic: str | None, ready: list[FaqEntry]) -> list[OutPart]:
     return [OutPart(body=body, kind=kind, sections=[Section(title="Next step", rows=rows)], list_button="Next step")]
 
 
-def _category_rows(ready: list[FaqEntry]) -> list[Row]:
-    rows: list[Row] = []
-    for key, label, _faqs in _grouped_faqs(ready):
-        if key == "other" and not _faqs:
+def _category_row(key: str, label: str) -> Row:
+    title = clip(label, LIST_TITLE_LIMIT)
+    description = "" if title == label else clip(label, DESCRIPTION_LIMIT)
+    return Row(id=f"menu:{key}", title=title, description=description)
+
+
+def _split_welcome_groups(
+    ready: list[FaqEntry],
+) -> tuple[list[tuple[str, str, list[FaqEntry]]], list[tuple[str, str, list[FaqEntry]]], list[tuple[str, str, list[FaqEntry]]]]:
+    """Primary categories for page one, overflow, and the ear/sinus/allergy page."""
+    primary: list[tuple[str, str, list[FaqEntry]]] = []
+    extras: list[tuple[str, str, list[FaqEntry]]] = []
+    for key, label, faqs in _grouped_faqs(ready):
+        if key == "other" and not faqs:
             continue
-        title = clip(label, LIST_TITLE_LIMIT)
-        description = "" if title == label else clip(label, DESCRIPTION_LIMIT)
-        rows.append(Row(id=f"menu:{key}", title=title, description=description))
+        if key in _EXTRA_MENU_KEYS:
+            if faqs:
+                extras.append((key, label, faqs))
+            continue
+        primary.append((key, label, faqs))
+    head = 1  # Book a consultation
+    talk = 1
+    more = 1 if extras or len(primary) + head + talk > MAX_LIST_ROWS else 0
+    budget = MAX_LIST_ROWS - head - talk - more
+    return primary[:budget], primary[budget:], extras
+
+
+def _welcome_rows(ready: list[FaqEntry]) -> list[Row]:
+    shown, overflow, extras = _split_welcome_groups(ready)
+    rows = [Row(id="action:book", title=BOOK_TITLE, description=BOOK_DESCRIPTION)]
+    rows.extend(_category_row(key, label) for key, label, _faqs in shown)
+    if overflow or extras:
+        rows.append(Row(id="menu:topics", title=MORE_TOPICS, description="Ear, sinus and allergy"))
     rows.append(Row(id="action:talk", title="Talk to our Team"))
     return rows[:MAX_LIST_ROWS]
 

@@ -151,11 +151,15 @@ def record_whatsapp_appointment_request(
     patient: Patient | None,
     conversation: Conversation,
     message: str,
+    concern: str | None = None,
+    preferred_timing: str | None = None,
 ) -> ConsultationRequest:
     """Record a booking the FAQ detector already classified as an appointment request.
 
     Does not send WhatsApp, create an appointment, arm a reminder, or change consent.
     An open request already linked to this conversation is returned unchanged.
+    Explicit concern and timing are used when the menu collected them. Otherwise the
+    patient's message is stored, and a time is taken from it when one was written.
     """
     existing = open_consultation_request(db, conversation.id)
     if existing is not None:
@@ -164,6 +168,11 @@ def record_whatsapp_appointment_request(
     linked = patient
     if linked is None and conversation.patient_id:
         linked = db.get(Patient, conversation.patient_id)
+    stored_concern = _message_concern(message) if concern is None else _concern(concern[:4000])
+    if preferred_timing is None:
+        stored_timing = preferred_timing_from_message(message)
+    else:
+        stored_timing = _timing(preferred_timing[:255])
     return insert_consultation_request(
         db,
         patient_id=linked.id if linked is not None else None,
@@ -171,8 +180,8 @@ def record_whatsapp_appointment_request(
         phone_number=linked.phone_number if linked is not None else None,
         email=linked.email if linked is not None else None,
         service=None,
-        concern=_message_concern(message),
-        preferred_timing=preferred_timing_from_message(message),
+        concern=stored_concern,
+        preferred_timing=stored_timing,
         source=ConsultationSource.whatsapp.value,
         status=ConsultationStatus.new.value,
         conversation_id=conversation.id,

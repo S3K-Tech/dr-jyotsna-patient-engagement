@@ -258,6 +258,50 @@ def test_finished_requests_can_be_followed_by_a_new_one_and_open_ones_cannot(
             assert rows[1].appointment_id is None
 
 
+def test_menu_booking_collects_details_and_does_not_create_a_visit(client: TestClient, monkeypatch):
+    from app.models.conversation import Conversation
+
+    sent = _record_sends(monkeypatch)
+    _forbid_booking_side_effects(monkeypatch)
+    phone = "14155552690"
+
+    def post(message_id: str, text: str, interactive: dict | None = None) -> None:
+        raw = _payload(phone, message_id, text, interactive)
+        assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
+
+    post(
+        "wamid.menu.book",
+        "",
+        {"type": "list_reply", "list_reply": {"id": "action:book", "title": "Book Consultation"}},
+    )
+    assert "concern" in sent[-1]["body"].lower()
+    with SessionLocal() as db:
+        assert db.query(ConsultationRequest).count() == 0
+        assert db.query(Appointment).count() == 0
+
+    post("wamid.menu.concern", "Blocked ear since Monday")
+    assert "day and time" in sent[-1]["body"].lower()
+    with SessionLocal() as db:
+        assert db.query(ConsultationRequest).count() == 0
+
+    post("wamid.menu.time", "Friday after 4 pm")
+    assert "not a confirmed appointment" in sent[-1]["body"]
+    with SessionLocal() as db:
+        [request] = db.query(ConsultationRequest).all()
+        assert request.concern == "Blocked ear since Monday"
+        assert request.preferred_timing == "Friday after 4 pm"
+        assert request.status == "new"
+        assert request.source == "whatsapp"
+        assert request.appointment_id is None
+        assert request.name == "Rachy"
+        _assert_no_visit(db)
+        conversation = db.query(Conversation).one()
+        assert conversation.status == "pending_human"
+        assert conversation.attention_reason == "appointment_request"
+        assert conversation.booking_step is None
+        assert conversation.booking_concern is None
+
+
 def test_talk_faq_and_stop_do_not_create_a_consultation_request(client: TestClient, auth_header, monkeypatch):
     _approve_answered(client, auth_header)
     sent = _record_sends(monkeypatch)

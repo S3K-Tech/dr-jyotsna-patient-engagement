@@ -6,9 +6,11 @@ WhatsApp conversation and can be a campaign recipient.
 """
 
 from dataclasses import dataclass, field
+from typing import NoReturn
 from datetime import UTC, date, datetime
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query, Session, aliased, joinedload
 
 from app.models.base import utcnow
@@ -21,7 +23,10 @@ from app.models.patient import (
     PatientSegmentMembership,
 )
 from app.services.audit import write_audit
+from app.services.patient_import.parsing import name_key
 from app.services.whatsapp.phone import normalize_phone
+
+DUPLICATE_PATIENT_MESSAGE = "Patient record already exists. Please open the existing patient profile."
 
 UNKNOWN_VALUE = "unknown"
 OPT_OUT_KEYWORDS = {"stop", "unsubscribe", "opt out", "opt-out", "stop all"}
@@ -103,6 +108,16 @@ def get_patient_by_phone(db: Session, phone: str) -> Patient | None:
 
 def patients_on_phone(db: Session, phone: str) -> list[Patient]:
     return db.query(Patient).filter(Patient.phone_number == phone).order_by(Patient.created_at.asc()).all()
+
+
+def lookup_same_patient(db: Session, phone_number: str, name: str) -> tuple[str, Patient | None, list[Patient]]:
+    """Find the person this form would duplicate. A different name on the phone is not a duplicate."""
+    phone = normalize_phone(phone_number)
+    display = " ".join((name or "").split())
+    if not display or not any(char.isalpha() for char in display):
+        raise PatientError("Enter the patient's name using letters.", 422)
+    existing = patients_on_phone(db, phone)
+    return phone, _same_patient(existing, display), existing
 
 
 def whatsapp_opt_in(patient: Patient) -> PatientOptIn | None:
@@ -409,7 +424,38 @@ def _display_name(name: str | None, given_name: str | None, surname: str | None)
 
 
 def _name_key(name: str) -> str:
-    return " ".join(name.casefold().split())
+    """Same folding the import uses, so punctuation and spacing cannot create a second person."""
+    return name_key(name)
+
+
+def _same_patient(existing: list[Patient], display: str) -> Patient | None:
+    key = _name_key(display)
+    return next((item for item in existing if _name_key(item.name) == key), None)
+
+
+def _raise_phone_conflict(db: Session, phone: str, display: str) -> NoReturn:
+    """After a unique-index race, report the row that won. Does not merge or overwrite it."""
+    db.rollback()
+    existing = patients_on_phone(db, phone)
+    same = _same_patient(existing, display)
+    if same is not None:
+        raise PatientError(
+            DUPLICATE_PATIENT_MESSAGE,
+            409,
+            code="duplicate_patient",
+            extra={"patient_id": same.id},
+        )
+    if existing:
+        has_contact = any(item.is_primary_contact for item in existing)
+        raise PatientError(
+            f"{len(existing)} other patient{'s already use' if len(existing) != 1 else ' already uses'} this phone number. "
+            "Confirm that this patient shares it. They will be a household member on that number: "
+            "WhatsApp conversations and campaigns stay with the number's WhatsApp contact.",
+            409,
+            code="shared_phone",
+            extra={"patients_on_phone": len(existing), "has_whatsapp_contact": has_contact},
+        )
+    raise PatientError("This patient could not be saved. Please try again.", 409, code="duplicate_patient")
 
 
 def _optional_text(value: str | None, *, label: str, limit: int) -> str | None:
@@ -457,11 +503,10 @@ def create_patient(
         raise PatientError("Record where WhatsApp consent was collected.", 422)
 
     existing = patients_on_phone(db, phone)
-    key = _name_key(display)
-    same = next((item for item in existing if _name_key(item.name) == key), None)
+    same = _same_patient(existing, display)
     if same is not None:
         raise PatientError(
-            "This patient is already in the list. Open their record instead of adding them again.",
+            DUPLICATE_PATIENT_MESSAGE,
             409,
             code="duplicate_patient",
             extra={"patient_id": same.id},
@@ -505,7 +550,10 @@ def create_patient(
         source=PatientSource.manual.value,
     )
     db.add(patient)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        _raise_phone_conflict(db, phone, display)
     _set_segments(db, patient, segment_slugs)
     if opt_in and source:
         record_opt_in(db, patient, source, actor_id)
@@ -517,7 +565,12 @@ def create_patient(
         actor_id=actor_id,
         details={"opt_in": bool(opt_in), "household_member": bool(existing)},
     )
-    db.commit()
+    saved_phone = patient.phone_number
+    saved_name = patient.name
+    try:
+        db.commit()
+    except IntegrityError:
+        _raise_phone_conflict(db, saved_phone, saved_name)
     db.refresh(patient)
     return patient
 
@@ -556,6 +609,15 @@ def update_patient(
         name = (changes["name"] or "").strip()
         if not name:
             raise PatientError("Name is required.", 422)
+        others = [item for item in patients_on_phone(db, patient.phone_number) if item.id != patient.id]
+        same = _same_patient(others, name)
+        if same is not None:
+            raise PatientError(
+                DUPLICATE_PATIENT_MESSAGE,
+                409,
+                code="duplicate_patient",
+                extra={"patient_id": same.id},
+            )
         assign("name", name)
     if "email" in changes:
         assign("email", changes["email"] or None)
@@ -605,7 +667,12 @@ def update_patient(
         actor_id=actor_id,
         details={"fields": sorted(changed), **details},
     )
-    db.commit()
+    saved_phone = patient.phone_number
+    saved_name = patient.name
+    try:
+        db.commit()
+    except IntegrityError:
+        _raise_phone_conflict(db, saved_phone, saved_name)
     db.refresh(patient)
     return patient
 
@@ -624,6 +691,14 @@ def _change_phone(
     if phone == patient.phone_number:
         return
     others = [item for item in patients_on_phone(db, phone) if item.id != patient.id]
+    same = _same_patient(others, patient.name)
+    if same is not None:
+        raise PatientError(
+            DUPLICATE_PATIENT_MESSAGE,
+            409,
+            code="duplicate_patient",
+            extra={"patient_id": same.id},
+        )
     has_contact = any(item.is_primary_contact for item in others)
     if others and not confirm_shared_phone:
         raise PatientError(

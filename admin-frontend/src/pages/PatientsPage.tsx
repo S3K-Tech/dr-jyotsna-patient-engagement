@@ -5,7 +5,9 @@ import { PatientFiltersPopover } from "../components/PatientFiltersPopover";
 import { useAuth } from "../hooks/useAuth";
 import {
   createPatientPayload,
+  DUPLICATE_PATIENT_MESSAGE,
   EMPTY_CREATE_FORM,
+  patientDisplayName,
   validateCreatePatient,
   type CreatePatientErrors,
   type CreatePatientForm,
@@ -212,18 +214,34 @@ const CONSENT_SOURCES = [
 ] as const;
 
 type SharedPhone = { patients_on_phone: number; has_whatsapp_contact: boolean; message: string };
+type ExistingPatient = { id: string; name: string };
+
+export function DuplicatePatientNotice({ patientId }: { patientId: string }) {
+  return (
+    <div className="rounded-xl border border-clay/30 bg-clay/10 px-3 py-2" role="alert">
+      <p>{DUPLICATE_PATIENT_MESSAGE}</p>
+      <Link className="mt-2 inline-block font-medium underline" to={`/patients/${patientId}`}>
+        Open existing patient profile
+      </Link>
+    </div>
+  );
+}
 
 export function CreatePatient({ onClose, onCreated }: { onClose: () => void; onCreated: (patient: Patient) => void }) {
   const [form, setForm] = useState<CreatePatientForm>(EMPTY_CREATE_FORM);
   const [errors, setErrors] = useState<CreatePatientErrors>({});
   const [error, setError] = useState("");
   const [sharedPhone, setSharedPhone] = useState<SharedPhone | null>(null);
+  const [duplicate, setDuplicate] = useState<ExistingPatient | null>(null);
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
 
   function set<K extends keyof CreatePatientForm>(key: K, value: CreatePatientForm[K]) {
     const resetsShare = key === "phone" || key === "givenName" || key === "surname";
-    if (resetsShare) setSharedPhone(null);
+    if (resetsShare) {
+      setSharedPhone(null);
+      setDuplicate(null);
+    }
     setForm((current) => ({
       ...current,
       [key]: value,
@@ -248,6 +266,14 @@ export function CreatePatient({ onClose, onCreated }: { onClose: () => void; onC
     lock.current = true;
     setSaving(true);
     try {
+      const lookup = await api<{ patient_id: string | null; name: string | null }>(
+        `/api/patients/lookup?phone_number=${encodeURIComponent(form.phone.trim())}&name=${encodeURIComponent(patientDisplayName(form))}`,
+      );
+      if (lookup.patient_id) {
+        setDuplicate({ id: lookup.patient_id, name: lookup.name ?? patientDisplayName(form) });
+        setError("");
+        return;
+      }
       const saved = await api<Patient>("/api/patients", {
         method: "POST",
         body: JSON.stringify(createPatientPayload(form)),
@@ -256,7 +282,10 @@ export function CreatePatient({ onClose, onCreated }: { onClose: () => void; onC
       onCreated(saved);
     } catch (err) {
       const detail = errorDetail(err, "The patient could not be saved.");
-      if (detail.code === "shared_phone") {
+      if (detail.code === "duplicate_patient" && typeof detail.patient_id === "string") {
+        setDuplicate({ id: detail.patient_id, name: patientDisplayName(form) });
+        setError("");
+      } else if (detail.code === "shared_phone") {
         setSharedPhone({
           patients_on_phone: Number(detail.patients_on_phone ?? 0),
           has_whatsapp_contact: Boolean(detail.has_whatsapp_contact),
@@ -309,6 +338,7 @@ export function CreatePatient({ onClose, onCreated }: { onClose: () => void; onC
           <input className="mt-1" inputMode="tel" value={form.phone} autoComplete="tel" onChange={(event) => set("phone", event.target.value)} {...field("phone")} />
           {fieldError("phone")}
         </label>
+        {duplicate && <DuplicatePatientNotice patientId={duplicate.id} />}
         {sharedPhone && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
             <p>{sharedPhone.message}</p>

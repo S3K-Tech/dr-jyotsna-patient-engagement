@@ -163,6 +163,9 @@ class FaqCategory(StrEnum):
     costs = "costs"
     clinic = "clinic"
     appointments = "appointments"
+    ear = "ear"
+    sinus = "sinus"
+    allergy = "allergy"
 
 
 class MessageSender(StrEnum):

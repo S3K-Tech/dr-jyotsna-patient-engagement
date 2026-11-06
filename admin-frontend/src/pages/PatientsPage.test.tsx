@@ -16,7 +16,7 @@ vi.mock("../services/api", () => ({
   api: vi.fn(() => new Promise(() => {})),
 }));
 
-import { CreatePatient, PatientsPage } from "./PatientsPage";
+import { CreatePatient, DuplicatePatientNotice, PatientsPage } from "./PatientsPage";
 
 function text(node: ReactElement) {
   return renderToStaticMarkup(node);
@@ -61,5 +61,17 @@ describe("Add patient", () => {
     expect(html).not.toContain("Clinic updates");
     expect(html).not.toContain('type="checkbox"');
     expect(html).not.toContain("checked");
+    expect(html).not.toContain("Patient record already exists");
+  });
+
+  it("links to the existing profile when the same person is already saved", () => {
+    const html = text(
+      <MemoryRouter>
+        <DuplicatePatientNotice patientId="patient-22" />
+      </MemoryRouter>,
+    );
+    expect(html).toContain("Patient record already exists. Please open the existing patient profile.");
+    expect(html).toContain('href="/patients/patient-22"');
+    expect(html).toContain("Open existing patient profile");
   });
 });

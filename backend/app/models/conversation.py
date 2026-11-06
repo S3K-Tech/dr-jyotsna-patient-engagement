@@ -20,6 +20,10 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     auto_resolved: Mapped[bool] = mapped_column(Boolean, default=False)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set while a patient is answering the consultation-request questions. Cleared when
+    # the request is saved, or when they leave for the menu, a handoff, or an emergency.
+    booking_step: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    booking_concern: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     messages: Mapped[list["ConversationMessage"]] = relationship(back_populates="conversation")
 

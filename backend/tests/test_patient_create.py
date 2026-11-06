@@ -98,6 +98,7 @@ def test_same_patient_is_not_created_twice(client: TestClient, auth_header):
     )
     assert again.status_code == 409
     assert again.json()["detail"]["code"] == "duplicate_patient"
+    assert again.json()["detail"]["message"] == "Patient record already exists. Please open the existing patient profile."
     assert again.json()["detail"]["patient_id"] == saved["id"]
 
     listed = client.get("/api/patients", headers=auth_header).json()
@@ -237,3 +238,80 @@ def test_explicit_consent_is_recorded_and_a_stop_on_the_number_is_not_overridden
     assert owner["consent"]["opted_out_at"] is not None
     with SessionLocal() as db:
         assert db.query(PatientOptIn).filter(PatientOptIn.patient_id == added.json()["id"]).count() == 0
+
+
+def test_another_spelling_of_the_same_phone_is_the_same_patient(client: TestClient, auth_header):
+    first = _create(client, auth_header, _full_body(phone_number="9000000920", opt_in=False, consent_source=None))
+    assert first.status_code == 201, first.text
+    saved = first.json()
+
+    lookup = client.get(
+        "/api/patients/lookup",
+        headers=auth_header,
+        params={"phone_number": "+91 90000 00920", "name": "asha rao"},
+    )
+    assert lookup.status_code == 200, lookup.text
+    assert lookup.json()["phone_number"] == "+919000000920"
+    assert lookup.json()["patient_id"] == saved["id"]
+    assert lookup.json()["others_on_phone"] == 1
+
+    again = _create(
+        client,
+        auth_header,
+        _full_body(phone_number="+91 90000 00920", given_name="ASHA", surname="rao", age=40, city="Mumbai", opt_in=False),
+    )
+    assert again.status_code == 409
+    assert again.json()["detail"]["patient_id"] == saved["id"]
+    assert again.json()["detail"]["message"] == "Patient record already exists. Please open the existing patient profile."
+
+    relative = client.get(
+        "/api/patients/lookup",
+        headers=auth_header,
+        params={"phone_number": "9000000920", "name": "Kiran Rao"},
+    )
+    assert relative.status_code == 200, relative.text
+    assert relative.json()["patient_id"] is None
+    assert relative.json()["others_on_phone"] == 1
+
+    current = client.get(f"/api/patients/{saved['id']}", headers=auth_header).json()
+    assert current["name"] == "Asha Rao"
+    assert current["age"] == 34
+    assert current["city"] == "Pune"
+    assert client.get("/api/patients", headers=auth_header, params={"search": "9000000920"}).json()["total"] == 1
+
+
+def test_a_racing_insert_cannot_create_a_second_record(client: TestClient, auth_header, monkeypatch):
+    from sqlalchemy import inspect
+
+    from app.core.database import engine
+    from app.services.patients import patient_service
+
+    names = {item["name"] for item in inspect(engine).get_unique_constraints("patients")}
+    assert "uq_patients_identity" in names
+
+    first = _create(client, auth_header, _full_body(phone_number="9000000921", opt_in=False, consent_source=None))
+    assert first.status_code == 201, first.text
+    saved = first.json()
+    real = patient_service.patients_on_phone
+    calls = {"count": 0}
+
+    def hide_the_existing_row_once(db, phone):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return []
+        return real(db, phone)
+
+    monkeypatch.setattr(patient_service, "patients_on_phone", hide_the_existing_row_once)
+    again = _create(
+        client,
+        auth_header,
+        _full_body(phone_number="+91 90000 00921", given_name="Asha", surname="Rao", opt_in=False, consent_source=None),
+    )
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"]["code"] == "duplicate_patient"
+    assert again.json()["detail"]["patient_id"] == saved["id"]
+    assert again.json()["detail"]["message"] == "Patient record already exists. Please open the existing patient profile."
+    assert client.get("/api/patients", headers=auth_header, params={"search": "9000000921"}).json()["total"] == 1
+    current = client.get(f"/api/patients/{saved['id']}", headers=auth_header).json()
+    assert current["name"] == "Asha Rao"
+    assert current["age"] == 34
