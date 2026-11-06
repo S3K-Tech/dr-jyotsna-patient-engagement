@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { combinedFaqAnswer } from "./faqAnswer";
+import { combinedFaqAnswer, savedFaqAnswer } from "./faqAnswer";
 
 describe("combinedFaqAnswer", () => {
   it("keeps summary and read more in that order", () => {
@@ -11,6 +11,16 @@ describe("combinedFaqAnswer", () => {
   it("uses a single section when the other is empty", () => {
     expect(combinedFaqAnswer("Only summary.", "")).toBe("Only summary.");
     expect(combinedFaqAnswer("", "Only read more.")).toBe("Only read more.");
+  });
+
+  it("shows the complete saved answer on the review card", () => {
+    expect(savedFaqAnswer({
+      summary: "Ear pain has several possible causes.",
+      read_more: "Do not put cotton buds into the ear. Arrange an ENT review if pain continues.",
+      answer: "Ear pain has several possible causes.\n\nDo not put cotton buds into the ear. Arrange an ENT review if pain continues.",
+    })).toBe(
+      "Ear pain has several possible causes.\n\nDo not put cotton buds into the ear. Arrange an ENT review if pain continues.",
+    );
   });
 
   it("does not split a legacy answer that has no separate sections", () => {

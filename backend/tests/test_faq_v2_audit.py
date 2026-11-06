@@ -143,6 +143,45 @@ def test_unapproved_faqs_are_not_usable_answers(client: TestClient, auth_header)
         assert "[CLINIC TO" not in " ".join(part.body for part in plan.parts)
 
 
+def test_new_treatment_faqs_stay_in_the_review_list_until_each_one_is_approved(client: TestClient, auth_header):
+    """Ear, sinus, and allergy drafts are returned for review and approved one at a time."""
+    listed = client.get("/api/faqs", headers=auth_header)
+    assert listed.status_code == 200
+    rows = listed.json()
+    review = [item for item in rows if item["category"] in {"ear", "sinus", "allergy"}]
+    assert len(review) == 24
+    assert {item["category"] for item in review} == {"ear", "sinus", "allergy"}
+    for item in review:
+        assert item["answer_status"] == "needs_review"
+        assert item["needs_review"] is True
+        assert item["shown_to_patients"] is False
+        assert item["active"] is True
+        assert item["question"].strip()
+        assert item["summary"].strip()
+        assert item["read_more"].strip()
+        assert item["answer"].strip()
+
+    target = next(item for item in review if item["slug"] == "ear_pain_cause")
+    approved = client.patch(f"/api/faqs/{target['id']}", headers=auth_header, json={"approved": True})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["answer_status"] == "approved"
+    assert approved.json()["needs_review"] is False
+    assert approved.json()["shown_to_patients"] is True
+    assert approved.json()["active"] is True
+
+    again = {item["slug"]: item for item in client.get("/api/faqs", headers=auth_header).json()}
+    assert again["ear_pain_cause"]["answer_status"] == "approved"
+    still_review = [item for item in review if item["slug"] != "ear_pain_cause"]
+    assert len(still_review) == 23
+    for item in still_review:
+        saved = again[item["slug"]]
+        assert saved["answer_status"] == "needs_review"
+        assert saved["needs_review"] is True
+        assert saved["shown_to_patients"] is False
+        assert saved["active"] is True
+        assert saved["category"] == item["category"]
+
+
 def test_placeholder_stays_blocked_when_approval_flag_is_forced(client: TestClient, auth_header):
     db = _db()
     try:

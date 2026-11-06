@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader, LoadingBlock } from "../components/Layout";
 import { api } from "../services/api";
+import { savedFaqAnswer } from "../lib/faqAnswer";
+import { faqGroups, matchesFaqFilter, type FaqFilter } from "../lib/faqView";
 import { FAQ_CATEGORIES, labelFor, type FaqAnswerStatus, type FaqItem, type FaqPreview, type FaqTestResult } from "../types";
 
 const emptyForm = {
@@ -17,9 +19,7 @@ const emptyForm = {
   approved: false,
 };
 
-type Filter = "all" | "shown" | "needs_answer" | "needs_review" | "off";
-
-const FILTERS: Array<[Filter, string]> = [
+const FILTERS: Array<[FaqFilter, string]> = [
   ["all", "All"],
   ["shown", "Shown on WhatsApp"],
   ["needs_answer", "Needs answer"],
@@ -33,14 +33,6 @@ const STATUS_BADGE: Record<FaqAnswerStatus, [string, string]> = {
   approved: ["Approved", "bg-emerald-100 text-emerald-900"],
 };
 
-function matchesFilter(item: FaqItem, filter: Filter) {
-  if (filter === "shown") return item.shown_to_patients;
-  if (filter === "needs_answer") return item.answer_status === "needs_answer";
-  if (filter === "needs_review") return item.answer_status === "needs_review";
-  if (filter === "off") return !item.active;
-  return true;
-}
-
 function hiddenReason(item: FaqItem) {
   if (item.answer_status === "needs_answer") return "Hidden from WhatsApp until an answer is written and approved";
   if (item.answer_status === "needs_review") return "Hidden from WhatsApp until approved";
@@ -52,7 +44,7 @@ export function FaqPage() {
   const [items, setItems] = useState<FaqItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<FaqFilter>("all");
   const [editing, setEditing] = useState<FaqItem | null>(null);
   const [creating, setCreating] = useState(false);
   const [preview, setPreview] = useState<{ title: string; data: FaqPreview } | null>(null);
@@ -89,18 +81,11 @@ export function FaqPage() {
   }
 
   const counts = useMemo(
-    () => Object.fromEntries(FILTERS.map(([value]) => [value, items.filter((item) => matchesFilter(item, value)).length])),
+    () => Object.fromEntries(FILTERS.map(([value]) => [value, items.filter((item) => matchesFaqFilter(item, value)).length])),
     [items],
   );
 
-  const grouped = useMemo(() => {
-    return FAQ_CATEGORIES.map(([value, label]) => ({
-      value,
-      label,
-      all: items.filter((item) => item.category === value),
-      items: items.filter((item) => item.category === value && matchesFilter(item, filter)),
-    })).filter((group) => group.items.length > 0);
-  }, [items, filter]);
+  const grouped = useMemo(() => faqGroups(items, filter), [items, filter]);
 
   async function move(group: FaqItem[], item: FaqItem, direction: -1 | 1) {
     const index = group.findIndex((entry) => entry.id === item.id);
@@ -172,92 +157,80 @@ export function FaqPage() {
         ))}
       </div>
 
-      <div className="space-y-6">
-        {grouped.map((group) => (
-          <section key={group.value} className="panel overflow-hidden">
-            <h2 className="border-b border-line px-5 py-4 font-display text-2xl">{group.label}</h2>
-            <div className="divide-y divide-line">
-              {group.items.map((item) => {
-                const [statusLabel, statusTone] = STATUS_BADGE[item.answer_status];
-                const position = group.all.findIndex((entry) => entry.id === item.id);
-                const reason = hiddenReason(item);
-                const rowBusy = Object.keys(pending).some((key) => key.startsWith(`${item.id}:`));
-                return (
-                  <article key={item.id} className="px-5 py-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className={`rounded-full px-2 py-1 font-medium ${statusTone}`}>{statusLabel}</span>
-                          <span className={`rounded-full px-2 py-1 ${item.active ? "bg-sky-100 text-sky-900" : "bg-stone-200 text-stone-700"}`}>
-                            {item.active ? "Active" : "Inactive"}
-                          </span>
-                          <span className="rounded-full bg-stone-100 px-2 py-1 text-stone-700">{labelFor(FAQ_CATEGORIES, item.category)}</span>
-                        </div>
-                        <h3 className="mt-2 font-medium">{item.question}</h3>
-                        {item.summary.trim() || item.read_more.trim() ? (
-                          <div className="mt-1 space-y-2 text-sm text-ink/70">
-                            {item.summary.trim() && (
-                              <p className="whitespace-pre-wrap"><span className="font-medium text-ink">Summary. </span>{item.summary}</p>
-                            )}
-                            {item.read_more.trim() && (
-                              <p className="whitespace-pre-wrap"><span className="font-medium text-ink">Read more. </span>{item.read_more}</p>
-                            )}
-                          </div>
-                        ) : item.answer.trim() ? (
-                          <p className="mt-1 whitespace-pre-wrap text-sm text-ink/70">{item.answer}</p>
-                        ) : (
-                          <p className="mt-1 text-sm italic text-rose-800">No answer yet.</p>
-                        )}
-                        {item.verification_required && !item.verification_resolved && (
-                          <p className="mt-1 text-xs text-amber-900">Clinic verification is still required.</p>
-                        )}
-                        <p className={`mt-2 text-xs ${item.shown_to_patients ? "text-emerald-800" : "text-ink/60"}`}>
-                          {item.shown_to_patients ? "Shown on WhatsApp" : reason}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {item.answer_status === "needs_answer" ? (
-                          <button className="primary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
-                            Write answer
-                          </button>
-                        ) : (
-                          <button className="secondary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
-                            Edit
-                          </button>
-                        )}
-                        {item.verification_required && !item.verification_resolved && (
-                          <button className="secondary" type="button" disabled={rowBusy} onClick={() => patch(item, { verification_resolved: true }, "verify")}>
-                            {pending[`${item.id}:verify`] ? "Saving…" : "Mark verified"}
-                          </button>
-                        )}
-                        {item.answer_status === "needs_review" && (
-                          <button className="primary" type="button" disabled={rowBusy || (item.verification_required && !item.verification_resolved)} aria-busy={Boolean(pending[`${item.id}:approve`])} onClick={() => patch(item, { approved: true }, "approve")}>
-                            {pending[`${item.id}:approve`] ? "Approving…" : "Approve"}
-                          </button>
-                        )}
-                        <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:active`])} onClick={() => patch(item, { active: !item.active }, "active")}>
-                          {pending[`${item.id}:active`] ? "Saving…" : item.active ? "Deactivate" : "Activate"}
-                        </button>
-                        <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:preview`])} onClick={() => openPreview(item.question, `/api/faqs/${item.id}/preview`, `${item.id}:preview`)}>
-                          {pending[`${item.id}:preview`] ? "Loading…" : "Preview"}
-                        </button>
-                        <button className="secondary" type="button" title="Move up" aria-busy={Boolean(pending[`${item.id}:move:-1`])} onClick={() => move(group.all, item, -1)} disabled={position === 0 || rowBusy}>
-                          {pending[`${item.id}:move:-1`] ? "…" : "↑"}
-                        </button>
-                        <button className="secondary" type="button" title="Move down" aria-busy={Boolean(pending[`${item.id}:move:1`])} onClick={() => move(group.all, item, 1)} disabled={position === group.all.length - 1 || rowBusy}>
-                          {pending[`${item.id}:move:1`] ? "…" : "↓"}
-                        </button>
-                        <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:delete`])} onClick={() => remove(item)}>
-                          {pending[`${item.id}:delete`] ? "Deleting…" : "Delete"}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+      <div className="space-y-3">
+        {grouped.flatMap((group) => group.items.map((item) => {
+          const [statusLabel, statusTone] = STATUS_BADGE[item.answer_status];
+          const position = group.all.findIndex((entry) => entry.id === item.id);
+          const reason = hiddenReason(item);
+          const answer = savedFaqAnswer(item);
+          const rowBusy = Object.keys(pending).some((key) => key.startsWith(`${item.id}:`));
+          return (
+            <article key={item.id} className="panel px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-ink/50">{labelFor(FAQ_CATEGORIES, item.category)}</p>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className={`rounded-full px-2 py-0.5 font-medium ${statusTone}`}>{statusLabel}</span>
+                  <span className={`rounded-full px-2 py-0.5 ${item.active ? "bg-sky-100 text-sky-900" : "bg-stone-200 text-stone-700"}`}>
+                    {item.active ? "Active" : "Inactive"}
+                  </span>
+                </div>
+              </div>
+              <h3 className="mt-1.5 text-base font-medium leading-snug">
+                <span className="font-semibold text-ink/45">Q. </span>{item.question}
+              </h3>
+              <div className="mt-2 text-sm leading-relaxed">
+                <p className="font-medium text-ink">Answer</p>
+                {answer ? (
+                  <p className="mt-1 whitespace-pre-wrap text-ink/80">{answer}</p>
+                ) : (
+                  <p className="mt-1 italic text-rose-800">No answer yet.</p>
+                )}
+              </div>
+              {item.verification_required && !item.verification_resolved && (
+                <p className="mt-2 text-xs text-amber-900">Clinic verification is still required.</p>
+              )}
+              <p className={`mt-2 text-xs ${item.shown_to_patients ? "text-emerald-800" : "text-ink/60"}`}>
+                {item.shown_to_patients ? "Shown on WhatsApp" : reason}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {item.answer_status === "needs_answer" ? (
+                  <button className="primary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
+                    Write answer
+                  </button>
+                ) : (
+                  <button className="secondary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
+                    Edit answer
+                  </button>
+                )}
+                {item.verification_required && !item.verification_resolved && (
+                  <button className="secondary" type="button" disabled={rowBusy} onClick={() => patch(item, { verification_resolved: true }, "verify")}>
+                    {pending[`${item.id}:verify`] ? "Saving…" : "Mark verified"}
+                  </button>
+                )}
+                {item.answer_status === "needs_review" && (
+                  <button className="primary" type="button" disabled={rowBusy || (item.verification_required && !item.verification_resolved)} aria-busy={Boolean(pending[`${item.id}:approve`])} onClick={() => patch(item, { approved: true }, "approve")}>
+                    {pending[`${item.id}:approve`] ? "Approving…" : "Approve"}
+                  </button>
+                )}
+                <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:active`])} onClick={() => patch(item, { active: !item.active }, "active")}>
+                  {pending[`${item.id}:active`] ? "Saving…" : item.active ? "Deactivate" : "Activate"}
+                </button>
+                <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:preview`])} onClick={() => openPreview(item.question, `/api/faqs/${item.id}/preview`, `${item.id}:preview`)}>
+                  {pending[`${item.id}:preview`] ? "Loading…" : "Preview"}
+                </button>
+                <button className="secondary" type="button" title="Move up" aria-busy={Boolean(pending[`${item.id}:move:-1`])} onClick={() => move(group.all, item, -1)} disabled={position === 0 || rowBusy}>
+                  {pending[`${item.id}:move:-1`] ? "…" : "↑"}
+                </button>
+                <button className="secondary" type="button" title="Move down" aria-busy={Boolean(pending[`${item.id}:move:1`])} onClick={() => move(group.all, item, 1)} disabled={position === group.all.length - 1 || rowBusy}>
+                  {pending[`${item.id}:move:1`] ? "…" : "↓"}
+                </button>
+                <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:delete`])} onClick={() => remove(item)}>
+                  {pending[`${item.id}:delete`] ? "Deleting…" : "Delete"}
+                </button>
+              </div>
+            </article>
+          );
+        }))}
         {loading && items.length === 0 && <LoadingBlock label="Loading saved answers…" />}
         {!loading && items.length === 0 && <p className="text-ink/60">No saved answers yet.</p>}
         {items.length > 0 && grouped.length === 0 && <p className="text-ink/60">Nothing in this view.</p>}
