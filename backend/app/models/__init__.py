@@ -2,6 +2,8 @@
 
 from app.models.admin_user import AdminUser
 from app.models.appointment import Appointment
+from app.models.appointment_feedback import AppointmentFeedback
+from app.models.appointment_notification import AppointmentNotification
 from app.models.appointment_reminder import AppointmentReminder
 from app.models.appointment_schedule import AppointmentTypeSetting, ScheduleBlock, ScheduleGuard
 from app.models.audit import AuditLog
@@ -28,6 +30,8 @@ from app.models.whatsapp import WhatsAppTemplate
 __all__ = [
     "AdminUser",
     "Appointment",
+    "AppointmentFeedback",
+    "AppointmentNotification",
     "AppointmentReminder",
     "AppointmentTypeSetting",
     "ScheduleBlock",

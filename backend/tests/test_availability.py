@@ -92,20 +92,25 @@ def test_cancelled_appointment_releases_the_slot_and_completed_still_blocks(clie
 
 
 def test_failed_reschedule_keeps_the_visit_and_its_reminders(client: TestClient, auth_header):
+    # The visit has to stay in the future. A past start is marked not applicable on read.
+    day = datetime.now(IST).date() + timedelta(days=20)
+    def at(hour: int) -> datetime:
+        return datetime(day.year, day.month, day.day, hour, tzinfo=IST)
+
     patient_id = _patient(client, auth_header, "Stay Put", "9876500106")
     other = _patient(client, auth_header, "Already There", "9876500107")
-    original = _book(client, auth_header, patient_id, _at(23, 14), minutes=60)
+    original = _book(client, auth_header, patient_id, at(14), minutes=60)
     assert original.status_code == 201, original.text
     appointment_id = original.json()["id"]
-    other_visit = _book(client, auth_header, other, _at(23, 9), minutes=60)
+    other_visit = _book(client, auth_header, other, at(9), minutes=60)
     assert other_visit.status_code == 201, other_visit.text
     before = {item["window"]: item["scheduled_for"] for item in original.json()["reminders"]}
-    assert set(before) == {"24h", "2h"}
+    assert set(before) == {"24h", "1h"}
 
     moved = client.patch(
         f"/api/appointments/{appointment_id}",
         headers=auth_header,
-        json={"start_time": _at(23, 10).isoformat(), "end_time": _at(23, 11).isoformat(), "status": "rescheduled"},
+        json={"start_time": at(10).isoformat(), "end_time": at(11).isoformat(), "status": "rescheduled"},
     )
     assert moved.status_code == 409, moved.text
     kept = client.get(f"/api/appointments/{appointment_id}", headers=auth_header).json()
@@ -119,7 +124,7 @@ def test_failed_reschedule_keeps_the_visit_and_its_reminders(client: TestClient,
     shifted = client.patch(
         f"/api/appointments/{appointment_id}",
         headers=auth_header,
-        json={"start_time": _at(23, 16).isoformat(), "end_time": _at(23, 17).isoformat(), "status": "rescheduled"},
+        json={"start_time": at(16).isoformat(), "end_time": at(17).isoformat(), "status": "rescheduled"},
     )
     assert shifted.status_code == 200, shifted.text
     assert shifted.json()["status"] == "rescheduled"
@@ -133,7 +138,7 @@ def test_failed_reschedule_keeps_the_visit_and_its_reminders(client: TestClient,
         assert "appointment.created" in actions
         assert "appointment.updated" in actions
         reminders = db.query(AppointmentReminder).filter(AppointmentReminder.appointment_id == appointment_id).all()
-        assert {row.window for row in reminders} == {"24h", "2h"}
+        assert {row.window for row in reminders} == {"24h", "1h"}
         assert all(row.status == "scheduled" for row in reminders)
 
 

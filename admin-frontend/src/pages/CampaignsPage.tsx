@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { LoadingRow, PageHeader, StatusBadge, when } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
 import {
   CAMPAIGN_STATUSES,
   EMPTY_LIST_STATE,
@@ -15,6 +17,7 @@ import { api } from "../services/api";
 import { AUDIENCES, labelFor, type Campaign } from "../types";
 
 export function CampaignsPage() {
+  const { admin } = useAuth();
   const [params, setParams] = useSearchParams();
   const state = listStateFromParams(params);
   const [search, setSearch] = useState(state.q);
@@ -44,7 +47,14 @@ export function CampaignsPage() {
 
   return (
     <div>
-      <PageHeader title="Campaigns" action={<Link className="primary inline-block" to="/campaigns/new">{draft ? "New campaign" : "Create campaign"}</Link>} />
+      <PageHeader
+        title="Campaigns"
+        action={
+          can(admin, "campaigns.create") ? (
+            <Link className="primary inline-block" to="/campaigns/new">{draft ? "New campaign" : "Create campaign"}</Link>
+          ) : undefined
+        }
+      />
       {error && <p className="mb-4 text-clay">{error}</p>}
       {draft && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm">

@@ -7,6 +7,15 @@ import { AppointmentsPage } from "./AppointmentsPage";
 import { ConsultationRequestsPage, RequestForm } from "./ConsultationRequestsPage";
 import { RequestDetailView } from "./ConsultationRequestDetailPage";
 
+vi.mock("../hooks/useAuth", () => ({
+  useAuth: () => ({
+    admin: { id: "a1", email: "admin@clinic.test", full_name: "Admin", role: "admin" },
+    token: "token",
+    login: async () => {},
+    logout: () => {},
+  }),
+}));
+
 vi.mock("../services/api", () => ({
   api: vi.fn(() => new Promise(() => {})),
   friendlyError: (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback),
@@ -44,6 +53,9 @@ describe("Consultation requests page", () => {
     expect(html).toContain("Consultation requests");
     expect(html).toContain("Recording a request does not book a visit.");
     expect(html).toContain("+ New request");
+    expect(html).toContain("Search by name or phone");
+    expect(html).toContain("Created on");
+    expect(html).toContain("Declined or withdrawn");
     for (const label of ["All", "New", "Contacted", "Scheduled", "Declined", "Withdrawn"]) {
       expect(html).toContain(label);
     }
@@ -92,8 +104,13 @@ describe("Consultation request detail", () => {
     expect(html).toContain('href="/appointments/appointment-1"');
     expect(html).toContain("View appointment");
     expect(html).toContain("Sinus pressure");
+    expect(html).toContain('id="request-detail-concern"');
+    expect(html).toContain('id="request-detail-timing"');
+    expect(html).toContain("Saturday afternoon");
+    expect(html).toContain("Staff notes");
     expect(html).toContain("ENT consultation");
     expect(html).toContain("WhatsApp");
+    expect(html).toContain("View appointment");
     for (const label of ["New", "Contacted", "Scheduled", "Declined", "Withdrawn"]) {
       expect(html).toContain(label);
     }

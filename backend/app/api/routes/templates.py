@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import require_any, require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.whatsapp import WhatsAppTemplate
@@ -15,7 +15,7 @@ router = APIRouter()
 @router.get("", response_model=list[TemplateRead])
 def get_templates(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_any("settings.access", "campaigns.view", "campaigns.create", "chatbot.configure")),
 ) -> list[TemplateRead]:
     rows = db.query(WhatsAppTemplate).order_by(WhatsAppTemplate.name.asc()).all()
     return [TemplateRead.from_orm_with_header(row) for row in rows]
@@ -25,7 +25,7 @@ def get_templates(
 def post_template(
     body: TemplateCreate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(require_admin),
+    user: AdminUser = Depends(require_permission("settings.access")),
 ) -> TemplateRead:
     try:
         row = register_template(
@@ -47,7 +47,7 @@ def post_template(
 @router.post("/sync", response_model=list[TemplateRead])
 def post_sync(
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(require_admin),
+    user: AdminUser = Depends(require_permission("settings.access")),
 ) -> list[TemplateRead]:
     try:
         rows = sync_templates(db, user.id)

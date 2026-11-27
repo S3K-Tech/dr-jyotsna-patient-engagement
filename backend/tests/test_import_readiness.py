@@ -30,7 +30,9 @@ AGE_REVISION = "d5e1a7c3b920"
 FAQ_SECTIONS = "c8f4a2e91b06"
 CONSULTATION_REVISION = "b4e8c1d90a27"
 AVAILABILITY_REVISION = "e7a1c4b92d08"
-HEAD = "a9c3e1b74f20"
+BOOKING_REVISION = "a9c3e1b74f20"
+# Revisions Alembic can apply on SQLite, through the revision before the import migration.
+# Later revisions are stamped from schema fixtures because SQLite cannot rebuild their foreign keys.
 REAL_MIGRATIONS = [
     INITIAL,
     "b7c1e4a92f10",
@@ -38,16 +40,17 @@ REAL_MIGRATIONS = [
     "f3a9c2e81b70",
     PREVIOUS,
 ]
-DESCENDANTS = [
+# Descendants whose patient/import schema the readiness checker reads. Revisions after
+# this point are still shipped and still count as migrated; they do not change that schema.
+SCHEMA_DESCENDANTS = [
     IMPORT_MIGRATION,
     FAQ_REVISION,
     AGE_REVISION,
     FAQ_SECTIONS,
     CONSULTATION_REVISION,
     AVAILABILITY_REVISION,
-    HEAD,
+    BOOKING_REVISION,
 ]
-REVISIONS = REAL_MIGRATIONS + DESCENDANTS
 PHONE_A = "+919000000001"
 PHONE_B = "+919000000002"
 PHONE_C = "+919000000003"
@@ -63,6 +66,33 @@ def load_checker():
 
 
 checker = load_checker()
+
+
+def revision_chain() -> list[str]:
+    """Base-to-head order of the single shipped Alembic branch."""
+    scripts = checker.alembic_scripts()
+    heads = list(scripts.get_heads())
+    if len(heads) != 1:
+        raise RuntimeError(f"Expected one Alembic head, found {heads}.")
+    ordered = [item.revision for item in scripts.iterate_revisions(heads[0], "base")]
+    ordered.reverse()
+    if ordered[-1] != heads[0]:
+        raise RuntimeError(f"Revision walk ended at {ordered[-1]}, not head {heads[0]}.")
+    return ordered
+
+
+CHAIN = revision_chain()
+HEAD = CHAIN[-1]
+if CHAIN[: len(REAL_MIGRATIONS)] != REAL_MIGRATIONS:
+    raise RuntimeError("Shipped revisions before the import migration do not match the Alembic chain.")
+if CHAIN[len(REAL_MIGRATIONS) : len(REAL_MIGRATIONS) + len(SCHEMA_DESCENDANTS)] != SCHEMA_DESCENDANTS:
+    raise RuntimeError("Import-schema revisions are not the next Alembic revisions after the pre-import chain.")
+DESCENDANTS = CHAIN[len(REAL_MIGRATIONS) :]
+REVISIONS = CHAIN
+if HEAD == IMPORT_MIGRATION:
+    raise RuntimeError("The current Alembic head must stay distinct from the import revision.")
+if "c5d8a1e64b32" not in DESCENDANTS or "d7b2e4f81c09" not in DESCENDANTS:
+    raise RuntimeError("Lifecycle and feedback revisions must be classified as import descendants.")
 
 
 def disposable_url(path: Path) -> str:
@@ -188,6 +218,18 @@ ALTER TABLE patients ADD COLUMN birth_key VARCHAR(10) NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX uq_patients_identity ON patients (phone_number, name_key, birth_key);
 """
 
+# Only revisions that change the schema this checker reads. Later shipped revisions
+# are stamped onto this schema so the current head is still recognized as migrated.
+SCHEMA_STEPS = {
+    IMPORT_MIGRATION: IMPORT_SCHEMA,
+    FAQ_REVISION: FAQ_SCHEMA,
+    AGE_REVISION: AGE_SCHEMA,
+    FAQ_SECTIONS: FAQ_SECTIONS_SCHEMA,
+    CONSULTATION_REVISION: CONSULTATION_SCHEMA,
+    AVAILABILITY_REVISION: AVAILABILITY_SCHEMA,
+    BOOKING_REVISION: IDENTITY_SCHEMA,
+}
+
 
 def build_revision_databases(directory: Path) -> dict[str, Path]:
     paths: dict[str, Path] = {}
@@ -200,40 +242,13 @@ def build_revision_databases(directory: Path) -> dict[str, Path]:
         previous = path
         paths[revision] = path
 
-    imported = directory / f"{IMPORT_MIGRATION}.db"
-    shutil.copy(paths[PREVIOUS], imported)
-    apply_script(imported, IMPORT_SCHEMA, IMPORT_MIGRATION)
-    paths[IMPORT_MIGRATION] = imported
-
-    faq = directory / f"{FAQ_REVISION}.db"
-    shutil.copy(imported, faq)
-    apply_script(faq, FAQ_SCHEMA, FAQ_REVISION)
-    paths[FAQ_REVISION] = faq
-
-    age = directory / f"{AGE_REVISION}.db"
-    shutil.copy(faq, age)
-    apply_script(age, AGE_SCHEMA, AGE_REVISION)
-    paths[AGE_REVISION] = age
-
-    sections = directory / f"{FAQ_SECTIONS}.db"
-    shutil.copy(age, sections)
-    apply_script(sections, FAQ_SECTIONS_SCHEMA, FAQ_SECTIONS)
-    paths[FAQ_SECTIONS] = sections
-
-    consultation = directory / f"{CONSULTATION_REVISION}.db"
-    shutil.copy(sections, consultation)
-    apply_script(consultation, CONSULTATION_SCHEMA, CONSULTATION_REVISION)
-    paths[CONSULTATION_REVISION] = consultation
-
-    availability = directory / f"{AVAILABILITY_REVISION}.db"
-    shutil.copy(consultation, availability)
-    apply_script(availability, AVAILABILITY_SCHEMA, AVAILABILITY_REVISION)
-    paths[AVAILABILITY_REVISION] = availability
-
-    head = directory / f"{HEAD}.db"
-    shutil.copy(availability, head)
-    apply_script(head, IDENTITY_SCHEMA, HEAD)
-    paths[HEAD] = head
+    previous = paths[PREVIOUS]
+    for revision in DESCENDANTS:
+        path = directory / f"{revision}.db"
+        shutil.copy(previous, path)
+        apply_script(path, SCHEMA_STEPS.get(revision, ""), revision)
+        paths[revision] = path
+        previous = path
     return paths
 
 
@@ -318,21 +333,36 @@ def test_revision_graph_follows_descendants_not_exact_equality(revision):
 
 
 def test_every_shipped_revision_is_classified():
-    found = {revision.revision for revision in checker.alembic_scripts().walk_revisions()}
+    scripts = checker.alembic_scripts()
+    found = {revision.revision for revision in scripts.walk_revisions()}
     assert found == set(REVISIONS)
+    assert len(REVISIONS) == len(found)
+    assert REVISIONS[-1] == HEAD
+    for revision in REVISIONS:
+        migrated = checker.revision_includes(scripts, revision, checker.IMPORT_MIGRATION)
+        assert migrated is (revision in DESCENDANTS)
+    assert checker.revision_includes(scripts, "c5d8a1e64b32", checker.IMPORT_MIGRATION)
+    assert checker.revision_includes(scripts, "d7b2e4f81c09", checker.IMPORT_MIGRATION)
 
 
 def test_head_counts_as_migrated_without_equaling_the_import_revision():
     scripts = checker.alembic_scripts()
     heads = list(scripts.get_heads())
     assert heads == [HEAD]
+    assert len(heads) == 1
     assert HEAD != checker.IMPORT_MIGRATION
+    assert HEAD in DESCENDANTS
     assert checker.migration_applied(scripts, heads)
+    assert checker.migration_applied(scripts, [HEAD])
     assert checker.migration_applied(scripts, [FAQ_REVISION])
+    assert checker.migration_applied(scripts, ["c5d8a1e64b32"])
+    assert checker.migration_applied(scripts, ["d7b2e4f81c09"])
     assert not checker.migration_applied(scripts, [INITIAL])
     assert not checker.migration_applied(scripts, [PREVIOUS])
     assert not checker.migration_applied(scripts, [])
+    assert not checker.migration_applied(scripts, ["not-a-revision"])
     assert not checker.revision_includes(scripts, "not-a-revision", checker.IMPORT_MIGRATION)
+    assert not checker.revision_includes(scripts, "", checker.IMPORT_MIGRATION)
 
 
 def test_future_descendant_counts_as_migrated(tmp_path):

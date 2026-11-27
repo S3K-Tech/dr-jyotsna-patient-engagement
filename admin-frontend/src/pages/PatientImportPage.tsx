@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { LoadingRow, PageHeader, StatusBadge, when } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
+import { isDoctor } from "../lib/access";
 import { api, downloadFile, friendlyError } from "../services/api";
 import type { ImportBatch, ImportHousehold, ImportRow } from "../types";
 
@@ -84,8 +85,8 @@ export function PatientImportPage() {
   }
 
   useEffect(() => {
-    if (admin?.role === "admin") loadHistory();
-  }, [admin?.role]);
+    if (isDoctor(admin)) loadHistory();
+  }, [admin]);
 
   useEffect(() => {
     if (!batch || batch.status !== "committing") return;
@@ -100,11 +101,11 @@ export function PatientImportPage() {
     return () => window.clearInterval(timer);
   }, [batch?.id, batch?.status]);
 
-  if (admin && admin.role !== "admin") {
+  if (admin && !isDoctor(admin)) {
     return (
       <div>
         <PageHeader title="Import patients" />
-        <p className="text-ink/70">Only administrators can import patient records.</p>
+        <p className="text-ink/70">Only the doctor can import patient records.</p>
       </div>
     );
   }

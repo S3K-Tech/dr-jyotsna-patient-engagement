@@ -1,7 +1,7 @@
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -32,10 +32,11 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
     if not service.signature_is_valid(body, signature):
         raise HTTPException(status_code=403, detail="Invalid webhook signature")
     try:
-        payload = json.loads(body.decode("utf-8"))
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON") from exc
+        payload = json.loads(body.decode("utf-8") or "null")
+    except json.JSONDecodeError:
+        # A permanently invalid body must not be retried for days.
+        return JSONResponse(status_code=200, content={"ok": True, "ignored": "invalid_payload"})
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="Invalid JSON")
-    service.process(db, payload)
-    return {"ok": True}
+        return JSONResponse(status_code=200, content={"ok": True, "ignored": "invalid_payload"})
+    result = service.process(db, payload)
+    return JSONResponse(status_code=result.status_code, content=result.body)

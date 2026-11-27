@@ -10,7 +10,7 @@ export class ApiError extends Error {
 }
 
 function token() {
-  return sessionStorage.getItem("token");
+  return globalThis.sessionStorage.getItem("token");
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -23,10 +23,13 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     headers.set("Authorization", `Bearer ${auth}`);
   }
   const response = await fetch(`${API_URL}${path}`, { ...options, headers });
+  if (response.status === 403 && !path.startsWith("/api/auth/login")) {
+    globalThis.window.dispatchEvent(new CustomEvent("clinic-access-denied"));
+  }
   if (response.status === 401 && !path.startsWith("/api/auth/login")) {
-    sessionStorage.removeItem("token");
-    if (window.location.pathname !== "/login") {
-      window.location.assign("/login");
+    globalThis.sessionStorage.removeItem("token");
+    if (globalThis.window.location.pathname !== "/login") {
+      globalThis.window.location.assign("/login");
     }
   }
   if (!response.ok) {

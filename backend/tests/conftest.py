@@ -20,6 +20,7 @@ os.environ["ADMIN_PASSWORD"] = "local-test-password"
 os.environ["ADMIN_NAME"] = "Test Admin"
 os.environ["STORAGE_LOCAL_PATH"] = str(ROOT / "test_storage")
 os.environ["WHATSAPP_SEND_DELAY_MS"] = "0"
+os.environ["WHATSAPP_LIFECYCLE_DELIVERY"] = "dry_run"
 os.environ["CORS_ORIGINS"] = "http://localhost:5173"
 
 import httpx

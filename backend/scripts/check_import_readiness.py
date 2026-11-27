@@ -125,10 +125,13 @@ def revision_includes(scripts: ScriptDirectory, revision: str, target: str) -> b
     version does not have to equal `target`.
     """
 
+    if not revision or not target:
+        return False
     try:
         # iterate_revisions is lazy: an unknown revision raises while it is consumed.
+        # A blank version id raises AssertionError inside Alembic instead of RevisionError.
         return any(item.revision == target for item in scripts.iterate_revisions(revision, "base"))
-    except RevisionError:
+    except (RevisionError, AssertionError):
         return False
 
 

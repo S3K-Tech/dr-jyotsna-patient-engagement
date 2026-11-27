@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.conversation import Conversation
@@ -127,7 +127,7 @@ def get_patients(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("patients.view")),
 ) -> PatientList:
     if age_min is not None and age_max is not None and age_min > age_max:
         raise HTTPException(status_code=422, detail="Minimum age cannot be greater than maximum age.")
@@ -158,7 +158,7 @@ def get_patients(
 @router.get("/filter-options", response_model=PatientFilterOptions)
 def get_filter_options(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("patients.view")),
 ) -> PatientFilterOptions:
     return PatientFilterOptions(**patient_filter_options(db))
 
@@ -168,7 +168,7 @@ def lookup_patient(
     phone_number: str = Query(min_length=8, max_length=32),
     name: str = Query(min_length=1, max_length=255),
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("patients.view")),
 ) -> PatientLookup:
     try:
         phone, match, existing = lookup_same_patient(db, phone_number, name)
@@ -186,7 +186,7 @@ def lookup_patient(
 def post_patient(
     body: PatientCreate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("patients.create")),
 ) -> PatientRead:
     try:
         patient = create_patient(
@@ -216,7 +216,7 @@ def post_patient(
 def get_patient(
     patient_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("patients.view")),
 ) -> PatientRead:
     return _read(db, _load(db, patient_id))
 
@@ -226,7 +226,7 @@ def patch_patient(
     patient_id: str,
     body: PatientUpdate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(require_admin),
+    user: AdminUser = Depends(require_permission("patients.edit")),
 ) -> PatientRead:
     patient = _load(db, patient_id)
     changes = body.model_dump(exclude_unset=True, exclude={"confirm_shared_phone", "expected_updated_at"})
@@ -250,7 +250,7 @@ def post_opt_in(
     patient_id: str,
     body: OptInRequest,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("patients.edit")),
 ) -> PatientRead:
     patient = _load(db, patient_id)
     try:
@@ -273,7 +273,7 @@ def post_opt_in(
 def post_opt_out(
     patient_id: str,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("patients.edit")),
 ) -> PatientRead:
     patient = _load(db, patient_id)
     record_opt_out(db, patient, user.id, "admin")
@@ -285,7 +285,7 @@ def post_opt_out(
 def post_primary_contact(
     patient_id: str,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(require_admin),
+    user: AdminUser = Depends(require_permission("patients.edit")),
 ) -> PatientRead:
     patient = _load(db, patient_id)
     try:
@@ -299,7 +299,7 @@ def post_primary_contact(
 def history(
     patient_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("patients.view")),
 ) -> dict:
     patient = _load(db, patient_id)
     messages = (

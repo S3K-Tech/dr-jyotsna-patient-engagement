@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -21,6 +23,19 @@ from app.services.conversations.conversation_service import ConversationService
 from app.services.whatsapp.signatures import verify_meta_signature
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class WebhookResult:
+    """HTTP acknowledgement for one webhook delivery.
+
+    200 means Meta should stop retrying: the event is stored, already handled,
+    or permanently invalid. 503 means the event is stored and a transient failure
+    can be retried safely.
+    """
+
+    status_code: int
+    body: dict[str, Any]
 
 _STATUS_MAP = {
     "sent": DeliveryStatus.sent.value,
@@ -38,35 +53,37 @@ class WhatsAppWebhookService:
     def signature_is_valid(self, body: bytes, signature_header: str | None) -> bool:
         return verify_meta_signature(body, signature_header, self.settings.whatsapp_app_secret)
 
-    def process(self, db: Session, payload: dict[str, Any]) -> None:
+    def process(self, db: Session, payload: dict[str, Any]) -> WebhookResult:
         if payload.get("object") not in {None, "whatsapp_business_account"}:
-            self._store(db, "ignored", payload, processed=True, error=None, dedupe=True)
-            db.commit()
-            return
+            try:
+                self._store(db, "ignored", payload, processed=True, error=None, dedupe=True)
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+            return WebhookResult(200, {"ok": True, "ignored": True})
 
         dedupe_key = _payload_hash(payload)
-        event = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one_or_none()
-        if event is not None and event.processed:
-            return
-        if event is None:
-            event = self._store(db, "whatsapp", payload, processed=False, error=None, dedupe_key=dedupe_key)
-            db.commit()
-        else:
-            db.flush()
+        event = self._persist_incoming(db, payload, dedupe_key)
+        if event.processed:
+            return WebhookResult(200, {"ok": True, "duplicate": True})
         try:
             for value in _changes(payload):
                 for status in value.get("statuses") or []:
-                    self._apply_status(db, status)
+                    if isinstance(status, dict):
+                        self._apply_status(db, status)
                 contacts = {
                     item.get("wa_id"): (item.get("profile") or {}).get("name")
                     for item in value.get("contacts") or []
                     if isinstance(item, dict)
                 }
                 for message in value.get("messages") or []:
-                    self.conversations.ingest_inbound(db, message, contacts)
+                    if isinstance(message, dict):
+                        self.conversations.ingest_inbound(db, message, contacts)
+            event = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one()
             event.processed = True
             event.processing_error = None
             db.commit()
+            return WebhookResult(200, {"ok": True})
         except Exception as exc:
             logger.exception("WhatsApp webhook processing failed")
             db.rollback()
@@ -83,6 +100,21 @@ class WhatsAppWebhookService:
             failed.processed = False
             failed.processing_error = str(exc)[:500]
             db.commit()
+            # The event row is durable. 503 asks Meta to retry; outbound idempotency
+            # stops a second copy of a reply that was already accepted or left uncertain.
+            return WebhookResult(503, {"ok": False, "retry": True})
+
+    def _persist_incoming(self, db: Session, payload: dict[str, Any], dedupe_key: str) -> WebhookEvent:
+        event = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one_or_none()
+        if event is not None:
+            return event
+        event = self._store(db, "whatsapp", payload, processed=False, error=None, dedupe_key=dedupe_key)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            event = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one()
+        return event
 
     def _apply_status(self, db: Session, status: dict[str, Any]) -> None:
         wamid = status.get("id")

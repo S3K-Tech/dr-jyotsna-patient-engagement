@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import require_any
 from app.api.routes import (
     analytics,
     appointments,
@@ -17,8 +17,10 @@ from app.api.routes import (
     content,
     conversations,
     faqs,
+    feedback,
     patient_imports,
     patients,
+    staff,
     templates,
     webhooks,
 )
@@ -30,6 +32,7 @@ from app.core.seed import seed_database
 from app.models.admin_user import AdminUser
 from app.services.content.storage import LocalMediaStorage, StorageError, get_storage
 from app.workers.campaign_worker import campaign_worker_loop
+from app.workers.feedback_worker import feedback_worker_loop
 from app.workers.reminder_worker import reminder_worker_loop
 
 logger = logging.getLogger(__name__)
@@ -51,6 +54,7 @@ async def lifespan(app: FastAPI):
     if settings.campaign_worker_enabled:
         workers.append(asyncio.create_task(campaign_worker_loop(stop)))
         workers.append(asyncio.create_task(reminder_worker_loop(stop)))
+        workers.append(asyncio.create_task(feedback_worker_loop(stop)))
     yield
     stop.set()
     if workers:
@@ -89,6 +93,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+    app.include_router(staff.router, prefix="/api/staff", tags=["staff"])
     app.include_router(patients.router, prefix="/api/patients", tags=["patients"])
     app.include_router(patient_imports.router, prefix="/api/patient-imports", tags=["patient-imports"])
     app.include_router(appointments.router, prefix="/api/appointments", tags=["appointments"])
@@ -102,6 +107,8 @@ def create_app() -> FastAPI:
     app.include_router(templates.router, prefix="/api/templates", tags=["templates"])
     app.include_router(conversations.router, prefix="/api/conversations", tags=["conversations"])
     app.include_router(faqs.router, prefix="/api/faqs", tags=["faqs"])
+    app.include_router(feedback.router, prefix="/api/feedback", tags=["feedback"])
+    app.include_router(feedback.public_router, prefix="/feedback", tags=["feedback"])
     app.include_router(analytics.router, prefix="/api/analytics", tags=["analytics"])
     app.include_router(webhooks.router, prefix="/api/webhooks", tags=["webhooks"])
 
@@ -115,7 +122,11 @@ def create_app() -> FastAPI:
         return media_response(key)
 
     @app.get("/api/segments")
-    def segments(_: AdminUser = Depends(get_current_user)) -> list[dict]:
+    def segments(
+        _: AdminUser = Depends(
+            require_any("patients.view", "patients.create", "campaigns.view", "campaigns.create")
+        ),
+    ) -> list[dict]:
         return [
             {"slug": "rhinoplasty_interested", "name": "Rhinoplasty interested"},
             {"slug": "general_ent", "name": "General ENT"},

@@ -1,9 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
+import {
+  AUDIENCE_PAGE_SIZE,
+  deselectAll,
+  EMPTY_FILTERS,
+  isSelected,
+  selectAllMatching,
+  selectionFromDraft,
+  selectionPayload,
+  togglePatient,
+  type AudienceFilters,
+  type RecipientSelection,
+} from "../lib/audienceSelection";
 import { clearDraft, EMPTY_DRAFT, loadDraft, persistDraftResult, saveDraft, type CampaignDraft } from "../lib/campaignState";
 import { api, mediaUrl } from "../services/api";
-import type { ContentItem, Patient, TemplateItem } from "../types";
+import { AUDIENCES, type AudiencePreview, type ContentItem, type TemplateItem } from "../types";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -90,6 +104,42 @@ function isTemplateCompatible(template: TemplateItem, mediaType: "image" | "vide
   if (mediaType === "image") return ht === "image" || ht === "document";
   if (mediaType === "video") return ht === "video" || ht === "document";
   return false;
+}
+
+function AudienceBreakdown({ preview }: { preview: AudiencePreview | null }) {
+  if (!preview) return <p className="text-sm text-stone-500">Audience preview is still loading.</p>;
+  const rows: Array<[string, number]> = [
+    ["Matching filters", preview.matching],
+    ["Eligible recipients", preview.eligible],
+    ["Opted out", preview.opted_out],
+    ["No WhatsApp opt-in", preview.no_opt_in],
+    ["Inactive", preview.inactive],
+    ["Not the WhatsApp contact", preview.not_primary],
+    ["Invalid or missing phone", preview.invalid_phone],
+    ["Duplicate phone", preview.duplicate_phone],
+  ];
+  const cost = preview.cost;
+  return (
+    <div className="rounded-xl border border-stone-200 p-4 text-sm">
+      <p className="font-medium text-stone-800">Audience</p>
+      <p className="mt-1 text-xs text-stone-500">
+        Eligible recipients are the people this campaign will send to. Exclusion counts cover everyone matching the search, interest, dates, and appointment filters.
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-2">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-xs text-stone-400">{label}</dt>
+            <dd className="font-medium text-stone-800">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-3 text-xs text-stone-500">
+        {cost.available && cost.total && cost.currency
+          ? `Estimated cost ${cost.currency} ${cost.total} (${cost.currency} ${cost.unit_price} each). This is not a bill.`
+          : cost.reason || "Cost estimate is unavailable."}
+      </p>
+    </div>
+  );
 }
 
 function friendlyHeaderLabel(ht: string): string {
@@ -222,6 +272,8 @@ function WhatsAppPreview({
 // ─── Main Component ────────────────────────────────────────────────────────────
 
 export function CampaignCreatePage() {
+  const { admin } = useAuth();
+  const canSend = can(admin, "campaigns.send");
   const navigate = useNavigate();
   const [restored] = useState<CampaignDraft | null>(() => loadDraft(sessionStorage));
   const initial = restored ?? EMPTY_DRAFT;
@@ -249,11 +301,16 @@ export function CampaignCreatePage() {
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState(initial.selectedTemplateId);
 
-  // Step 4 — Patients
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [selectedPatientIds, setSelectedPatientIds] = useState<Set<string>>(() => new Set(initial.selectedPatientIds));
-  const [patientSearch, setPatientSearch] = useState(initial.patientSearch);
+  // Step 4 — Patients. Select-all is resolved on the server; this page only keeps the current rows.
+  const [filters, setFilters] = useState<AudienceFilters>({
+    ...initial.audienceFilters,
+    search: initial.audienceFilters.search || initial.patientSearch,
+  });
+  const [selection, setSelection] = useState<RecipientSelection>(() => selectionFromDraft(initial));
+  const [patientPage, setPatientPage] = useState(0);
+  const [preview, setPreview] = useState<AudiencePreview | null>(null);
   const [loadingPatients, setLoadingPatients] = useState(false);
+  const [previewError, setPreviewError] = useState("");
   const [libraryReady, setLibraryReady] = useState(false);
   const [templatesReady, setTemplatesReady] = useState(false);
 
@@ -275,8 +332,11 @@ export function CampaignCreatePage() {
       contentMode,
       selectedContentId,
       selectedTemplateId,
-      selectedPatientIds: Array.from(selectedPatientIds),
-      patientSearch,
+      selectedPatientIds: selection.mode === "manual" ? selection.ids : [],
+      patientSearch: filters.search,
+      selectionMode: selection.mode,
+      excludedPatientIds: selection.mode === "matching" ? selection.excludedIds : [],
+      audienceFilters: filters,
       whenAt,
       createdCampaignId: created.current.id,
       createdSignature: created.current.signature,
@@ -285,7 +345,7 @@ export function CampaignCreatePage() {
 
   useEffect(() => {
     if (!finished.current) saveDraft(sessionStorage, currentDraft());
-  }, [step, campaignName, campaignType, messageText, contentMode, selectedContentId, selectedTemplateId, selectedPatientIds, patientSearch, whenAt]);
+  }, [step, campaignName, campaignType, messageText, contentMode, selectedContentId, selectedTemplateId, selection, filters, whenAt]);
 
   function discardDraft() {
     clearDraft(sessionStorage);
@@ -297,8 +357,10 @@ export function CampaignCreatePage() {
     setContentMode(EMPTY_DRAFT.contentMode);
     setSelectedContentId(EMPTY_DRAFT.selectedContentId);
     setSelectedTemplateId(EMPTY_DRAFT.selectedTemplateId);
-    setSelectedPatientIds(new Set());
-    setPatientSearch(EMPTY_DRAFT.patientSearch);
+    setSelection(deselectAll());
+    setFilters(EMPTY_FILTERS);
+    setPatientPage(0);
+    setPreview(null);
     setWhenAt(EMPTY_DRAFT.whenAt);
     setUploadFile(null);
     setUploadTitle("");
@@ -320,25 +382,34 @@ export function CampaignCreatePage() {
   }, []);
 
   useEffect(() => {
-    if (step !== 3) return;
+    if (step < 3) return;
     let cancelled = false;
     setLoadingPatients(true);
-    const params = new URLSearchParams({ campaign_eligible: "true", limit: "200" });
-    if (patientSearch) params.set("search", patientSearch);
-    api<{ items: Patient[] }>(`/api/patients?${params.toString()}`)
-      .then((res) => {
-        if (!cancelled) setPatients(res.items);
+    setPreviewError("");
+    const handle = window.setTimeout(() => {
+      api<AudiencePreview>("/api/campaigns/audience-preview", {
+        method: "POST",
+        body: JSON.stringify({
+          ...selectionPayload(selection, filters),
+          limit: AUDIENCE_PAGE_SIZE,
+          offset: patientPage * AUDIENCE_PAGE_SIZE,
+        }),
       })
-      .catch((err: Error) => {
-        if (!cancelled) setError(err.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingPatients(false);
-      });
+        .then((res) => {
+          if (!cancelled) setPreview(res);
+        })
+        .catch((err: Error) => {
+          if (!cancelled) setPreviewError(err.message);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingPatients(false);
+        });
+    }, 250);
     return () => {
       cancelled = true;
+      window.clearTimeout(handle);
     };
-  }, [step, patientSearch]);
+  }, [step, filters, selection, patientPage]);
 
   // ── Derived state ─────────────────────────────────────────────────────────
 
@@ -364,38 +435,19 @@ export function CampaignCreatePage() {
   const messageMissing = templateNeedsMessage && oneLine(messageText) === "";
   const messageUnused = selectedTemplate !== null && !templateNeedsMessage && oneLine(messageText) !== "";
 
-  const eligiblePatients = patients.filter((p) => p.send_eligibility?.campaigns_allowed ?? p.whatsapp_opt_in);
-  const filteredPatients = eligiblePatients.filter(
-    (p) =>
-      patientSearch === "" ||
-      p.name.toLowerCase().includes(patientSearch.toLowerCase()) ||
-      p.phone_number.includes(patientSearch)
-  );
-
-  const selectedCount = selectedPatientIds.size;
-  const allEligibleSelected = eligiblePatients.length > 0 && eligiblePatients.every((p) => selectedPatientIds.has(p.id));
-  const previewPatient = patients.find((p) => selectedPatientIds.has(p.id));
+  const patients = preview?.items ?? [];
+  const selectedCount = preview?.eligible ?? 0;
+  const previewPatient = patients.find((patient) => patient.eligible && isSelected(selection, patient.id)) ?? patients.find((patient) => patient.eligible);
+  const patientPages = Math.max(1, Math.ceil((preview?.total ?? 0) / AUDIENCE_PAGE_SIZE));
   const previewBody = selectedTemplate
     ? renderTemplate(selectedTemplate.body_preview, firstName(previewPatient?.name), messageText)
     : "(Choose a WhatsApp message format to see the preview)";
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
-  function togglePatient(id: string) {
-    setSelectedPatientIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function selectAllEligible() {
-    if (allEligibleSelected) {
-      setSelectedPatientIds(new Set());
-    } else {
-      setSelectedPatientIds(new Set(eligiblePatients.map((p) => p.id)));
-    }
+  function updateFilters(patch: Partial<AudienceFilters>) {
+    setFilters((current) => ({ ...current, ...patch }));
+    setPatientPage(0);
   }
 
   async function handleUpload() {
@@ -443,6 +495,10 @@ export function CampaignCreatePage() {
   }
 
   async function submit(mode: "now" | "schedule") {
+    if (!canSend) {
+      setError("Sending campaigns has not been turned on for your account.");
+      return;
+    }
     if (submitLock.current) return;
     submitLock.current = true;
     setBusyMode(mode);
@@ -454,8 +510,8 @@ export function CampaignCreatePage() {
         message_text: templateNeedsMessage ? messageText.trim() : null,
         content_id: selectedContentId || null,
         whatsapp_template_id: selectedTemplateId,
-        audience_type: "all_opted_in",
-        patient_ids: Array.from(selectedPatientIds).sort(),
+        audience_type: filters.segment || "all_opted_in",
+        audience: selectionPayload(selection, filters),
       });
       let campaignId = created.current.signature === payload ? created.current.id : "";
       if (!campaignId) {
@@ -490,7 +546,7 @@ export function CampaignCreatePage() {
     if (step === 0) return campaignName.trim().length > 0 && campaignType !== "";
     if (step === 1) return true; // content is optional
     if (step === 2) return selectedTemplateId !== "" && !messageMissing;
-    if (step === 3) return selectedCount > 0;
+    if (step === 3) return selectedCount > 0 && !previewError;
     if (step === 4) return true;
     return true;
   }
@@ -514,7 +570,8 @@ export function CampaignCreatePage() {
       if (messageMissing) return "This format needs the message you write.";
     }
     if (step === 3) {
-      if (loadingPatients && selectedCount === 0) return "The patient list is still loading.";
+      if (loadingPatients && !preview) return "The patient list is still loading.";
+      if (previewError) return previewError;
       return "Select at least one patient to continue.";
     }
     return "";
@@ -972,45 +1029,101 @@ export function CampaignCreatePage() {
             <div>
               <h2 className="font-display text-2xl text-stone-800 mb-1">Choose recipients</h2>
               <p className="text-sm text-stone-500">
-                Only patients with an active WhatsApp opt-in can receive messages.
+                Filters apply to the whole patient list. Select all chooses everyone who matches, not only this page.
+                Opted-out patients are never sent a campaign.
               </p>
             </div>
 
-            {/* Selection summary */}
-            {selectedCount > 0 && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center justify-between">
-                <span className="text-sm font-semibold text-emerald-700">
-                  👥 {selectedCount} patient{selectedCount !== 1 ? "s" : ""} selected
-                </span>
-                <button
-                  type="button"
-                  className="text-xs text-stone-500 underline hover:text-stone-700"
-                  onClick={() => setSelectedPatientIds(new Set())}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex items-center gap-2 text-sm text-stone-700">
+                <input
+                  className="w-auto"
+                  type="checkbox"
+                  checked={filters.optedInOnly}
+                  onChange={(event) => updateFilters({ optedInOnly: event.target.checked })}
+                />
+                Opted-in patients only
+              </label>
+              <label className="flex items-center gap-2 text-sm text-stone-700">
+                <input
+                  className="w-auto"
+                  type="checkbox"
+                  checked={filters.activeOnly}
+                  onChange={(event) => updateFilters({ activeOnly: event.target.checked })}
+                />
+                Active patients only
+              </label>
+              <label className="text-sm text-stone-700">
+                Interest
+                <select
+                  className="mt-1 w-full"
+                  value={filters.segment}
+                  onChange={(event) => updateFilters({ segment: event.target.value })}
                 >
-                  Clear all
-                </button>
-              </div>
-            )}
-
-            {/* Search + Select all */}
-            <div className="flex gap-3 items-center">
-              <input
-                placeholder="Search by name or phone…"
-                value={patientSearch}
-                onChange={(e) => setPatientSearch(e.target.value)}
-                className={`flex-1 ${patientSearch ? "is-set" : ""}`}
-              />
-              <button
-                type="button"
-                className="secondary whitespace-nowrap text-sm"
-                onClick={selectAllEligible}
-                disabled={loadingPatients || eligiblePatients.length === 0}
-              >
-                {allEligibleSelected ? "Deselect all" : "Select all eligible"}
-              </button>
+                  <option value="">Any interest</option>
+                  {AUDIENCES.filter(([value]) => value !== "all_opted_in").map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs text-stone-400">Communication interests already on the patient record. Not a diagnosis.</span>
+              </label>
+              <label className="text-sm text-stone-700">
+                Appointments
+                <select
+                  className="mt-1 w-full"
+                  value={filters.appointment}
+                  onChange={(event) => updateFilters({ appointment: event.target.value as AudienceFilters["appointment"] })}
+                >
+                  <option value="">Any</option>
+                  <option value="upcoming">Has an upcoming appointment</option>
+                  <option value="none">No upcoming appointment</option>
+                </select>
+              </label>
+              <label className="text-sm text-stone-700">
+                Registered from
+                <input className="mt-1 w-full" type="date" value={filters.registeredFrom} onChange={(event) => updateFilters({ registeredFrom: event.target.value })} />
+              </label>
+              <label className="text-sm text-stone-700">
+                Registered to
+                <input className="mt-1 w-full" type="date" value={filters.registeredTo} onChange={(event) => updateFilters({ registeredTo: event.target.value })} />
+              </label>
+              <label className="text-sm text-stone-700">
+                Last visit from
+                <input className="mt-1 w-full" type="date" value={filters.lastVisitFrom} onChange={(event) => updateFilters({ lastVisitFrom: event.target.value })} />
+              </label>
+              <label className="text-sm text-stone-700">
+                Last visit to
+                <input className="mt-1 w-full" type="date" value={filters.lastVisitTo} onChange={(event) => updateFilters({ lastVisitTo: event.target.value })} />
+              </label>
             </div>
 
-            {/* Patient list */}
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-emerald-700">
+                {loadingPatients && !preview ? "Counting recipients…" : `${selectedCount} eligible recipient${selectedCount !== 1 ? "s" : ""}`}
+                {selection.mode === "matching" ? " · all matching filters" : ""}
+              </span>
+              <span className="flex gap-3">
+                <button type="button" className="text-xs text-[#0f6e68] underline" onClick={() => setSelection(selectAllMatching())}>
+                  Select all eligible
+                </button>
+                <button type="button" className="text-xs text-stone-500 underline" onClick={() => setSelection(deselectAll())}>
+                  Deselect all
+                </button>
+              </span>
+            </div>
+
+            <input
+              placeholder="Search by name or phone…"
+              aria-label="Search patients by name or phone"
+              value={filters.search}
+              onChange={(event) => updateFilters({ search: event.target.value })}
+              className={filters.search ? "is-set" : ""}
+            />
+
+            {previewError && (
+              <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{previewError}</p>
+            )}
+
             {loadingPatients && patients.length === 0 ? (
               <div className="space-y-2 py-2" role="status">
                 <p className="text-sm text-stone-500">Loading patients…</p>
@@ -1018,11 +1131,9 @@ export function CampaignCreatePage() {
                 <div className="h-14 animate-pulse rounded-xl bg-stone-100" />
                 <div className="h-14 animate-pulse rounded-xl bg-stone-100" />
               </div>
-            ) : filteredPatients.length === 0 && !loadingPatients ? (
+            ) : patients.length === 0 && !loadingPatients ? (
               <div className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-stone-400">
-                {patientSearch
-                  ? "No patients match your search."
-                  : "No patients have WhatsApp opt-in active."}
+                {filters.search ? "No patients match your search." : "No patients match these filters."}
               </div>
             ) : (
               <div>
@@ -1030,13 +1141,15 @@ export function CampaignCreatePage() {
                   <p className="mb-2 text-sm text-stone-500" role="status">Updating the list…</p>
                 )}
                 <div className={`max-h-80 overflow-y-auto space-y-2 pr-1 ${loadingPatients ? "opacity-60" : ""}`}>
-                {filteredPatients.map((patient) => {
-                  const isSelected = selectedPatientIds.has(patient.id);
+                {patients.map((patient) => {
+                  const checked = patient.eligible && isSelected(selection, patient.id);
                   return (
                     <label
                       key={patient.id}
-                      className={`flex cursor-pointer items-center gap-3 rounded-xl border-2 p-3 transition-all ${
-                        isSelected
+                      className={`flex items-center gap-3 rounded-xl border-2 p-3 transition-all ${
+                        patient.eligible ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+                      } ${
+                        checked
                           ? "border-[#0f6e68] bg-[#0f6e68]/5"
                           : "border-stone-200 hover:border-[#0f6e68]/40"
                       }`}
@@ -1044,8 +1157,9 @@ export function CampaignCreatePage() {
                       <input
                         className="w-auto flex-shrink-0"
                         type="checkbox"
-                        checked={isSelected}
-                        onChange={() => togglePatient(patient.id)}
+                        checked={checked}
+                        disabled={!patient.eligible}
+                        onChange={() => setSelection((current) => togglePatient(current, patient.id))}
                       />
                       <div className="w-9 h-9 rounded-full bg-[#0f6e68]/10 flex items-center justify-center text-[#0f6e68] font-bold text-sm flex-shrink-0">
                         {patient.name.charAt(0).toUpperCase()}
@@ -1054,9 +1168,13 @@ export function CampaignCreatePage() {
                         <p className="font-medium text-sm text-stone-800">{patient.name}</p>
                         <p className="text-xs text-stone-400">{patient.phone_number}</p>
                       </div>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-xs font-medium text-emerald-600 flex-shrink-0">
-                        ✓ WhatsApp
-                      </span>
+                      {patient.exclusion ? (
+                        <span className="text-xs text-stone-500 flex-shrink-0">{patient.exclusion}</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-xs font-medium text-emerald-600 flex-shrink-0">
+                          Eligible
+                        </span>
+                      )}
                     </label>
                   );
                 })}
@@ -1064,8 +1182,20 @@ export function CampaignCreatePage() {
               </div>
             )}
 
+            {preview && preview.total > AUDIENCE_PAGE_SIZE && (
+              <div className="flex items-center justify-between text-sm text-stone-600">
+                <button type="button" className="secondary" disabled={patientPage === 0} onClick={() => setPatientPage((page) => Math.max(0, page - 1))}>
+                  Previous
+                </button>
+                <span>Page {patientPage + 1} of {patientPages}</span>
+                <button type="button" className="secondary" disabled={patientPage + 1 >= patientPages} onClick={() => setPatientPage((page) => page + 1)}>
+                  Next
+                </button>
+              </div>
+            )}
+
             <p className="text-xs text-stone-400">
-              {eligiblePatients.length} patient{eligiblePatients.length !== 1 ? "s" : ""} eligible · Patients who have opted out are never included.
+              {preview ? `${preview.total} patient${preview.total !== 1 ? "s" : ""} match these filters.` : "Patients who have opted out are never included."} Choices on other pages stay selected.
             </p>
           </div>
         )}
@@ -1141,6 +1271,9 @@ export function CampaignCreatePage() {
                 </div>
 
                 {/* Warnings */}
+                <AudienceBreakdown preview={preview} />
+                {previewError && <p className="text-sm text-red-700">{previewError}</p>}
+
                 {!selectedContent && selectedTemplate && selectedTemplate.header_type !== "none" && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700">
                     ⚠️ This message format expects a {selectedTemplate.header_type}, but no media was attached. The send may fail.
@@ -1187,7 +1320,7 @@ export function CampaignCreatePage() {
               </div>
             </div>
 
-            {/* Send now */}
+            {canSend ? (
             <div className="space-y-3">
               <button
                 className="primary w-full py-3 text-base"
@@ -1224,10 +1357,14 @@ export function CampaignCreatePage() {
                 </button>
               </div>
 
+              <AudienceBreakdown preview={preview} />
               <p className="text-xs text-stone-400">
-                Only patients with active WhatsApp opt-in will receive this message.
+                The recipient list is saved when you send or schedule. Only eligible patients are included, and an opted-out patient is skipped even if they were eligible earlier.
               </p>
             </div>
+            ) : (
+              <p className="text-sm text-ink/70">You can prepare a campaign, but sending and scheduling have not been turned on for your account.</p>
+            )}
           </div>
         )}
 

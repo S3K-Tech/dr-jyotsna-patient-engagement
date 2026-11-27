@@ -27,7 +27,7 @@ export function AppointmentCalendar({
   onAnchor: (direction: -1 | 1) => void;
   onToday: () => void;
   onSelect: (appointment: Appointment) => void;
-  onRemoveBlock: (block: ScheduleBlock) => void;
+  onRemoveBlock?: (block: ScheduleBlock) => void;
 }) {
   const days = visibleDays(anchor, mode);
   const month = anchor.slice(0, 7);
@@ -100,7 +100,7 @@ export function AppointmentCalendar({
                       <p className="font-medium">{block.kind === "closure" ? "Closed" : "Unavailable"}</p>
                       <p>{formatVisitTime(block.start_time)}–{formatVisitTime(block.end_time)}</p>
                       {block.reason && <p className="truncate">{block.reason}</p>}
-                      <button type="button" className="underline" onClick={() => onRemoveBlock(block)}>Remove</button>
+                      {onRemoveBlock && <button type="button" className="underline" onClick={() => onRemoveBlock(block)}>Remove</button>}
                     </div>
                   ))}
                   {visits.map((visit) => (

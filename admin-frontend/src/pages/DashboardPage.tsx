@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { LoadingBlock, PageHeader, StatusBadge, percent, when } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
 import { api } from "../services/api";
 import type { Overview } from "../types";
 
 export function DashboardPage() {
+  const { admin } = useAuth();
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
 
@@ -25,7 +28,10 @@ export function DashboardPage() {
 
   return (
     <div>
-      <PageHeader title="Desk" action={<Link className="primary inline-block" to="/campaigns/new">New campaign</Link>} />
+      <PageHeader
+        title="Desk"
+        action={can(admin, "campaigns.create") ? <Link className="primary inline-block" to="/campaigns/new">New campaign</Link> : undefined}
+      />
       {error && <p className="mb-4 text-clay">{error}</p>}
       {!data && !error && <LoadingBlock label="Loading…" />}
       {data && (

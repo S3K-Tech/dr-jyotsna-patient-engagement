@@ -5,6 +5,7 @@ import { PageHeader, when } from "../components/Layout";
 import { PatientEditPanel } from "../components/PatientEditPanel";
 import { PatientProfile, consentSummary } from "../components/PatientProfile";
 import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
 import { api, errorDetail, friendlyError } from "../services/api";
 import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment, type Patient, type SendBlock } from "../types";
 
@@ -189,7 +190,7 @@ export function PatientDetailPage() {
         title={patient.name}
         action={
           <div className="flex gap-2">
-            {admin?.role === "admin" && (
+            {can(admin, "patients.edit") && (
               <button className="primary" type="button" onClick={() => { setSaved(""); setEditing(true); }}>
                 Edit
               </button>
@@ -234,7 +235,7 @@ export function PatientDetailPage() {
             <div className="rounded-xl border border-line bg-paper px-3 py-2">
               <p>This patient shares a phone number with another patient and is not its WhatsApp contact.</p>
               <p className="text-ink/70">Incoming WhatsApp messages and campaigns go to the number's WhatsApp contact. Appointment reminders for this patient still go to this number.</p>
-              {admin?.role === "admin" && (
+              {can(admin, "patients.edit") && (
                 <button className="secondary mt-2" type="button" disabled={pending !== null} onClick={makeContact}>
                   Make this patient the WhatsApp contact
                 </button>

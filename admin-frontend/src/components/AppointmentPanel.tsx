@@ -1,25 +1,41 @@
 import { Link } from "react-router-dom";
+import { canConfirmAppointment } from "../lib/appointmentStatus";
 import { AppointmentStatus } from "./AppointmentStatus";
-import { appointmentTypeLabel, formatVisitDate, formatVisitTime, type Appointment } from "../types";
+import {
+  APPOINTMENT_NOTIFICATION_LABELS,
+  appointmentTypeLabel,
+  formatVisitDate,
+  formatVisitTime,
+  type Appointment,
+} from "../types";
 
 export function AppointmentPanel({
   appointment,
   error,
   pending,
   onClose,
+  onConfirm,
   onReschedule,
   onComplete,
   onCancel,
+  allowConfirm = true,
+  allowEdit = true,
+  allowCancel = true,
 }: {
   appointment: Appointment;
   error: string;
   pending: string | null;
   onClose: () => void;
+  onConfirm: () => void;
   onReschedule: () => void;
   onComplete: () => void;
   onCancel: () => void;
+  allowConfirm?: boolean;
+  allowEdit?: boolean;
+  allowCancel?: boolean;
 }) {
   const canChange = appointment.status !== "cancelled" && appointment.status !== "completed";
+  const canConfirm = canConfirmAppointment(appointment.status);
   return (
     <aside className="fixed inset-y-0 right-0 z-20 flex w-full max-w-md flex-col border-l border-line bg-white p-5 shadow-xl" aria-label="Appointment details">
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -49,18 +65,37 @@ export function AppointmentPanel({
             <dd>{appointment.notes}</dd>
           </div>
         )}
+        <div>
+          <dt className="text-ink/60">WhatsApp updates</dt>
+          <dd>
+            {(appointment.notifications || []).length === 0 && "No appointment update has been recorded."}
+            {(appointment.notifications || []).map((item) => (
+              <p key={item.id}>
+                {APPOINTMENT_NOTIFICATION_LABELS[item.event] || item.event}: {item.status}
+                {item.whatsapp_message_id?.startsWith("dry-run:") ? " (dry run)" : ""}
+              </p>
+            ))}
+          </dd>
+        </div>
       </dl>
       <div className="mt-5 flex flex-wrap gap-2">
-        {canChange && (
+        {canConfirm && allowConfirm && (
+          <button type="button" className="primary" onClick={onConfirm} disabled={pending !== null} aria-busy={pending === "confirm"}>
+            {pending === "confirm" ? "Confirming…" : "Confirm appointment"}
+          </button>
+        )}
+        {canChange && allowEdit && (
           <>
             <button type="button" className="secondary" onClick={onReschedule} disabled={pending !== null}>Reschedule</button>
             <button type="button" className="secondary" onClick={onComplete} disabled={pending !== null}>
               {pending === "complete" ? "Saving…" : "Mark completed"}
             </button>
-            <button type="button" className="secondary" onClick={onCancel} disabled={pending !== null}>
-              {pending === "cancel" ? "Cancelling…" : "Cancel visit"}
-            </button>
           </>
+        )}
+        {canChange && allowCancel && (
+          <button type="button" className="secondary" onClick={onCancel} disabled={pending !== null}>
+            {pending === "cancel" ? "Cancelling…" : "Cancel visit"}
+          </button>
         )}
         <Link className="secondary" to={`/appointments/${appointment.id}`}>Open record</Link>
       </div>

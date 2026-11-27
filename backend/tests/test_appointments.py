@@ -243,6 +243,106 @@ def test_appointment_status_changes(client: TestClient, auth_header: dict[str, s
     assert fetched.json()["status"] == "completed"
 
 
+def test_confirm_scheduled_appointment(client: TestClient, auth_header: dict[str, str]):
+    patient_id = _patient(client, auth_header, "Confirm Visit", "9876543220")
+    created = _book(client, auth_header, patient_id, _clock(8, 10))
+    appointment_id = created.json()["id"]
+    confirmed = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "confirmed"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+    assert confirmed.json()["start_time"] == created.json()["start_time"]
+    fetched = client.get(f"/api/appointments/{appointment_id}", headers=auth_header)
+    assert fetched.json()["status"] == "confirmed"
+
+
+def test_closed_appointments_cannot_be_confirmed(client: TestClient, auth_header: dict[str, str]):
+    patient_id = _patient(client, auth_header, "Closed Visit", "9876543221")
+    created = _book(client, auth_header, patient_id, _clock(9, 11), status="completed")
+    appointment_id = created.json()["id"]
+    for status in ("completed", "cancelled", "no_show"):
+        client.patch(
+            f"/api/appointments/{appointment_id}",
+            headers=auth_header,
+            json={"status": status},
+        )
+        refused = client.patch(
+            f"/api/appointments/{appointment_id}",
+            headers=auth_header,
+            json={"status": "confirmed"},
+        )
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == "This appointment cannot be confirmed."
+        kept = client.get(f"/api/appointments/{appointment_id}", headers=auth_header)
+        assert kept.json()["status"] == status
+
+
+def test_moving_the_start_marks_the_visit_rescheduled(client: TestClient, auth_header: dict[str, str]):
+    patient_id = _patient(client, auth_header, "Move Visit", "9876543222")
+    start = _clock(10, 9)
+    created = _book(client, auth_header, patient_id, start, notes="Keep me")
+    appointment_id = created.json()["id"]
+    notes_only = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"notes": "Updated note"},
+    )
+    assert notes_only.status_code == 200, notes_only.text
+    assert notes_only.json()["status"] == "scheduled"
+    assert notes_only.json()["notes"] == "Updated note"
+
+    moved_start = start + timedelta(hours=3)
+    moved = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={
+            "start_time": moved_start.isoformat(),
+            "end_time": (moved_start + timedelta(minutes=30)).isoformat(),
+            "notes": "Keep me",
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["status"] == "rescheduled"
+    assert moved.json()["notes"] == "Keep me"
+    assert moved.json()["patient_id"] == patient_id
+    assert moved.json()["appointment_type"] == created.json()["appointment_type"]
+
+
+def test_a_confirmed_visit_becomes_rescheduled_only_when_the_start_moves(client: TestClient, auth_header: dict[str, str]):
+    patient_id = _patient(client, auth_header, "Confirmed Move", "9876543223")
+    start = _clock(11, 15)
+    created = _book(client, auth_header, patient_id, start)
+    appointment_id = created.json()["id"]
+    confirmed = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "confirmed"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    longer = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"end_time": (start + timedelta(minutes=50)).isoformat(), "notes": "More time"},
+    )
+    assert longer.status_code == 200, longer.text
+    assert longer.json()["status"] == "confirmed"
+    assert longer.json()["notes"] == "More time"
+    shifted = start + timedelta(hours=2)
+    moved = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={
+            "start_time": shifted.isoformat(),
+            "end_time": (shifted + timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["status"] == "rescheduled"
+
+
 class _CalendarStub:
     def __init__(self) -> None:
         self.created: list[dict] = []

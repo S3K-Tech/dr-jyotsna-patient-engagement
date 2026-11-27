@@ -81,6 +81,36 @@ export type TemplateItem = {
 };
 
 
+export type AudiencePreview = {
+  matching: number;
+  eligible: number;
+  opted_out: number;
+  no_opt_in: number;
+  inactive: number;
+  not_primary: number;
+  invalid_phone: number;
+  duplicate_phone: number;
+  cost: {
+    available: boolean;
+    currency: string | null;
+    unit_price: string | null;
+    recipients: number;
+    total: string | null;
+    reason: string | null;
+  };
+  items: Array<{
+    id: string;
+    name: string;
+    phone_number: string;
+    eligible: boolean;
+    selected: boolean;
+    exclusion: string | null;
+  }>;
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 export type Campaign = {
   id: string;
   name: string;
@@ -98,6 +128,8 @@ export type Campaign = {
   delivered?: number;
   read?: number;
   failed?: number;
+  pending?: number;
+  excluded?: number;
   replies?: number;
   delivery_rate?: number | null;
   read_rate?: number | null;
@@ -110,6 +142,7 @@ export type Conversation = {
   patient_phone: string;
   status: string;
   assigned_to: string | null;
+  ai_enabled: boolean;
   attention_required: boolean;
   attention_reason: string | null;
   updated_at: string;
@@ -148,6 +181,7 @@ export type AttentionItem = {
   last_message: string;
   last_message_at: string | null;
   status: string;
+  ai_enabled?: boolean;
 };
 
 export type ConversationOverview = {
@@ -217,7 +251,7 @@ export const FAQ_CATEGORIES = [
 
 export const ATTENTION_REASONS: Record<string, string> = {
   human_requested: "Patient requested human assistance",
-  faq_not_found: "FAQ not found",
+  faq_not_found: "Unanswered question",
   appointment_request: "Appointment request",
   medical_question: "Personal medical question",
   emergency: "Possible emergency",
@@ -266,12 +300,28 @@ export function labelFor(options: readonly (readonly [string, string])[], value:
 }
 
 export type AppointmentReminder = {
-  window: "24h" | "2h" | string;
+  window: "24h" | "1h" | string;
   status: "Scheduled" | "Sent" | "Delivered" | "Failed" | "Not applicable" | "Suppressed" | string;
   scheduled_for: string | null;
   sent_at: string | null;
   error_message: string | null;
   whatsapp_message_id: string | null;
+};
+
+export type AppointmentNotification = {
+  id: string;
+  event: "booked" | "confirmed" | "rescheduled" | "cancelled" | string;
+  status: "Scheduled" | "Sent" | "Delivered" | "Failed" | "Not applicable" | "Suppressed" | string;
+  sent_at: string | null;
+  error_message: string | null;
+  whatsapp_message_id: string | null;
+};
+
+export const APPOINTMENT_NOTIFICATION_LABELS: Record<string, string> = {
+  booked: "Appointment booked",
+  confirmed: "Appointment confirmed",
+  rescheduled: "Appointment rescheduled",
+  cancelled: "Appointment cancelled",
 };
 
 export type ImportSummary = {
@@ -369,6 +419,7 @@ export type Appointment = {
   created_at: string;
   updated_at: string;
   reminders?: AppointmentReminder[];
+  notifications?: AppointmentNotification[];
 };
 
 export const APPOINTMENT_TYPES = [

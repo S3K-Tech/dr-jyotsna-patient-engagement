@@ -1,4 +1,5 @@
 import type { Campaign } from "../types";
+import { EMPTY_FILTERS, sanitizeFilters, type AudienceFilters } from "./audienceSelection";
 
 /** The subset of Storage the helpers use, so tests can pass an in-memory store. */
 export type KeyValueStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -117,6 +118,9 @@ export type CampaignDraft = {
   selectedTemplateId: string;
   selectedPatientIds: string[];
   patientSearch: string;
+  selectionMode: "manual" | "matching";
+  excludedPatientIds: string[];
+  audienceFilters: AudienceFilters;
   whenAt: string;
   /** A campaign row already created from exactly this payload, so a retried send does not create a duplicate. */
   createdCampaignId: string;
@@ -133,12 +137,29 @@ export const EMPTY_DRAFT: CampaignDraft = {
   selectedTemplateId: "",
   selectedPatientIds: [],
   patientSearch: "",
+  selectionMode: "manual",
+  excludedPatientIds: [],
+  audienceFilters: EMPTY_FILTERS,
   whenAt: "",
   createdCampaignId: "",
   createdSignature: "",
 };
 
 const text = (value: unknown, max = 2000) => (typeof value === "string" ? value.slice(0, max) : "");
+
+function filtersAreDefault(filters: AudienceFilters): boolean {
+  return (
+    filters.search === "" &&
+    filters.optedInOnly &&
+    filters.activeOnly &&
+    filters.segment === "" &&
+    filters.registeredFrom === "" &&
+    filters.registeredTo === "" &&
+    filters.lastVisitFrom === "" &&
+    filters.lastVisitTo === "" &&
+    filters.appointment === ""
+  );
+}
 
 /** Copies only known fields, so nothing else (tokens, credentials, files) can end up in storage. */
 export function sanitizeDraft(value: unknown): CampaignDraft {
@@ -157,6 +178,11 @@ export function sanitizeDraft(value: unknown): CampaignDraft {
       ? raw.selectedPatientIds.filter((item): item is string => typeof item === "string").slice(0, 1000)
       : [],
     patientSearch: text(raw.patientSearch, 120),
+    selectionMode: raw.selectionMode === "matching" ? "matching" : "manual",
+    excludedPatientIds: Array.isArray(raw.excludedPatientIds)
+      ? raw.excludedPatientIds.filter((item): item is string => typeof item === "string").slice(0, 1000)
+      : [],
+    audienceFilters: sanitizeFilters(raw.audienceFilters),
     whenAt: text(raw.whenAt, 32),
     createdCampaignId: text(raw.createdCampaignId, 64),
     createdSignature: text(raw.createdSignature, 20000),
@@ -171,7 +197,10 @@ export function isDraftEmpty(draft: CampaignDraft): boolean {
     !draft.selectedContentId &&
     !draft.selectedTemplateId &&
     draft.selectedPatientIds.length === 0 &&
+    draft.selectionMode === "manual" &&
+    draft.excludedPatientIds.length === 0 &&
     !draft.patientSearch.trim() &&
+    filtersAreDefault(draft.audienceFilters) &&
     !draft.whenAt.trim() &&
     draft.contentMode === "none" &&
     !draft.createdCampaignId

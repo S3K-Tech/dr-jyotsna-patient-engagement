@@ -1,0 +1,473 @@
+"""WhatsApp notices for booked, confirmed, rescheduled, and cancelled appointments.
+
+Every send in this file is a dry run or a mocked client. Meta is not contacted.
+"""
+
+import logging
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.database import SessionLocal
+from app.models.appointment import Appointment
+from app.models.appointment_notification import AppointmentNotification
+from app.models.enums import DeliveryStatus, MessageType, TemplateStatus
+from app.models.message import Message
+from app.models.whatsapp import WhatsAppTemplate
+from app.services.appointments.lifecycle_template import format_clinic_date, format_clinic_time
+from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
+
+IST = ZoneInfo("Asia/Kolkata")
+
+BODIES = {
+    "appointment_booked": "Hello {{1}}. Your visit is on {{2}} at {{3}} with {{4}}. {{5}}",
+    "appointment_confirmed": "Hello {{1}}. Confirmed for {{2}} at {{3}} with {{4}}.",
+    "appointment_rescheduled": "Hello {{1}}. Moved from {{2}} {{3}} to {{4}} {{5}} at {{6}}.",
+    "appointment_cancelled": "Hello {{1}}. Cancelled for {{2}} at {{3}} with {{4}}.",
+}
+
+
+@pytest.fixture()
+def lifecycle_settings(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_appointment_booked_template_name", "appointment_booked")
+    monkeypatch.setattr(settings, "whatsapp_appointment_confirmed_template_name", "appointment_confirmed")
+    monkeypatch.setattr(settings, "whatsapp_appointment_rescheduled_template_name", "appointment_rescheduled")
+    monkeypatch.setattr(settings, "whatsapp_appointment_cancelled_template_name", "appointment_cancelled")
+    monkeypatch.setattr(settings, "whatsapp_appointment_lifecycle_template_language", "en")
+    monkeypatch.setattr(settings, "whatsapp_lifecycle_delivery", "dry_run")
+    monkeypatch.setattr(settings, "clinic_display_name", "Dr. Jyotsna Jagtap ENT Hospital")
+    monkeypatch.setattr(settings, "clinic_visit_instructions", "Arrive 10 minutes early.")
+    monkeypatch.setattr(settings, "clinic_contact_phone", "+91 20 0000 0000")
+
+    def tripwire(self, payload):
+        raise AssertionError(f"dry run tried to reach WhatsApp with {payload.get('type')}")
+
+    monkeypatch.setattr(MetaWhatsAppService, "_send", tripwire)
+    return settings
+
+
+def _seed_templates(*names: str, status: str = TemplateStatus.approved.value, body: str | None = None) -> None:
+    db = SessionLocal()
+    try:
+        for name in names:
+            row = (
+                db.query(WhatsAppTemplate)
+                .filter(WhatsAppTemplate.name == name, WhatsAppTemplate.language == "en")
+                .one_or_none()
+            )
+            if row is None:
+                row = WhatsAppTemplate(name=name, language="en")
+                db.add(row)
+            text = body if body is not None else BODIES[name]
+            row.category = "UTILITY"
+            row.status = status
+            row.meta_template_id = f"meta-{name}"
+            row.components = [{"type": "BODY", "text": text}]
+            row.body_preview = text
+        db.commit()
+    finally:
+        db.close()
+
+
+def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str) -> str:
+    response = client.post(
+        "/api/patients",
+        headers=headers,
+        json={
+            "name": name,
+            "phone_number": phone,
+            "opt_in": True,
+            "consent_source": "In clinic",
+            "segment_slugs": [],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _book(client: TestClient, headers: dict[str, str], patient_id: str, start: datetime, **extra):
+    body = {
+        "patient_id": patient_id,
+        "appointment_type": extra.pop("appointment_type", "ent_consultation"),
+        "start_time": start.isoformat(),
+        "end_time": (start + timedelta(minutes=extra.pop("minutes", 30))).isoformat(),
+        "notes": extra.pop("notes", "Bring previous reports"),
+    }
+    if "status" in extra:
+        body["status"] = extra.pop("status")
+    return client.post("/api/appointments", headers=headers, json=body)
+
+
+def _events(payload: dict) -> list[str]:
+    return [item["event"] for item in payload["notifications"]]
+
+
+def _messages(patient_id: str) -> list[dict]:
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(Message)
+            .filter(Message.patient_id == patient_id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+            .all()
+        )
+        return [
+            {
+                "content": row.content,
+                "status": row.status,
+                "wamid": row.whatsapp_message_id,
+                "key": row.idempotency_key,
+                "type": row.message_type,
+                "direction": row.direction,
+            }
+            for row in rows
+        ]
+    finally:
+        db.close()
+
+
+def test_ist_formatting_uses_the_clinic_clock():
+    late_utc = datetime(2026, 11, 26, 20, 30, tzinfo=UTC)
+    assert format_clinic_date(late_utc) == "27 Nov 2026"
+    assert format_clinic_time(late_utc) == "2:00 AM"
+    morning_utc = datetime(2026, 11, 26, 3, 5, tzinfo=UTC)
+    assert format_clinic_date(morning_utc) == "26 Nov 2026"
+    assert format_clinic_time(morning_utc) == "8:35 AM"
+
+
+def test_booking_notification_is_a_dry_run(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, caplog
+):
+    _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
+    patient_id = _patient(client, auth_header, "Meera Kulkarni", "9100000101")
+    start = datetime(2027, 11, 26, 15, 30, tzinfo=IST)
+    with caplog.at_level(logging.INFO, logger="app.services.appointments.lifecycle_service"):
+        created = _book(client, auth_header, patient_id, start)
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "scheduled"
+    assert _events(body) == ["booked"]
+    notice = body["notifications"][0]
+    assert notice["status"] == "Sent"
+    assert notice["whatsapp_message_id"].startswith("dry-run:")
+    assert "dry run" in caplog.text.lower()
+    assert "WhatsApp was not contacted" in caplog.text
+
+    messages = _messages(patient_id)
+    assert len(messages) == 1
+    assert messages[0]["type"] == MessageType.template.value
+    assert messages[0]["direction"] == "outbound"
+    assert messages[0]["status"] == DeliveryStatus.sent.value
+    assert messages[0]["wamid"].startswith("dry-run:")
+    assert messages[0]["key"] == f"appointment:{body['id']}:lifecycle:booked"
+    assert "Meera Kulkarni" in messages[0]["content"]
+    assert "26 Nov 2027" in messages[0]["content"]
+    assert "3:30 PM" in messages[0]["content"]
+    assert "Dr. Jyotsna Jagtap ENT Hospital" in messages[0]["content"]
+    assert "Arrive 10 minutes early." in messages[0]["content"]
+    assert "+91 20 0000 0000" in messages[0]["content"]
+
+    confirmed_at_create = _patient(client, auth_header, "Already Confirmed", "9100000102")
+    created_confirmed = _book(
+        client,
+        auth_header,
+        confirmed_at_create,
+        datetime(2027, 11, 27, 11, 0, tzinfo=IST),
+        status="confirmed",
+    )
+    assert created_confirmed.status_code == 201, created_confirmed.text
+    assert created_confirmed.json()["status"] == "confirmed"
+    assert _events(created_confirmed.json()) == ["booked"]
+
+
+def test_confirmation_notification_is_sent_once(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings
+):
+    _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
+    patient_id = _patient(client, auth_header, "Confirm Once", "9100000103")
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 2, 16, 0, tzinfo=IST))
+    assert created.status_code == 201, created.text
+    appointment_id = created.json()["id"]
+
+    confirmed = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "confirmed"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+    assert _events(confirmed.json()) == ["booked", "confirmed"]
+    confirmed_notice = confirmed.json()["notifications"][1]
+    assert confirmed_notice["status"] == "Sent"
+    assert confirmed_notice["whatsapp_message_id"].startswith("dry-run:")
+
+    again = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "confirmed"},
+    )
+    assert again.status_code == 200, again.text
+    assert _events(again.json()) == ["booked", "confirmed"]
+    messages = _messages(patient_id)
+    assert len(messages) == 2
+    assert sum(1 for item in messages if ":lifecycle:confirmed" in item["key"]) == 1
+    confirmed_body = next(item["content"] for item in messages if item["key"].endswith(":lifecycle:confirmed"))
+    assert "Confirm Once" in confirmed_body
+    assert "2 Dec 2027" in confirmed_body
+    assert "4:00 PM" in confirmed_body
+    assert "Dr. Jyotsna Jagtap ENT Hospital" in confirmed_body
+
+
+def test_reschedule_notification_includes_old_and_new_times(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings
+):
+    _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
+    patient_id = _patient(client, auth_header, "Move Visit", "9100000104")
+    start = datetime(2027, 12, 3, 15, 30, tzinfo=IST)
+    created = _book(client, auth_header, patient_id, start)
+    appointment_id = created.json()["id"]
+    new_start = datetime(2027, 12, 4, 10, 5, tzinfo=IST)
+    moved = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={
+            "start_time": new_start.isoformat(),
+            "end_time": (new_start + timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["status"] == "rescheduled"
+    assert _events(moved.json()) == ["booked", "rescheduled"]
+    messages = _messages(patient_id)
+    rescheduled = next(item for item in messages if ":lifecycle:rescheduled:" in item["key"])
+    assert rescheduled["wamid"].startswith("dry-run:")
+    assert "Move Visit" in rescheduled["content"]
+    assert "3 Dec 2027" in rescheduled["content"]
+    assert "3:30 PM" in rescheduled["content"]
+    assert "4 Dec 2027" in rescheduled["content"]
+    assert "10:05 AM" in rescheduled["content"]
+    assert "Dr. Jyotsna Jagtap ENT Hospital" in rescheduled["content"]
+
+    notes = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"notes": "Bring the scan, not the photos."},
+    )
+    assert notes.status_code == 200, notes.text
+    later_end = new_start + timedelta(minutes=45)
+    longer = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"end_time": later_end.isoformat(), "appointment_type": "follow_up"},
+    )
+    assert longer.status_code == 200, longer.text
+    same_time = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={
+            "start_time": new_start.isoformat(),
+            "end_time": later_end.isoformat(),
+        },
+    )
+    assert same_time.status_code == 200, same_time.text
+    assert _events(same_time.json()) == ["booked", "rescheduled"]
+    assert len(_messages(patient_id)) == 2
+    assert same_time.json()["notes"] == "Bring the scan, not the photos."
+    assert same_time.json()["appointment_type"] == "follow_up"
+
+
+def test_cancellation_notification_is_sent_once(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings
+):
+    _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
+    patient_id = _patient(client, auth_header, "Cancel Visit", "9100000105")
+    start = datetime(2027, 12, 5, 9, 15, tzinfo=IST)
+    created = _book(client, auth_header, patient_id, start)
+    appointment_id = created.json()["id"]
+    cancelled = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["status"] == "cancelled"
+    assert _events(cancelled.json()) == ["booked", "cancelled"]
+    cancelled_notice = cancelled.json()["notifications"][1]
+    assert cancelled_notice["status"] == "Sent"
+    assert cancelled_notice["whatsapp_message_id"].startswith("dry-run:")
+    messages = _messages(patient_id)
+    cancelled_body = next(item["content"] for item in messages if item["key"].endswith(":lifecycle:cancelled"))
+    assert "Cancel Visit" in cancelled_body
+    assert "5 Dec 2027" in cancelled_body
+    assert "9:15 AM" in cancelled_body
+
+    again = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
+    assert again.status_code == 409, again.text
+    repeated = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "cancelled"},
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert _events(repeated.json()) == ["booked", "cancelled"]
+    assert len(_messages(patient_id)) == 2
+
+    skipped = _patient(client, auth_header, "Never Booked", "9100000106")
+    not_a_visit = _book(
+        client,
+        auth_header,
+        skipped,
+        datetime(2027, 12, 6, 12, 0, tzinfo=IST),
+        status="cancelled",
+    )
+    assert not_a_visit.status_code == 201, not_a_visit.text
+    assert not_a_visit.json()["notifications"] == []
+    assert _messages(skipped) == []
+
+
+def test_template_is_required_and_unapproved_templates_are_not_sent(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings
+):
+    patient_id = _patient(client, auth_header, "No Template", "9100000107")
+    missing = _book(client, auth_header, patient_id, datetime(2027, 12, 7, 15, 0, tzinfo=IST))
+    assert missing.status_code == 201, missing.text
+    notice = missing.json()["notifications"][0]
+    assert notice["event"] == "booked"
+    assert notice["status"] == "Failed"
+    assert notice["whatsapp_message_id"] is None
+    assert "WHATSAPP_APPOINTMENT_BOOKED_TEMPLATE_NAME" in notice["error_message"]
+    assert "not approved" in notice["error_message"]
+    assert _messages(patient_id) == []
+
+    _seed_templates("appointment_booked", status=TemplateStatus.pending.value)
+    pending_patient = _patient(client, auth_header, "Pending Template", "9100000108")
+    pending = _book(client, auth_header, pending_patient, datetime(2027, 12, 8, 15, 0, tzinfo=IST))
+    assert pending.status_code == 201, pending.text
+    pending_notice = pending.json()["notifications"][0]
+    assert pending_notice["status"] == "Failed"
+    assert pending_notice["whatsapp_message_id"] is None
+    assert _messages(pending_patient) == []
+
+    _seed_templates("appointment_booked", body="Hello {{patient_name}}")
+    named_patient = _patient(client, auth_header, "Named Variables", "9100000109")
+    named = _book(client, auth_header, named_patient, datetime(2027, 12, 9, 15, 0, tzinfo=IST))
+    assert named.status_code == 201, named.text
+    assert named.json()["notifications"][0]["status"] == "Failed"
+    assert "named variables" in named.json()["notifications"][0]["error_message"]
+    assert _messages(named_patient) == []
+
+
+def test_failed_delivery_is_recorded_once_and_the_visit_remains(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
+    patient_id = _patient(client, auth_header, "Send Failed", "9100000110")
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 10, 15, 0, tzinfo=IST))
+    appointment_id = created.json()["id"]
+    calls = {"count": 0}
+
+    def fail(self, **kwargs):
+        calls["count"] += 1
+        raise MetaAPIError("The template send was rejected.", error_code=132001)
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", fail)
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+    confirmed = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "confirmed"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+    failed = next(item for item in confirmed.json()["notifications"] if item["event"] == "confirmed")
+    assert failed["status"] == "Failed"
+    assert "rejected" in failed["error_message"]
+    assert failed["whatsapp_message_id"] is None
+    assert calls["count"] == 1
+
+    again = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "confirmed"},
+    )
+    assert again.status_code == 200, again.text
+    assert calls["count"] == 1
+    messages = _messages(patient_id)
+    confirmed_messages = [item for item in messages if item["key"].endswith(":lifecycle:confirmed")]
+    assert len(confirmed_messages) == 1
+    assert confirmed_messages[0]["status"] == DeliveryStatus.failed.value
+    assert confirmed_messages[0]["wamid"] is None
+    booked = next(item for item in messages if item["key"].endswith(":lifecycle:booked"))
+    assert booked["wamid"].startswith("dry-run:")
+
+
+def test_commit_failure_does_not_send(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    _seed_templates("appointment_booked")
+    patient_id = _patient(client, auth_header, "Rollback Visit", "9100000111")
+    delivered: list[str] = []
+    monkeypatch.setattr(
+        "app.services.appointments.lifecycle_service.deliver_scheduled_notifications",
+        lambda *args, **kwargs: delivered.append("sent"),
+    )
+    original_commit = Session.commit
+
+    def boom(self):
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(Session, "commit", boom)
+    start = datetime(2027, 12, 11, 15, 0, tzinfo=IST)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        client.post(
+            "/api/appointments",
+            headers=auth_header,
+            json={
+                "patient_id": patient_id,
+                "appointment_type": "ent_consultation",
+                "start_time": start.isoformat(),
+                "end_time": (start + timedelta(minutes=30)).isoformat(),
+                "notes": "",
+            },
+        )
+    monkeypatch.setattr(Session, "commit", original_commit)
+    assert delivered == []
+    db = SessionLocal()
+    try:
+        assert db.query(Appointment).count() == 0
+        assert db.query(AppointmentNotification).count() == 0
+        assert db.query(Message).filter(Message.idempotency_key.contains("lifecycle")).count() == 0
+    finally:
+        db.close()
+
+
+def test_opted_out_patient_is_not_notified(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings
+):
+    _seed_templates("appointment_booked")
+    patient_id = _patient(client, auth_header, "Opted Out", "9100000112")
+    assert client.post(f"/api/patients/{patient_id}/opt-out", headers=auth_header).status_code == 200
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 12, 15, 0, tzinfo=IST))
+    assert created.status_code == 201, created.text
+    notice = created.json()["notifications"][0]
+    assert notice["status"] == "Suppressed"
+    assert notice["whatsapp_message_id"] is None
+    assert _messages(patient_id) == []
+
+
+def test_invalid_booking_does_not_notify(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings
+):
+    _seed_templates("appointment_booked")
+    patient_id = _patient(client, auth_header, "Bad Time", "9100000113")
+    start = datetime(2027, 12, 13, 15, 0, tzinfo=IST)
+    created = _book(client, auth_header, patient_id, start, minutes=-15)
+    assert created.status_code == 400, created.text
+    db = SessionLocal()
+    try:
+        assert db.query(Appointment).count() == 0
+        assert db.query(AppointmentNotification).count() == 0
+        assert db.query(Message).count() == 0
+    finally:
+        db.close()

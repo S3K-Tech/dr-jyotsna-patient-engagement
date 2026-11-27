@@ -1,13 +1,14 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.consultation_request import ConsultationRequest
 from app.schemas.dto import (
+    ConsultationPatientCreate,
     ConsultationRequestCreate,
     ConsultationRequestList,
     ConsultationRequestRead,
@@ -16,10 +17,12 @@ from app.schemas.dto import (
 from app.services.consultations.consultation_service import (
     ConsultationError,
     create_consultation_request,
+    create_patient_from_request,
     get_consultation_request,
     list_consultation_requests,
     update_consultation_request,
 )
+from app.services.patients.patient_service import PatientError
 from app.services.whatsapp.phone import PhoneNumberError
 
 router = APIRouter()
@@ -51,7 +54,14 @@ def _read(row: ConsultationRequest) -> ConsultationRequestRead:
     )
 
 
-def _error(exc: ConsultationError | PhoneNumberError) -> HTTPException:
+def _error(exc: ConsultationError | PhoneNumberError | PatientError) -> HTTPException:
+    if isinstance(exc, PatientError):
+        if exc.code:
+            return HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "message": str(exc), **exc.extra},
+            )
+        return HTTPException(status_code=exc.status_code, detail=str(exc))
     status = exc.status_code if isinstance(exc, ConsultationError) else 422
     return HTTPException(status_code=status, detail=str(exc))
 
@@ -66,23 +76,30 @@ def _load(db: Session, request_id: str) -> ConsultationRequest:
 @router.get("", response_model=ConsultationRequestList)
 def get_consultation_requests(
     status: str | None = Query(default=None, pattern="^(new|contacted|scheduled|declined|withdrawn)$"),
+    view: str | None = Query(default=None, pattern="^(new|uncontacted|open|scheduled|closed)$"),
     source: str | None = Query(default=None, pattern="^(staff|whatsapp|website)$"),
     patient_id: str | None = None,
     search: str | None = None,
+    created_on: date | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("consultations.view")),
 ) -> ConsultationRequestList:
-    rows, total = list_consultation_requests(
-        db,
-        status=status,
-        source=source,
-        patient_id=patient_id,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        rows, total = list_consultation_requests(
+            db,
+            status=status,
+            view=view,
+            source=source,
+            patient_id=patient_id,
+            search=search,
+            created_on=created_on,
+            limit=limit,
+            offset=offset,
+        )
+    except ConsultationError as exc:
+        raise _error(exc) from exc
     return ConsultationRequestList(items=[_read(row) for row in rows], total=total)
 
 
@@ -90,7 +107,7 @@ def get_consultation_requests(
 def post_consultation_request(
     body: ConsultationRequestCreate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("consultations.manage")),
 ) -> ConsultationRequestRead:
     try:
         row = create_consultation_request(
@@ -109,7 +126,7 @@ def post_consultation_request(
             notes=body.notes,
             actor_id=user.id,
         )
-    except (ConsultationError, PhoneNumberError) as exc:
+    except (ConsultationError, PhoneNumberError, PatientError) as exc:
         db.rollback()
         raise _error(exc) from exc
     return _read(row)
@@ -119,7 +136,7 @@ def post_consultation_request(
 def get_one(
     request_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("consultations.view")),
 ) -> ConsultationRequestRead:
     return _read(_load(db, request_id))
 
@@ -129,12 +146,33 @@ def patch_consultation_request(
     request_id: str,
     body: ConsultationRequestUpdate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("consultations.manage")),
 ) -> ConsultationRequestRead:
     row = _load(db, request_id)
     try:
         updated = update_consultation_request(db, row, body.model_dump(exclude_unset=True), user.id)
-    except (ConsultationError, PhoneNumberError) as exc:
+    except (ConsultationError, PhoneNumberError, PatientError) as exc:
+        db.rollback()
+        raise _error(exc) from exc
+    return _read(updated)
+
+
+@router.post("/{request_id}/patient", response_model=ConsultationRequestRead)
+def post_patient_from_request(
+    request_id: str,
+    body: ConsultationPatientCreate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_permission("consultations.manage")),
+) -> ConsultationRequestRead:
+    row = _load(db, request_id)
+    try:
+        updated = create_patient_from_request(
+            db,
+            row,
+            user.id,
+            confirm_shared_phone=body.confirm_shared_phone,
+        )
+    except (ConsultationError, PhoneNumberError, PatientError) as exc:
         db.rollback()
         raise _error(exc) from exc
     return _read(updated)

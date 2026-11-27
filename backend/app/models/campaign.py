@@ -17,6 +17,8 @@ class Campaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     message_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # None means "everyone in audience_type"; a list limits the send to those patients (opt-in is still re-checked).
     selected_patient_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Server-side filters and selection mode. When set, this is the audience the preview and the send share.
+    audience_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     content_id: Mapped[str | None] = mapped_column(ForeignKey("contents.id"), nullable=True)
     whatsapp_template_id: Mapped[str | None] = mapped_column(
         ForeignKey("whatsapp_templates.id"),

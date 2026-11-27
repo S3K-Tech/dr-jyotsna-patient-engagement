@@ -48,6 +48,10 @@ BOOKING_RECEIVED_TEXT = (
 LIST_BUTTON = "Select option"
 UNMATCHED_TEXT = (
     "I don't have a saved answer that matches that question, so I won't guess. "
+    "We've passed your question to the clinic team, and someone will get back to you."
+)
+MENU_FALLBACK_TEXT = (
+    "I don't have a saved answer that matches that question, so I won't guess. "
     "You can choose a question below, rephrase it, or ask the clinic team."
 )
 CLARIFY_TEXT = "I want to send the right saved answer. Which of these is closest to your question?"
@@ -217,8 +221,17 @@ def _plan_matched(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> 
         )
     if match.kind == "no_match" and match.reason == "awaiting_approval":
         return _turn(match, _awaiting_parts(match.topic, ready))
+    # A typed question with no confident saved answer is handed to staff.
+    # A stale button selection still returns to the menu, because there is no new question to keep.
     if match.kind == "no_match" and not (selection_id or "").strip():
-        return _turn(match, welcome_parts(ready, greet=False, intro=UNMATCHED_TEXT))
+        return _turn(
+            match,
+            [OutPart(body=UNMATCHED_TEXT)],
+            set_status="pending_human",
+            attention=True,
+            attention_reason="faq_not_found",
+            auto_resolved=False,
+        )
     return _turn(match, welcome_parts(ready))
 
 
@@ -591,7 +604,7 @@ def _list_part(body: str, sections: list[Section]) -> OutPart:
 def _clarify_parts(slugs: tuple[str, ...], by_slug: dict[str, FaqEntry], ready: list[FaqEntry]) -> list[OutPart]:
     rows = [_faq_row(by_slug[slug]) for slug in slugs if slug in by_slug]
     if not rows:
-        return welcome_parts(ready, greet=False, intro=UNMATCHED_TEXT)
+        return welcome_parts(ready, greet=False, intro=MENU_FALLBACK_TEXT)
     rows = rows[: MAX_LIST_ROWS - 1]
     rows.append(Row(id="action:talk", title=TALK_TO_CLINIC))
     kind = "buttons" if len(rows) <= 3 and all(len(row.title) <= BUTTON_TITLE_LIMIT for row in rows) else "list"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
+import { PRIMARY_NAV, SETTINGS_NAV, roleLabel, visibleNav } from "../lib/access";
 import { rememberSectionLocation, sectionTarget } from "../lib/campaignState";
 
 // Sections whose sidebar link returns to the last place visited in them.
@@ -96,35 +97,11 @@ const navItem = (isActive: boolean) =>
     isActive ? "bg-white/20 font-medium text-white" : "text-paper/75 hover:bg-white/10"
   }`;
 
-// Primary navigation — daily workflow items
-const primaryLinks: Array<{
-  to: string;
-  label: string;
-  icon: string;
-  children?: Array<{ to: string; label: string }>;
-}> = [
-  { to: "/patients", label: "Patients", icon: "user" },
-  {
-    to: "/appointments",
-    label: "Appointments",
-    icon: "calendar",
-    children: [{ to: "/appointments/requests", label: "Consultation requests" }],
-  },
-  { to: "/campaigns", label: "Campaigns", icon: "megaphone" },
-  { to: "/conversations", label: "Conversations", icon: "message" },
-  { to: "/analytics", label: "Analytics", icon: "chart" },
-];
-
-// Settings nav — configuration / admin-only
-const settingsLinks = [
-  { to: "/faqs", label: "FAQ management", icon: "help" },
-  { to: "/content", label: "Media library", icon: "image" },
-  { to: "/templates", label: "WhatsApp templates", icon: "file" },
-];
-
 export function Layout() {
   const { admin, logout } = useAuth();
   const { pathname, search } = useLocation();
+  const primaryLinks = visibleNav(admin, PRIMARY_NAV);
+  const settingsLinks = visibleNav(admin, SETTINGS_NAV);
   const inSettings = settingsLinks.some(({ to }) => pathname.startsWith(to));
   const [settingsOpen, setSettingsOpen] = useState(inSettings);
 
@@ -150,9 +127,11 @@ export function Layout() {
 
           {/* Primary nav */}
           <nav className="flex flex-1 flex-col gap-1 px-3 py-4">
-            <NavLink to="/" end className={({ isActive }) => navItem(isActive)}>
-              <NavIcon name="home" /> Dashboard
-            </NavLink>
+            {visibleNav(admin, [{ to: "/", label: "Dashboard", icon: "home", permission: "dashboard.view" }]).map((item) => (
+              <NavLink key={item.to} to="/" end className={({ isActive }) => navItem(isActive)}>
+                <NavIcon name="home" /> Dashboard
+              </NavLink>
+            ))}
 
             {primaryLinks.map(({ to, label, icon, children }) => (
               <div key={to}>
@@ -180,7 +159,7 @@ export function Layout() {
               </div>
             ))}
 
-            {/* Settings section */}
+            {settingsLinks.length > 0 && (
             <div className="mt-4 pt-4 border-t border-white/10">
               <button
                 type="button"
@@ -190,7 +169,7 @@ export function Layout() {
                 }`}
               >
                 <NavIcon name="settings" />
-                <span>Campaign setup</span>
+                <span>Setup</span>
                 <span className="ml-auto transition-transform duration-200" style={{ transform: settingsOpen ? "rotate(90deg)" : "rotate(0deg)" }}>
                   <NavIcon name="chevron" className="h-3.5 w-3.5" />
                 </span>
@@ -213,12 +192,13 @@ export function Layout() {
                 </div>
               )}
             </div>
+            )}
           </nav>
 
           {/* User footer */}
           <div className="border-t border-white/10 px-5 py-4 text-sm">
             <p className="font-medium">{admin?.full_name ?? "Clinic staff"}</p>
-            <p className="text-paper/60">{admin?.role ?? ""}</p>
+            <p className="text-paper/60">{roleLabel(admin?.role)}</p>
             <button className="mt-3 text-paper/80 underline hover:text-white active:opacity-70" onClick={logout} type="button">
               Sign out
             </button>

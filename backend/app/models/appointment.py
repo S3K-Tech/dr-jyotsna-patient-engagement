@@ -27,3 +27,13 @@ class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         "AppointmentReminder",
         cascade="all, delete-orphan",
     )
+    notifications: Mapped[list["AppointmentNotification"]] = relationship(
+        "AppointmentNotification",
+        cascade="all, delete-orphan",
+    )
+    feedback: Mapped["AppointmentFeedback | None"] = relationship(
+        "AppointmentFeedback",
+        back_populates="appointment",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )

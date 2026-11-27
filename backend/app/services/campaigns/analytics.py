@@ -75,6 +75,15 @@ def campaign_stats(db: Session, campaign_id: str) -> dict:
     delivered = sum(counts.get(status, 0) for status in _DELIVERED)
     read = counts.get(DeliveryStatus.read.value, 0)
     failed = counts.get(DeliveryStatus.failed.value, 0)
+    pending = sum(
+        counts.get(status, 0)
+        for status in (
+            DeliveryStatus.pending.value,
+            DeliveryStatus.sending.value,
+            DeliveryStatus.uncertain.value,
+        )
+    )
+    excluded = counts.get(DeliveryStatus.skipped.value, 0)
     replies = (
         db.query(func.count(Message.id))
         .filter(Message.campaign_id == campaign_id, Message.direction == MessageDirection.inbound.value)
@@ -87,6 +96,8 @@ def campaign_stats(db: Session, campaign_id: str) -> dict:
         "delivered": delivered,
         "read": read,
         "failed": failed,
+        "pending": pending,
+        "excluded": excluded,
         "replies": replies,
         "delivery_rate": _rate(delivered, sent),
         "read_rate": _rate(read, sent),

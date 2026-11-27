@@ -1,11 +1,14 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { LoadingRow, PageHeader } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
 import {
   applyLinkedPatient,
   clearLinkedPatient,
   CONSULTATION_SOURCES,
   CONSULTATION_STATUSES,
+  consultationListParams,
   consultationSourceLabel,
   consultationStatusLabel,
   createPayload,
@@ -13,12 +16,13 @@ import {
   validateDraft,
   type ConsultationDraft,
   type ConsultationRequest,
-  type ConsultationStatus,
+  type RequestListFilter,
 } from "../lib/consultationRequest";
 import { api, friendlyError } from "../services/api";
 import { APPOINTMENT_TYPES, type Patient } from "../types";
 
-const FILTERS = [["all", "All"], ...CONSULTATION_STATUSES] as const;
+const FILTERS = [["all", "All"], ...CONSULTATION_STATUSES, ["closed", "Declined or withdrawn"]] as const;
+const PAGE_SIZE = 50;
 
 export function ConsultationStatusBadge({ value }: { value: string }) {
   const tone =
@@ -35,8 +39,14 @@ export function ConsultationStatusBadge({ value }: { value: string }) {
 }
 
 export function ConsultationRequestsPage() {
+  const { admin } = useAuth();
   const [items, setItems] = useState<ConsultationRequest[]>([]);
-  const [filter, setFilter] = useState<ConsultationStatus | "all">("all");
+  const [total, setTotal] = useState(0);
+  const [filter, setFilter] = useState<RequestListFilter>("all");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [createdOn, setCreatedOn] = useState("");
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -45,14 +55,35 @@ export function ConsultationRequestsPage() {
   const requestId = useRef(0);
 
   useEffect(() => {
+    const handle = window.setTimeout(() => {
+      const next = search.trim();
+      setDebouncedSearch((current) => {
+        if (current !== next) {
+          setLimit(PAGE_SIZE);
+          setItems([]);
+        }
+        return next;
+      });
+    }, 250);
+    return () => window.clearTimeout(handle);
+  }, [search]);
+
+  useEffect(() => {
     const id = ++requestId.current;
     setLoading(true);
     setError("");
-    const params = new URLSearchParams({ limit: "50" });
-    if (filter !== "all") params.set("status", filter);
-    api<{ items: ConsultationRequest[] }>(`/api/consultation-requests?${params.toString()}`)
+    const params = consultationListParams({
+      filter,
+      search: debouncedSearch,
+      createdOn,
+      limit,
+      offset: 0,
+    });
+    api<{ items: ConsultationRequest[]; total: number }>(`/api/consultation-requests?${params.toString()}`)
       .then((result) => {
-        if (id === requestId.current) setItems(result.items);
+        if (id !== requestId.current) return;
+        setTotal(result.total);
+        setItems(result.items);
       })
       .catch((err: unknown) => {
         if (id === requestId.current) {
@@ -63,16 +94,18 @@ export function ConsultationRequestsPage() {
       .finally(() => {
         if (id === requestId.current) setLoading(false);
       });
-  }, [filter, reloadToken]);
+  }, [filter, debouncedSearch, createdOn, limit, reloadToken]);
 
   return (
     <div>
       <PageHeader
         title="Consultation requests"
         action={
-          <button className="primary" type="button" onClick={() => { setNotice(""); setOpen(true); }}>
-            + New request
-          </button>
+          can(admin, "consultations.manage") ? (
+            <button className="primary" type="button" onClick={() => { setNotice(""); setOpen(true); }}>
+              + New request
+            </button>
+          ) : undefined
         }
       />
       <p className="mb-4 text-sm text-ink/70">
@@ -91,6 +124,33 @@ export function ConsultationRequestsPage() {
           </button>
         </p>
       )}
+      <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_12rem]">
+        <div>
+          <label className="mb-1 block text-sm text-ink/70" htmlFor="request-search">Search by name or phone</label>
+          <input
+            id="request-search"
+            value={search}
+            placeholder="Name or phone"
+            autoComplete="off"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-sm text-ink/70" htmlFor="request-created-on">Created on</label>
+          <input
+            id="request-created-on"
+            type="date"
+            value={createdOn}
+            onChange={(event) => {
+              setCreatedOn(event.target.value);
+              setLimit(PAGE_SIZE);
+              setItems([]);
+              setLoading(true);
+              setError("");
+            }}
+          />
+        </div>
+      </div>
       <div className="mb-5 flex flex-wrap gap-2">
         {FILTERS.map(([value, label]) => (
           <button
@@ -100,6 +160,7 @@ export function ConsultationRequestsPage() {
             onClick={() => {
               if (value === filter) return;
               setFilter(value);
+              setLimit(PAGE_SIZE);
               setItems([]);
               setLoading(true);
               setError("");
@@ -152,6 +213,21 @@ export function ConsultationRequestsPage() {
           </tbody>
         </table>
       </div>
+      {total > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-ink/70">
+          <p>Showing {items.length} of {total}</p>
+          {items.length < total && limit < 200 && (
+            <button
+              className="secondary"
+              type="button"
+              disabled={loading}
+              onClick={() => setLimit((current) => Math.min(current + PAGE_SIZE, 200))}
+            >
+              {loading ? "Loading…" : "Load more"}
+            </button>
+          )}
+        </div>
+      )}
       {open && (
         <RequestForm
           onClose={() => setOpen(false)}
@@ -159,6 +235,10 @@ export function ConsultationRequestsPage() {
             setOpen(false);
             setNotice("Consultation request recorded.");
             setFilter("all");
+            setSearch("");
+            setDebouncedSearch("");
+            setCreatedOn("");
+            setLimit(PAGE_SIZE);
             setReloadToken((value) => value + 1);
           }}
         />
@@ -304,7 +384,7 @@ export function RequestForm({ onClose, onCreated }: { onClose: () => void; onCre
         </div>
       </div>
       <div>
-        <label className="mb-1 block text-sm text-ink/70" htmlFor="request-notes">Admin notes</label>
+        <label className="mb-1 block text-sm text-ink/70" htmlFor="request-notes">Staff notes</label>
         <textarea id="request-notes" rows={2} value={draft.notes} onChange={(event) => update("notes", event.target.value)} />
       </div>
       {error && <p className="text-sm text-clay" role="alert">{error}</p>}

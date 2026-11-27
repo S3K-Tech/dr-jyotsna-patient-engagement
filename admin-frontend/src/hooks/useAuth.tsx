@@ -2,7 +2,14 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { clearCampaignState } from "../lib/campaignState";
 import { api } from "../services/api";
 
-type Admin = { id: string; email: string; full_name: string; role: string };
+type Admin = {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active?: boolean;
+  permissions?: string[];
+};
 
 type AuthValue = {
   token: string | null;
@@ -29,6 +36,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAdmin(null);
       });
   }, [token]);
+
+  useEffect(() => {
+    function refresh() {
+      const current = sessionStorage.getItem("token");
+      if (!current) return;
+      api<Admin>("/api/auth/me")
+        .then(setAdmin)
+        .catch(() => {
+          sessionStorage.removeItem("token");
+          setToken(null);
+          setAdmin(null);
+        });
+    }
+    window.addEventListener("clinic-access-denied", refresh);
+    return () => window.removeEventListener("clinic-access-denied", refresh);
+  }, []);
 
   const value = useMemo<AuthValue>(
     () => ({

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import Settings, get_settings
@@ -35,10 +36,12 @@ from app.services.faq.flow import TurnPlan, plan_turn, sections_payload
 from app.services.patients.patient_service import (
     get_patient_by_phone,
     keyword_action,
+    phone_has_opt_out,
     record_opt_in,
     record_opt_out,
     reply_block_reason,
     send_eligibility,
+    whatsapp_opt_in,
 )
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 from app.services.whatsapp.phone import normalize_whatsapp_sender
@@ -54,9 +57,10 @@ OPT_IN_TEXT = (
     "You are opted in to WhatsApp messages from Dr. Jyotsna Jagtap's "
     "ENT Hospital & Rhinoplasty Center. Reply STOP to opt out."
 )
+TAKEOVER_TEXT = "A member of the clinic team has joined this chat and will reply to you here."
 REASON_LABELS = {
     AttentionReason.human_requested.value: "Patient requested human assistance",
-    AttentionReason.faq_not_found.value: "FAQ not found",
+    AttentionReason.faq_not_found.value: "Unanswered question",
     AttentionReason.appointment_request.value: "Appointment request",
     AttentionReason.medical_question.value: "Personal medical question",
     AttentionReason.emergency.value: "Possible emergency",
@@ -138,19 +142,40 @@ class ConversationService:
 
         action = keyword_action(text)
         if action == "opt_out":
-            record_opt_out(db, patient, None, "whatsapp_keyword")
-            db.commit()
+            # A webhook retry must not append another consent event for the same STOP.
+            if not phone_has_opt_out(db, patient.phone_number):
+                record_opt_out(db, patient, None, "whatsapp_keyword")
+                db.commit()
             self._send_operational(db, patient, conversation, OPT_OUT_TEXT, f"reply:{wamid}")
             return
         if action == "opt_in":
-            record_opt_in(db, patient, "whatsapp_keyword", None)
-            db.commit()
+            current = whatsapp_opt_in(patient)
+            already_in = bool(current and current.opted_in and current.opted_out_at is None)
+            if not already_in:
+                record_opt_in(db, patient, "whatsapp_keyword", None)
+                db.commit()
             self._send_operational(db, patient, conversation, OPT_IN_TEXT, f"reply:{wamid}")
             return
 
-        if conversation.status == ConversationStatus.pending_human.value:
+        from app.services.appointments.feedback_service import handle_inbound_feedback
+
+        paused = automation_paused(conversation)
+        blocked = reply_block_reason(db, patient) is not None
+        if handle_inbound_feedback(
+            db,
+            patient,
+            conversation,
+            text,
+            selection_id,
+            str(wamid),
+            allow_reply=not paused and not blocked,
+        ):
             return
-        if reply_block_reason(db, patient):
+        if paused or blocked:
+            # Opt-out blocks the bot without opening a new staff handoff.
+            # A conversation staff already own still keeps the new message visible.
+            if paused:
+                self._hold_for_staff(db, conversation)
             return
 
         self._reply_with_faq(db, patient, conversation, text, selection_id, f"reply:{wamid}")
@@ -197,6 +222,28 @@ class ConversationService:
         write_audit(
             db,
             action="conversation.takeover",
+            entity_type="conversation",
+            entity_id=conversation.id,
+            actor_id=actor_id,
+        )
+        db.commit()
+        db.refresh(conversation)
+        patient = db.get(Patient, conversation.patient_id)
+        if patient is not None:
+            self._notify_takeover(db, patient, conversation)
+        return conversation
+
+    def release_to_bot(self, db: Session, conversation: Conversation, actor_id: str) -> Conversation:
+        conversation.assigned_to = None
+        conversation.ai_enabled = True
+        conversation.status = ConversationStatus.open.value
+        conversation.attention_required = False
+        conversation.attention_reason = None
+        conversation.auto_resolved = False
+        conversation.updated_at = utcnow()
+        write_audit(
+            db,
+            action="conversation.release",
             entity_type="conversation",
             entity_id=conversation.id,
             actor_id=actor_id,
@@ -272,6 +319,32 @@ class ConversationService:
         )
         db.commit()
 
+    def _notify_takeover(self, db: Session, patient: Patient, conversation: Conversation) -> None:
+        if not within_service_window(conversation):
+            return
+        if send_eligibility(db, patient).reply_blocks:
+            return
+        try:
+            self._send_operational(
+                db,
+                patient,
+                conversation,
+                TAKEOVER_TEXT,
+                f"takeover:{conversation.id}",
+            )
+        except Exception:
+            logger.exception("Takeover acknowledgement was not confirmed")
+
+    def _hold_for_staff(self, db: Session, conversation: Conversation) -> None:
+        """A paused chat keeps new patient messages visible in the staff inbox."""
+        if conversation.attention_required and conversation.attention_reason:
+            return
+        conversation.attention_required = True
+        if not conversation.attention_reason:
+            conversation.attention_reason = AttentionReason.human_requested.value
+        conversation.updated_at = utcnow()
+        db.commit()
+
     def _send_operational(
         self,
         db: Session,
@@ -280,33 +353,15 @@ class ConversationService:
         text: str,
         idempotency_key: str,
     ) -> None:
-        if self._outbound_exists(db, idempotency_key):
-            return
-        try:
-            sent = self._deliver_text(patient.phone_number, text)
-        except MetaAPIError as exc:
-            logger.warning("WhatsApp reply was not sent: %s", exc)
-            db.add(
-                ConversationMessage(
-                    conversation_id=conversation.id,
-                    sender=MessageSender.system.value,
-                    message_type=MessageType.text.value,
-                    content=f"Reply was not sent through WhatsApp. {exc}",
-                    ai_generated=False,
-                )
-            )
-            db.commit()
-            return
-        self._store_outbound(
+        self._attempt_outbound(
             db,
             patient,
             conversation,
             text,
-            sent.whatsapp_message_id,
+            idempotency_key,
             sender=MessageSender.system.value,
-            ai_generated=False,
-            idempotency_key=idempotency_key,
-            actor_id=None,
+            message_type=MessageType.text.value,
+            deliver=lambda: self._deliver_text(patient.phone_number, text),
         )
 
     def _send_parts(
@@ -320,51 +375,277 @@ class ConversationService:
         answer_sent = False
         for index, part in enumerate(plan.parts):
             key = f"{idempotency_key}:{index}"
-            if self._outbound_exists(db, key):
-                if index == 0 and plan.answer_intended:
-                    answer_sent = True
-                continue
-            message_type = MessageType.text.value
-            try:
-                if part.kind == "text" or not part.sections:
-                    sent = self._deliver_text(patient.phone_number, part.body)
-                else:
-                    sent = MetaWhatsAppService(self.settings).send_interactive(
-                        to_e164=patient.phone_number,
-                        body=part.body,
-                        kind=part.kind,
-                        sections=sections_payload(part),
-                        list_button=part.list_button,
-                    )
-                    message_type = MessageType.interactive.value
-            except MetaAPIError as exc:
-                logger.warning("WhatsApp reply was not sent: %s", exc)
-                db.add(
-                    ConversationMessage(
-                        conversation_id=conversation.id,
-                        sender=MessageSender.system.value,
-                        message_type=MessageType.text.value,
-                        content=f"Reply was not sent through WhatsApp. {exc}",
-                        ai_generated=False,
-                    )
+            interactive = part.kind != "text" and bool(part.sections)
+            message_type = MessageType.interactive.value if interactive else MessageType.text.value
+
+            def deliver(part=part, interactive=interactive):
+                if not interactive:
+                    return self._deliver_text(patient.phone_number, part.body)
+                return MetaWhatsAppService(self.settings).send_interactive(
+                    to_e164=patient.phone_number,
+                    body=part.body,
+                    kind=part.kind,
+                    sections=sections_payload(part),
+                    list_button=part.list_button,
                 )
-                db.commit()
-                return answer_sent
-            if index == 0 and plan.answer_intended:
-                answer_sent = True
-            self._store_outbound(
+
+            outcome = self._attempt_outbound(
                 db,
                 patient,
                 conversation,
                 part.transcript,
-                sent.whatsapp_message_id,
+                key,
                 sender=MessageSender.system.value,
-                ai_generated=False,
-                idempotency_key=key,
-                actor_id=None,
                 message_type=message_type,
+                deliver=deliver,
             )
+            confirmed = outcome == "sent" or self._confirmed_outbound(db, key)
+            if index == 0 and plan.answer_intended and confirmed:
+                answer_sent = True
+            if not confirmed:
+                return answer_sent
         return answer_sent
+
+    def _attempt_outbound(
+        self,
+        db: Session,
+        patient: Patient,
+        conversation: Conversation,
+        text: str,
+        idempotency_key: str,
+        *,
+        sender: str,
+        message_type: str,
+        deliver,
+    ) -> str:
+        """Send one outbound reply at most once for this idempotency key.
+
+        The row is committed before the provider call. A later retry sends only
+        when that attempt never started. A started attempt without a message id
+        is uncertain and is not sent again. Retryable provider errors propagate
+        so the webhook can be retried; the reserved row records that the send
+        itself may be tried again.
+        """
+        reserved = self._reserve_outbound(
+            db,
+            patient,
+            conversation,
+            text,
+            idempotency_key,
+            message_type,
+        )
+        if reserved is None:
+            return "skipped"
+        try:
+            sent = deliver()
+        except MetaAPIError as exc:
+            outcome = self._settle_provider_error(db, conversation, reserved, exc)
+            if exc.retryable and not exc.ambiguous:
+                raise
+            return outcome
+        except Exception:
+            self._mark_uncertain(db, conversation, reserved, "The send did not finish after it was started.")
+            raise
+        self._complete_outbound(
+            db,
+            patient,
+            conversation,
+            reserved,
+            sent.whatsapp_message_id,
+            sender=sender,
+            message_type=message_type,
+        )
+        return "sent"
+
+    def _reserve_outbound(
+        self,
+        db: Session,
+        patient: Patient,
+        conversation: Conversation,
+        text: str,
+        idempotency_key: str,
+        message_type: str,
+    ) -> Message | None:
+        existing = self._outbound_row(db, idempotency_key)
+        if existing is None:
+            existing = Message(
+                patient_id=patient.id,
+                conversation_id=conversation.id,
+                direction=MessageDirection.outbound.value,
+                message_type=message_type,
+                content=text,
+                status=DeliveryStatus.pending.value,
+                idempotency_key=idempotency_key,
+            )
+            db.add(existing)
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                existing = self._outbound_row(db, idempotency_key)
+                if existing is None:
+                    raise
+                return self._claim_existing(db, conversation, existing)
+            return self._claim_pending(db, existing)
+        return self._claim_existing(db, conversation, existing)
+
+    def _claim_existing(self, db: Session, conversation: Conversation, message: Message) -> Message | None:
+        if message.whatsapp_message_id or message.status in {
+            DeliveryStatus.sent.value,
+            DeliveryStatus.delivered.value,
+            DeliveryStatus.read.value,
+            DeliveryStatus.uncertain.value,
+        }:
+            return None
+        if message.status == DeliveryStatus.failed.value and message.error_code != "retryable":
+            return None
+        if message.status == DeliveryStatus.failed.value and message.error_code == "retryable":
+            updated = (
+                db.query(Message)
+                .filter(
+                    Message.id == message.id,
+                    Message.status == DeliveryStatus.failed.value,
+                    Message.error_code == "retryable",
+                    Message.whatsapp_message_id.is_(None),
+                )
+                .update(
+                    {
+                        Message.status: DeliveryStatus.pending.value,
+                        Message.error_code: None,
+                        Message.error_message: None,
+                        Message.failed_at: None,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            db.commit()
+            if updated != 1:
+                return None
+            db.refresh(message)
+        if message.status == DeliveryStatus.sending.value:
+            self._mark_uncertain(
+                db,
+                conversation,
+                message,
+                "A previous attempt did not confirm a WhatsApp message id. It was not sent again.",
+            )
+            return None
+        if message.status != DeliveryStatus.pending.value or message.error_code is not None:
+            return None
+        return self._claim_pending(db, message)
+
+    def _claim_pending(self, db: Session, message: Message) -> Message | None:
+        updated = (
+            db.query(Message)
+            .filter(
+                Message.id == message.id,
+                Message.status == DeliveryStatus.pending.value,
+                Message.error_code.is_(None),
+                Message.whatsapp_message_id.is_(None),
+            )
+            .update({Message.status: DeliveryStatus.sending.value}, synchronize_session=False)
+        )
+        db.commit()
+        if updated != 1:
+            return None
+        db.refresh(message)
+        return message
+
+    def _settle_provider_error(
+        self,
+        db: Session,
+        conversation: Conversation,
+        message: Message,
+        exc: MetaAPIError,
+    ) -> str:
+        logger.warning("WhatsApp reply was not sent: %s", exc)
+        if exc.ambiguous:
+            self._mark_uncertain(db, conversation, message, str(exc))
+            return "uncertain"
+        now = utcnow()
+        message.status = DeliveryStatus.failed.value
+        message.failed_at = now
+        message.error_code = "retryable" if exc.retryable else (str(exc.error_code) if exc.error_code is not None else "permanent")
+        message.error_message = str(exc)[:500]
+        db.commit()
+        self._system_note(db, conversation, f"Reply was not sent through WhatsApp. {exc}")
+        return "failed"
+
+    def _mark_uncertain(self, db: Session, conversation: Conversation, message: Message, reason: str) -> None:
+        updated = (
+            db.query(Message)
+            .filter(
+                Message.id == message.id,
+                Message.whatsapp_message_id.is_(None),
+                Message.status == DeliveryStatus.sending.value,
+            )
+            .update(
+                {
+                    Message.status: DeliveryStatus.uncertain.value,
+                    Message.error_code: "uncertain",
+                    Message.error_message: reason[:500],
+                },
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        if updated == 1:
+            preview = " ".join((message.content or "").split())[:240]
+            self._system_note(
+                db,
+                conversation,
+                "WhatsApp did not confirm this reply. It was not sent again automatically."
+                + (f" Attempted text: {preview}" if preview else ""),
+            )
+
+    def _complete_outbound(
+        self,
+        db: Session,
+        patient: Patient,
+        conversation: Conversation,
+        message: Message,
+        whatsapp_message_id: str,
+        *,
+        sender: str,
+        message_type: str,
+    ) -> None:
+        now = utcnow()
+        message.whatsapp_message_id = whatsapp_message_id
+        message.status = DeliveryStatus.sent.value
+        message.sent_at = now
+        message.error_code = None
+        message.error_message = None
+        message.message_type = message_type
+        db.add(
+            ConversationMessage(
+                conversation_id=conversation.id,
+                message_id=message.id,
+                sender=sender,
+                message_type=message_type,
+                content=message.content,
+                ai_generated=False,
+            )
+        )
+        conversation.last_message_at = now
+        conversation.updated_at = now
+        patient.last_interaction_at = now
+        db.commit()
+
+    def _system_note(self, db: Session, conversation: Conversation, content: str) -> None:
+        db.add(
+            ConversationMessage(
+                conversation_id=conversation.id,
+                sender=MessageSender.system.value,
+                message_type=MessageType.text.value,
+                content=content[:1000],
+                ai_generated=False,
+            )
+        )
+        db.commit()
+
+    def _confirmed_outbound(self, db: Session, idempotency_key: str) -> bool:
+        row = self._outbound_row(db, idempotency_key)
+        return bool(row and row.whatsapp_message_id)
 
     def _deliver_text(self, phone_number: str, text: str):
         return MetaWhatsAppService(self.settings).send_text(to_e164=phone_number, body=text)
@@ -421,13 +702,11 @@ class ConversationService:
         db.refresh(thread_message)
         return thread_message
 
+    def _outbound_row(self, db: Session, idempotency_key: str) -> Message | None:
+        return db.query(Message).filter(Message.idempotency_key == idempotency_key).one_or_none()
+
     def _outbound_exists(self, db: Session, idempotency_key: str) -> bool:
-        return (
-            db.query(Message.id)
-            .filter(Message.idempotency_key == idempotency_key)
-            .first()
-            is not None
-        )
+        return self._outbound_row(db, idempotency_key) is not None
 
     def _conversation_for(self, db: Session, patient: Patient) -> Conversation:
         conversation = (
@@ -541,6 +820,7 @@ def conversation_overview(db: Session) -> dict:
                 "last_message": last.content if last else "",
                 "last_message_at": last.created_at if last else conversation.last_message_at,
                 "status": conversation.status,
+                "ai_enabled": conversation.ai_enabled,
             }
         )
     return {
@@ -608,6 +888,11 @@ def _apply_booking(conversation: Conversation, plan: TurnPlan) -> None:
     elif action == "timing":
         conversation.booking_step = "timing"
         conversation.booking_concern = (plan.booking_concern or "")[:4000] or None
+
+
+def automation_paused(conversation: Conversation) -> bool:
+    """Staff takeover and an open handoff both stop automatic FAQ replies."""
+    return (not conversation.ai_enabled) or conversation.status == ConversationStatus.pending_human.value
 
 
 def _apply_plan(conversation: Conversation, plan: TurnPlan) -> None:

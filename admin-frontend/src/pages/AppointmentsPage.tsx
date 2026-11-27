@@ -5,6 +5,9 @@ import { AppointmentPanel } from "../components/AppointmentPanel";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { AppointmentForm } from "../components/AppointmentForm";
 import { LoadingRow, PageHeader } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
+import { appointmentEditNotice } from "../lib/appointmentStatus";
 import { shiftAnchor, visibleRange, type CalendarMode } from "../lib/calendarView";
 import { clinicIso, todayClinicDate, visitTimeError } from "../lib/clinicTime";
 import type { ConsultationRequest } from "../lib/consultationRequest";
@@ -36,6 +39,7 @@ const EMPTY: Record<AppointmentView, string> = {
 };
 
 export function AppointmentsPage() {
+  const { admin } = useAuth();
   const [params] = useSearchParams();
   const requestId = params.get("request");
   const [layout, setLayout] = useState<"calendar" | "list">("calendar");
@@ -119,6 +123,30 @@ export function AppointmentsPage() {
     setReloadToken((value) => value + 1);
   }
 
+  function applySaved(updated: Appointment) {
+    setSelected(updated);
+    setItems((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+  }
+
+  async function confirmVisit(appointment: Appointment) {
+    setPending("confirm");
+    setPanelError("");
+    setNotice("");
+    try {
+      const updated = await api<Appointment>(`/api/appointments/${appointment.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "confirmed" }),
+      });
+      applySaved(updated);
+      setNotice("Appointment confirmed.");
+      refresh();
+    } catch (err) {
+      setPanelError(friendlyError(err, "The appointment could not be confirmed. Please try again."));
+    } finally {
+      setPending(null);
+    }
+  }
+
   async function markCompleted(appointment: Appointment) {
     setPending("complete");
     setPanelError("");
@@ -127,7 +155,7 @@ export function AppointmentsPage() {
         method: "PATCH",
         body: JSON.stringify({ status: "completed" }),
       });
-      setSelected(updated);
+      applySaved(updated);
       setNotice("Marked as completed.");
       refresh();
     } catch (err) {
@@ -142,7 +170,7 @@ export function AppointmentsPage() {
     setPanelError("");
     try {
       const updated = await api<Appointment>(`/api/appointments/${appointment.id}/cancel`, { method: "POST" });
-      setSelected(updated);
+      applySaved(updated);
       setNotice("Appointment cancelled. That time is free to book again.");
       refresh();
     } catch (err) {
@@ -169,11 +197,16 @@ export function AppointmentsPage() {
         title="Appointments"
         action={
           <div className="flex flex-wrap gap-2">
-            <Link className="secondary" to="/appointments/requests">Consultation requests</Link>
-            <button className="secondary" type="button" onClick={() => { setNotice(""); setBlocking(true); }}>Block time</button>
-            <button className="primary" type="button" onClick={() => { setNotice(""); setRequestPatient(undefined); setRequestLink(undefined); setRequestNotes(""); setOpen(true); }}>
-              + New appointment
-            </button>
+            {can(admin, "consultations.view") && <Link className="secondary" to="/appointments/requests">Consultation requests</Link>}
+            {can(admin, "feedback.view") && <Link className="secondary" to="/appointments/feedback">Feedback</Link>}
+            {can(admin, "settings.access") && (
+              <button className="secondary" type="button" onClick={() => { setNotice(""); setBlocking(true); }}>Block time</button>
+            )}
+            {can(admin, "appointments.create") && (
+              <button className="primary" type="button" onClick={() => { setNotice(""); setRequestPatient(undefined); setRequestLink(undefined); setRequestNotes(""); setOpen(true); }}>
+                + New appointment
+              </button>
+            )}
           </div>
         }
       />
@@ -214,7 +247,7 @@ export function AppointmentsPage() {
           onAnchor={(direction) => setAnchor((current) => shiftAnchor(current, mode, direction))}
           onToday={() => setAnchor(todayClinicDate())}
           onSelect={(appointment) => { setSelected(appointment); setPanelError(""); }}
-          onRemoveBlock={removeBlock}
+          onRemoveBlock={can(admin, "settings.access") ? removeBlock : undefined}
         />
       ) : (
         <div className={`panel overflow-x-auto ${loading && items.length > 0 ? "opacity-70" : ""}`} aria-busy={loading}>
@@ -256,9 +289,13 @@ export function AppointmentsPage() {
           error={panelError}
           pending={pending}
           onClose={() => setSelected(null)}
+          onConfirm={() => confirmVisit(selected)}
           onReschedule={() => setEditing(true)}
           onComplete={() => markCompleted(selected)}
           onCancel={() => cancelVisit(selected)}
+          allowConfirm={can(admin, "appointments.confirm")}
+          allowEdit={can(admin, "appointments.edit")}
+          allowCancel={can(admin, "appointments.cancel")}
         />
       )}
       {(open || editing) && (
@@ -272,11 +309,14 @@ export function AppointmentsPage() {
           bufferMinutes={duration?.buffer_before_minutes ?? 60}
           consultationRequestId={editing ? undefined : requestLink}
           onClose={() => { setOpen(false); setEditing(false); }}
-          onSaved={() => {
+          onSaved={(saved) => {
+            const before = selected;
+            const notice = editing && before ? appointmentEditNotice(before, saved) : "Appointment created.";
             setOpen(false);
             setEditing(false);
             setSelected(null);
-            setNotice(editing ? "Appointment rescheduled." : "Appointment created.");
+            setItems((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+            setNotice(notice);
             refresh();
           }}
         />

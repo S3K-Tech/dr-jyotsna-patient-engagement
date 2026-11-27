@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.faq import Faq
@@ -61,7 +61,7 @@ def _read(row: Faq) -> FaqRead:
 @router.get("", response_model=list[FaqRead])
 def get_faqs(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.view")),
 ) -> list[FaqRead]:
     return [_read(row) for row in list_faqs(db)]
 
@@ -70,7 +70,7 @@ def get_faqs(
 def post_faq(
     body: FaqWrite,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.manage")),
 ) -> FaqRead:
     try:
         faq = create_faq(db, body.model_dump())
@@ -83,7 +83,7 @@ def post_faq(
 def post_reorder(
     body: FaqReorder,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.manage")),
 ) -> list[FaqRead]:
     try:
         rows = reorder_faqs(db, body.ids)
@@ -96,7 +96,7 @@ def post_reorder(
 def test_question(
     body: FaqTestRequest,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.view")),
 ) -> FaqTestResult:
     """Run the matcher against saved FAQs. Does not message the patient or store the question."""
     faqs = list_faqs(db)
@@ -116,7 +116,7 @@ def test_question(
 @router.get("/welcome-preview", response_model=FaqPreview)
 def welcome_preview(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.view")),
 ) -> FaqPreview:
     return _preview(welcome_parts(patient_ready(list_faqs(db))))
 
@@ -125,7 +125,7 @@ def welcome_preview(
 def get_one(
     faq_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.view")),
 ) -> FaqRead:
     faq = get_faq(db, faq_id)
     if faq is None:
@@ -137,7 +137,7 @@ def get_one(
 def preview(
     faq_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.view")),
 ) -> FaqPreview:
     faq = get_faq(db, faq_id)
     if faq is None:
@@ -150,7 +150,7 @@ def patch_faq(
     faq_id: str,
     body: FaqUpdate,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.manage")),
 ) -> FaqRead:
     faq = get_faq(db, faq_id)
     if faq is None:
@@ -166,7 +166,7 @@ def patch_faq(
 def remove_faq(
     faq_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("faqs.manage")),
 ) -> Response:
     faq = get_faq(db, faq_id)
     if faq is None:

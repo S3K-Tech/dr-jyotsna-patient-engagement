@@ -71,6 +71,7 @@ describe("appointment details", () => {
           error="That time overlaps another appointment, including the rest buffer."
           pending={null}
           onClose={() => {}}
+          onConfirm={() => {}}
           onReschedule={() => {}}
           onComplete={() => {}}
           onCancel={() => {}}
@@ -80,10 +81,64 @@ describe("appointment details", () => {
     expect(html).toContain("Meera Shah");
     expect(html).toContain("ENT consultation");
     expect(html).toContain("Bring reports");
+    expect(html).toContain("Confirm appointment");
     expect(html).toContain("Reschedule");
     expect(html).toContain("Mark completed");
     expect(html).toContain("Cancel visit");
     expect(html).toContain("That time overlaps another appointment, including the rest buffer.");
+    expect(html).toContain("No appointment update has been recorded.");
+  });
+
+  it("shows a dry-run lifecycle notice on the visit panel", () => {
+    const html = text(
+      <MemoryRouter>
+        <AppointmentPanel
+          appointment={{
+            ...visit,
+            notifications: [
+              {
+                id: "notice-1",
+                event: "booked",
+                status: "Sent",
+                sent_at: "2026-10-28T00:00:00.000Z",
+                error_message: null,
+                whatsapp_message_id: "dry-run:notice-1",
+              },
+            ],
+          }}
+          error=""
+          pending={null}
+          onClose={() => {}}
+          onConfirm={() => {}}
+          onReschedule={() => {}}
+          onComplete={() => {}}
+          onCancel={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    expect(html).toContain("WhatsApp updates");
+    expect(html).toContain("Appointment booked: Sent (dry run)");
+    expect(html).toContain("Confirm appointment");
+  });
+
+  it("hides confirm for cancelled, completed, and no-show visits", () => {
+    for (const status of ["cancelled", "completed", "no_show", "confirmed"]) {
+      const html = text(
+        <MemoryRouter>
+          <AppointmentPanel
+            appointment={{ ...visit, status }}
+            error=""
+            pending={null}
+            onClose={() => {}}
+            onConfirm={() => {}}
+            onReschedule={() => {}}
+            onComplete={() => {}}
+            onCancel={() => {}}
+          />
+        </MemoryRouter>,
+      );
+      expect(html).not.toContain("Confirm appointment");
+    }
   });
 });
 

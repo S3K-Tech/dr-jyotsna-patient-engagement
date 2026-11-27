@@ -1,5 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader, LoadingBlock } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
 import { api } from "../services/api";
 import { savedFaqAnswer } from "../lib/faqAnswer";
 import { faqGroups, matchesFaqFilter, type FaqFilter } from "../lib/faqView";
@@ -41,6 +43,8 @@ function hiddenReason(item: FaqItem) {
 }
 
 export function FaqPage() {
+  const { admin } = useAuth();
+  const manageFaqs = can(admin, "faqs.manage");
   const [items, setItems] = useState<FaqItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -128,9 +132,11 @@ export function FaqPage() {
             <button className="secondary" type="button" disabled={Boolean(pending.welcome)} aria-busy={Boolean(pending.welcome)} onClick={() => openPreview("Welcome message", "/api/faqs/welcome-preview", "welcome")}>
               {pending.welcome ? "Loading…" : "Preview welcome message"}
             </button>
-            <button className="primary" type="button" onClick={() => { setCreating(true); setEditing(null); }}>
-              Add FAQ
-            </button>
+            {manageFaqs && (
+              <button className="primary" type="button" onClick={() => { setCreating(true); setEditing(null); }}>
+                Add FAQ
+              </button>
+            )}
           </div>
         }
       />
@@ -193,40 +199,40 @@ export function FaqPage() {
                 {item.shown_to_patients ? "Shown on WhatsApp" : reason}
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
-                {item.answer_status === "needs_answer" ? (
+                {manageFaqs && item.answer_status === "needs_answer" ? (
                   <button className="primary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
                     Write answer
                   </button>
-                ) : (
+                ) : manageFaqs ? (
                   <button className="secondary" type="button" onClick={() => { setEditing(item); setCreating(false); }}>
                     Edit answer
                   </button>
-                )}
-                {item.verification_required && !item.verification_resolved && (
+                ) : null}
+                {manageFaqs && item.verification_required && !item.verification_resolved && (
                   <button className="secondary" type="button" disabled={rowBusy} onClick={() => patch(item, { verification_resolved: true }, "verify")}>
                     {pending[`${item.id}:verify`] ? "Saving…" : "Mark verified"}
                   </button>
                 )}
-                {item.answer_status === "needs_review" && (
+                {manageFaqs && item.answer_status === "needs_review" && (
                   <button className="primary" type="button" disabled={rowBusy || (item.verification_required && !item.verification_resolved)} aria-busy={Boolean(pending[`${item.id}:approve`])} onClick={() => patch(item, { approved: true }, "approve")}>
                     {pending[`${item.id}:approve`] ? "Approving…" : "Approve"}
                   </button>
                 )}
-                <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:active`])} onClick={() => patch(item, { active: !item.active }, "active")}>
+                {manageFaqs && <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:active`])} onClick={() => patch(item, { active: !item.active }, "active")}>
                   {pending[`${item.id}:active`] ? "Saving…" : item.active ? "Deactivate" : "Activate"}
-                </button>
+                </button>}
                 <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:preview`])} onClick={() => openPreview(item.question, `/api/faqs/${item.id}/preview`, `${item.id}:preview`)}>
                   {pending[`${item.id}:preview`] ? "Loading…" : "Preview"}
                 </button>
-                <button className="secondary" type="button" title="Move up" aria-busy={Boolean(pending[`${item.id}:move:-1`])} onClick={() => move(group.all, item, -1)} disabled={position === 0 || rowBusy}>
+                {manageFaqs && <button className="secondary" type="button" title="Move up" aria-busy={Boolean(pending[`${item.id}:move:-1`])} onClick={() => move(group.all, item, -1)} disabled={position === 0 || rowBusy}>
                   {pending[`${item.id}:move:-1`] ? "…" : "↑"}
-                </button>
-                <button className="secondary" type="button" title="Move down" aria-busy={Boolean(pending[`${item.id}:move:1`])} onClick={() => move(group.all, item, 1)} disabled={position === group.all.length - 1 || rowBusy}>
+                </button>}
+                {manageFaqs && <button className="secondary" type="button" title="Move down" aria-busy={Boolean(pending[`${item.id}:move:1`])} onClick={() => move(group.all, item, 1)} disabled={position === group.all.length - 1 || rowBusy}>
                   {pending[`${item.id}:move:1`] ? "…" : "↓"}
-                </button>
-                <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:delete`])} onClick={() => remove(item)}>
+                </button>}
+                {manageFaqs && <button className="secondary" type="button" disabled={rowBusy} aria-busy={Boolean(pending[`${item.id}:delete`])} onClick={() => remove(item)}>
                   {pending[`${item.id}:delete`] ? "Deleting…" : "Delete"}
-                </button>
+                </button>}
               </div>
             </article>
           );

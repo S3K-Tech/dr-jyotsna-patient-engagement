@@ -5,6 +5,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.core.security import create_access_token, verify_password
 from app.models.admin_user import AdminUser
+from app.core.permissions import public_profile
 from app.schemas.dto import AdminRead, LoginRequest, TokenResponse
 from app.services.audit import write_audit
 
@@ -22,5 +23,5 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
 
 
 @router.get("/me", response_model=AdminRead)
-def me(user: AdminUser = Depends(get_current_user)) -> AdminUser:
-    return user
+def me(user: AdminUser = Depends(get_current_user)) -> AdminRead:
+    return AdminRead(**public_profile(user))

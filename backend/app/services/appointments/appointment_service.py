@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.appointment import Appointment
 from app.models.base import utcnow
-from app.models.enums import AppointmentStatus, AppointmentType
+from app.models.enums import AppointmentStatus, AppointmentType, ConsultationStatus
 from app.models.patient import Patient
 from app.services.appointments.calendar import CalendarGateway
 from app.services.audit import write_audit
@@ -109,7 +109,9 @@ def create_appointment(
     ensure_reminders(db, appointment)
     if request is not None:
         _link_request(db, request, appointment, actor_id)
-    db.commit()
+    _queue_booked(db, appointment)
+    _sync_feedback(db, appointment, previous_status=None)
+    _commit_and_notify(db, appointment.id)
     return _reload(db, appointment.id)
 
 
@@ -191,6 +193,7 @@ def update_appointment(
     if "notes" in changes and changes["notes"] is not None:
         proposed_notes = str(changes["notes"]).strip()
 
+    previous_status = appointment.status
     previous_start = _as_utc(appointment.start_time)
     previous_end = _as_utc(appointment.end_time)
     start = previous_start
@@ -201,11 +204,26 @@ def update_appointment(
         end = _require_aware(changes["end_time"], "end time")
     _check_order(start, end)
     times_changed = previous_start != start or previous_end != end
+    start_moved = previous_start != start
+    explicit_status = "status" in changes and changes["status"] is not None
+    # Moving the visit is a reschedule. A longer or shorter end time, notes, or
+    # type change keeps the current status. A closed visit is not reopened.
+    if (
+        start_moved
+        and appointment.status in UPCOMING_STATUSES | {AppointmentStatus.no_show.value}
+        and (not explicit_status or proposed_status in UPCOMING_STATUSES)
+    ):
+        proposed_status = AppointmentStatus.rescheduled.value
     type_changed = proposed_type != appointment.appointment_type
     confirming = (
         proposed_status == AppointmentStatus.confirmed.value
         and appointment.status != AppointmentStatus.confirmed.value
     )
+    if confirming and appointment.status not in {
+        AppointmentStatus.scheduled.value,
+        AppointmentStatus.rescheduled.value,
+    }:
+        raise AppointmentError("This appointment cannot be confirmed.", 409)
     marking_rescheduled = (
         proposed_status == AppointmentStatus.rescheduled.value
         and appointment.status != AppointmentStatus.rescheduled.value
@@ -253,7 +271,15 @@ def update_appointment(
         mark_reminders_not_applicable(db, appointment.id)
     else:
         ensure_reminders(db, appointment, start_changed=start_changed)
-    db.commit()
+    _queue_update(
+        db,
+        appointment,
+        previous_status=previous_status,
+        previous_start=previous_start,
+        start_moved=start_moved,
+    )
+    _sync_feedback(db, appointment, previous_status=previous_status)
+    _commit_and_notify(db, appointment.id)
     return _reload(db, appointment.id)
 
 
@@ -265,6 +291,7 @@ def cancel_appointment(
 ) -> Appointment:
     if appointment.status == AppointmentStatus.cancelled.value:
         raise AppointmentError("This appointment is already cancelled.", 409)
+    previous_status = appointment.status
     if calendar is not None and appointment.calendar_event_id:
         calendar.cancel_event(calendar_event_id=appointment.calendar_event_id)
     appointment.status = AppointmentStatus.cancelled.value
@@ -279,8 +306,72 @@ def cancel_appointment(
     from app.services.appointments.reminder_service import mark_reminders_not_applicable
 
     mark_reminders_not_applicable(db, appointment.id)
-    db.commit()
+    _queue_cancelled(db, appointment)
+    _sync_feedback(db, appointment, previous_status=previous_status)
+    _commit_and_notify(db, appointment.id)
     return _reload(db, appointment.id)
+
+
+def _commit_and_notify(db: Session, appointment_id: str) -> None:
+    """Commit the visit first. WhatsApp runs only after that commit succeeds."""
+    db.commit()
+    from app.services.appointments.lifecycle_service import deliver_scheduled_notifications
+
+    deliver_scheduled_notifications(db, appointment_id)
+
+
+def _sync_feedback(db: Session, appointment: Appointment, *, previous_status: str | None) -> None:
+    """One feedback request when a visit becomes completed. No send in this transaction."""
+    from app.services.appointments.feedback_service import schedule_feedback, withdraw_feedback
+
+    if appointment.status == AppointmentStatus.completed.value and previous_status != AppointmentStatus.completed.value:
+        schedule_feedback(db, appointment)
+        return
+    if previous_status == AppointmentStatus.completed.value and appointment.status != AppointmentStatus.completed.value:
+        withdraw_feedback(db, appointment)
+
+
+def _queue_booked(db: Session, appointment: Appointment) -> None:
+    if appointment.status not in UPCOMING_STATUSES:
+        return
+    from app.services.appointments.lifecycle_service import queue_notification
+
+    queue_notification(db, appointment, "booked", new_start=_as_utc(appointment.start_time))
+
+
+def _queue_cancelled(db: Session, appointment: Appointment) -> None:
+    from app.services.appointments.lifecycle_service import queue_notification
+
+    queue_notification(db, appointment, "cancelled", new_start=_as_utc(appointment.start_time))
+
+
+def _queue_update(
+    db: Session,
+    appointment: Appointment,
+    *,
+    previous_status: str,
+    previous_start: datetime,
+    start_moved: bool,
+) -> None:
+    """One notice for this save. A cancellation wins over a move made in the same save."""
+    from app.services.appointments.lifecycle_service import queue_notification
+
+    if appointment.status == AppointmentStatus.cancelled.value and previous_status != AppointmentStatus.cancelled.value:
+        queue_notification(db, appointment, "cancelled", new_start=_as_utc(appointment.start_time))
+        return
+    if appointment.status not in UPCOMING_STATUSES:
+        return
+    if start_moved:
+        queue_notification(
+            db,
+            appointment,
+            "rescheduled",
+            previous_start=previous_start,
+            new_start=_as_utc(appointment.start_time),
+        )
+        return
+    if appointment.status == AppointmentStatus.confirmed.value and previous_status != AppointmentStatus.confirmed.value:
+        queue_notification(db, appointment, "confirmed", new_start=_as_utc(appointment.start_time))
 
 
 def _request_ready_to_link(db: Session, request_id: str | None, patient_id: str):
@@ -293,6 +384,8 @@ def _request_ready_to_link(db: Session, request_id: str | None, patient_id: str)
         raise AppointmentError("That consultation request was not found.", 404)
     if row.appointment_id:
         raise AppointmentError("That consultation request is already linked to an appointment.", 409)
+    if row.status in {ConsultationStatus.declined.value, ConsultationStatus.withdrawn.value}:
+        raise AppointmentError("That consultation request is closed and cannot be booked.", 409)
     if row.patient_id and row.patient_id != patient_id:
         raise AppointmentError("That consultation request belongs to a different patient.", 409)
     return row

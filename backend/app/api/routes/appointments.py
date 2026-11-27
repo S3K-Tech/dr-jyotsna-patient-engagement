@@ -3,13 +3,15 @@ from datetime import UTC, date, datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import ensure_permissions, get_current_user, require_any, require_permission
 from app.core.database import get_db
+from app.core.permissions import appointment_update_permissions
 from app.models.admin_user import AdminUser
 from app.models.appointment import Appointment
 from app.schemas.dto import (
     AppointmentCreate,
     AppointmentList,
+    AppointmentNotificationRead,
     AppointmentRead,
     AppointmentReminderRead,
     AppointmentTypeSettingRead,
@@ -33,6 +35,10 @@ from app.services.appointments.availability import (
     list_schedule_blocks,
     list_type_settings,
     save_type_setting,
+)
+from app.services.appointments.lifecycle_service import (
+    display_status as lifecycle_display_status,
+    list_notifications,
 )
 from app.services.appointments.reminder_service import (
     ReminderError,
@@ -64,12 +70,25 @@ def _reminder_read(row) -> AppointmentReminderRead:
     )
 
 
+def _notification_read(row) -> AppointmentNotificationRead:
+    message = row.message
+    return AppointmentNotificationRead(
+        id=row.id,
+        event=row.event,
+        status=lifecycle_display_status(row),
+        sent_at=_utc(row.sent_at) if row.sent_at is not None else None,
+        error_message=row.error_message,
+        whatsapp_message_id=message.whatsapp_message_id if message is not None else None,
+    )
+
+
 def _read(db: Session, row: Appointment, *, sync_reminders: bool = False) -> AppointmentRead:
     patient = row.patient
     if sync_reminders:
         ensure_reminders(db, row)
         db.commit()
     reminders = list_reminders(db, row.id)
+    notifications = list_notifications(db, row.id)
     return AppointmentRead(
         id=row.id,
         patient_id=row.patient_id,
@@ -84,6 +103,7 @@ def _read(db: Session, row: Appointment, *, sync_reminders: bool = False) -> App
         created_at=_utc(row.created_at),
         updated_at=_utc(row.updated_at),
         reminders=[_reminder_read(item) for item in reminders],
+        notifications=[_notification_read(item) for item in notifications],
     )
 
 
@@ -97,7 +117,7 @@ def _load(db: Session, appointment_id: str) -> Appointment:
 @router.get("/settings", response_model=list[AppointmentTypeSettingRead])
 def get_settings(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_any("appointments.view", "settings.access")),
 ) -> list[AppointmentTypeSettingRead]:
     return [AppointmentTypeSettingRead(**row) for row in list_type_settings(db)]
 
@@ -107,7 +127,7 @@ def put_setting(
     appointment_type: str,
     body: AppointmentTypeSettingUpdate,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("settings.access")),
 ) -> AppointmentTypeSettingRead:
     try:
         row = save_type_setting(
@@ -133,7 +153,7 @@ def get_blocks(
     range_start: datetime | None = None,
     range_end: datetime | None = None,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_any("appointments.view", "settings.access")),
 ) -> ScheduleBlockList:
     try:
         rows = list_schedule_blocks(db, range_start=range_start, range_end=range_end)
@@ -157,7 +177,7 @@ def get_blocks(
 def post_block(
     body: ScheduleBlockCreate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("settings.access")),
 ) -> ScheduleBlockRead:
     try:
         row = create_schedule_block(
@@ -184,7 +204,7 @@ def post_block(
 def remove_block(
     block_id: str,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("settings.access")),
 ) -> None:
     try:
         delete_schedule_block(db, block_id, user.id)
@@ -207,7 +227,7 @@ def get_appointments(
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("appointments.view")),
 ) -> AppointmentList:
     try:
         rows, total = list_appointments(
@@ -230,8 +250,14 @@ def get_appointments(
 def post_appointment(
     body: AppointmentCreate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("appointments.create")),
 ) -> AppointmentRead:
+    extra = []
+    if body.status.value == "confirmed":
+        extra.append("appointments.confirm")
+    elif body.status.value == "cancelled":
+        extra.append("appointments.cancel")
+    ensure_permissions(user, extra)
     try:
         appointment = create_appointment(
             db,
@@ -254,7 +280,7 @@ def post_appointment(
 def get_one(
     appointment_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("appointments.view")),
 ) -> AppointmentRead:
     return _read(db, _load(db, appointment_id), sync_reminders=True)
 
@@ -266,6 +292,7 @@ def patch_appointment(
     db: Session = Depends(get_db),
     user: AdminUser = Depends(get_current_user),
 ) -> AppointmentRead:
+    ensure_permissions(user, appointment_update_permissions(body.model_dump(exclude_unset=True)))
     appointment = _load(db, appointment_id)
     try:
         updated = update_appointment(db, appointment, body.model_dump(exclude_unset=True), user.id)
@@ -279,7 +306,7 @@ def patch_appointment(
 def post_cancel(
     appointment_id: str,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("appointments.cancel")),
 ) -> AppointmentRead:
     appointment = _load(db, appointment_id)
     try:
@@ -295,7 +322,7 @@ def post_send_reminder(
     appointment_id: str,
     window: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("appointments.edit")),
 ) -> AppointmentRead:
     appointment = _load(db, appointment_id)
     try:

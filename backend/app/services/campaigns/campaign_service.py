@@ -10,7 +10,7 @@ import logging
 import time
 from datetime import UTC, datetime
 
-from sqlalchemy import text
+from sqlalchemy import false, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -35,6 +35,13 @@ from app.models.patient import Patient
 from app.models.whatsapp import WhatsAppTemplate
 from app.services.audit import write_audit
 from app.services.content.storage import get_storage
+from app.services.campaigns.audience import (
+    AudienceError,
+    evaluate_audience,
+    parse_audience_spec,
+    spec_to_json,
+    stored_spec,
+)
 from app.services.patients.patient_service import eligible_patients_query, send_eligibility
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 from app.services.whatsapp.template_payload import (
@@ -67,6 +74,7 @@ def create_campaign(
     campaign_type: str = CampaignType.educational.value,
     message_text: str | None = None,
     patient_ids: list[str] | None = None,
+    audience: dict | None = None,
 ) -> Campaign:
     _validate_audience(audience_type)
     if campaign_type not in {item.value for item in CampaignType}:
@@ -81,12 +89,35 @@ def create_campaign(
             raise CampaignError("Content was not found.", 404)
     message = (message_text or "").strip() or None
     _validate_template_fit(template, content, message)
-    selected = _validate_selected_patients(db, patient_ids) if patient_ids is not None else None
+    spec = None
+    if audience is not None:
+        spec = parse_audience_spec(audience)
+        if spec.mode == "manual":
+            selected = _validate_selected_patients(db, list(spec.patient_ids))
+            evaluation = evaluate_audience(db, spec, limit=1, offset=0)
+            dropped = [patient_id for patient_id in selected if patient_id not in evaluation.eligible_ids]
+            if dropped:
+                raise CampaignError(
+                    "Some selected patients have a missing, invalid, or duplicate phone number and were not included. "
+                    "Remove them and try again."
+                )
+            if not evaluation.eligible_ids:
+                raise CampaignError("Choose at least one patient who can receive this campaign.")
+        else:
+            selected = None
+            evaluation = evaluate_audience(db, spec, limit=1, offset=0)
+            if not evaluation.eligible_ids:
+                raise CampaignError("No eligible patients match these filters.")
+        if spec.filters.segment:
+            audience_type = spec.filters.segment
+    else:
+        selected = _validate_selected_patients(db, patient_ids) if patient_ids is not None else None
     campaign = Campaign(
         name=name.strip(),
         campaign_type=campaign_type,
         message_text=message,
         selected_patient_ids=selected,
+        audience_spec=spec_to_json(spec) if spec is not None else None,
         content_id=content_id,
         whatsapp_template_id=template.id,
         audience_type=audience_type,
@@ -106,6 +137,7 @@ def create_campaign(
             "campaign_type": campaign_type,
             "audience_type": audience_type,
             "selected_patients": len(selected) if selected is not None else None,
+            "audience_mode": spec.mode if spec is not None else None,
         },
     )
     db.commit()
@@ -122,6 +154,9 @@ def schedule_campaign(db: Session, campaign: Campaign, scheduled_at: datetime, a
     if when <= utcnow():
         raise CampaignError("Choose a future date and time, or send the campaign now.")
     _require_sendable_template(db, campaign)
+    ensure_recipient_snapshot(db, campaign)
+    if _recipient_count(db, campaign.id) == 0:
+        raise CampaignError("No eligible patients match this audience.")
     campaign.scheduled_at = when
     campaign.status = CampaignStatus.scheduled.value
     campaign.failure_reason = None
@@ -166,6 +201,34 @@ def run_campaign_send(campaign_id: str) -> None:
         db.close()
 
 
+def cancel_campaign(db: Session, campaign: Campaign, actor_id: str) -> Campaign:
+    """Stop a campaign without changing recipient rows that already record a send."""
+    if campaign.status == CampaignStatus.cancelled.value:
+        return campaign
+    if campaign.status not in {
+        CampaignStatus.draft.value,
+        CampaignStatus.scheduled.value,
+        CampaignStatus.sending.value,
+        CampaignStatus.failed.value,
+    }:
+        raise CampaignError("This campaign can no longer be cancelled.", 409)
+    previous = campaign.status
+    campaign.status = CampaignStatus.cancelled.value
+    campaign.completed_at = utcnow()
+    campaign.updated_at = utcnow()
+    write_audit(
+        db,
+        action="campaign.cancelled",
+        entity_type="campaign",
+        entity_id=campaign.id,
+        actor_id=actor_id,
+        details={"previous_status": previous},
+    )
+    db.commit()
+    db.refresh(campaign)
+    return campaign
+
+
 def send_campaign(db: Session, campaign_id: str) -> None:
     lock_key = _lock_key(campaign_id)
     locked = _try_lock(db, lock_key)
@@ -173,35 +236,44 @@ def send_campaign(db: Session, campaign_id: str) -> None:
         return
     try:
         campaign = db.get(Campaign, campaign_id)
-        if campaign is None or campaign.status in {CampaignStatus.sent.value, CampaignStatus.cancelled.value}:
-            return
-        if campaign.status == CampaignStatus.scheduled.value:
-            if campaign.scheduled_at and _as_utc(campaign.scheduled_at) > _as_utc(utcnow()):
-                return
-        elif campaign.status != CampaignStatus.sending.value:
+        if campaign is None or not _claim_for_send(db, campaign):
             return
 
         template = db.get(WhatsAppTemplate, campaign.whatsapp_template_id) if campaign.whatsapp_template_id else None
         if template is None or template.status != TemplateStatus.approved.value:
-            _fail_campaign(db, campaign, "The selected WhatsApp template is not approved.")
+            db.refresh(campaign)
+            if campaign.status != CampaignStatus.cancelled.value:
+                _fail_campaign(db, campaign, "The selected WhatsApp template is not approved.")
             return
 
-        if campaign.started_at is None:
-            campaign.started_at = utcnow()
-        campaign.status = CampaignStatus.sending.value
+        ensure_recipient_snapshot(db, campaign)
         db.commit()
 
         content = db.get(Content, campaign.content_id) if campaign.content_id else None
-        patients = campaign_patients_query(db, campaign).all()
+        recipients = (
+            db.query(CampaignRecipient)
+            .filter(CampaignRecipient.campaign_id == campaign.id)
+            .order_by(CampaignRecipient.created_at.asc(), CampaignRecipient.id.asc())
+            .all()
+        )
         settings = get_settings()
         whatsapp = MetaWhatsAppService(settings)
         storage = get_storage(settings)
 
-        for patient in patients:
+        for recipient in recipients:
+            db.refresh(campaign)
+            if campaign.status == CampaignStatus.cancelled.value:
+                return
+            patient = db.get(Patient, recipient.patient_id)
+            if patient is None:
+                continue
             _send_to_patient(db, campaign, patient, template, content, whatsapp, storage)
             if settings.whatsapp_send_delay_ms > 0:
                 time.sleep(settings.whatsapp_send_delay_ms / 1000)
 
+        db.refresh(campaign)
+        if campaign.status == CampaignStatus.cancelled.value:
+            return
         _finalize(db, campaign)
     finally:
         _unlock(db, lock_key)
@@ -212,9 +284,20 @@ def campaign_patients_query(db: Session, campaign: Campaign):
 
     An explicit patient list is the audience: topic preferences are not required.
     Opt-in, STOP/opt-out, inactive status, and primary-contact rules still apply.
-    A campaign with no explicit list still uses its stored audience, including a
+    A stored audience spec uses the same selection as the preview. A campaign with
+    neither an explicit list nor a spec still uses its stored audience, including a
     legacy preference audience.
     """
+    if campaign.audience_spec:
+        try:
+            spec = stored_spec(campaign.audience_spec)
+        except AudienceError:
+            spec = None
+        if spec is not None:
+            ids = list(evaluate_audience(db, spec, limit=1, offset=0).eligible_ids)
+            if not ids:
+                return db.query(Patient).filter(false())
+            return db.query(Patient).filter(Patient.id.in_(ids))
     if campaign.selected_patient_ids is None:
         return eligible_patients_query(db, campaign.audience_type)
     ids = [str(item) for item in campaign.selected_patient_ids]
@@ -301,6 +384,70 @@ def register_template(
     return row
 
 
+def ensure_recipient_snapshot(db: Session, campaign: Campaign) -> None:
+    """Freeze the eligible audience into recipient rows before any message is sent.
+
+    A second call does not add people. Cancellation and a later worker poll both see this list.
+    """
+    existing = (
+        db.query(CampaignRecipient.id)
+        .filter(CampaignRecipient.campaign_id == campaign.id)
+        .first()
+    )
+    if existing is not None:
+        return
+    patients = campaign_patients_query(db, campaign).all()
+    seen: set[str] = set()
+    for patient in patients:
+        if patient.id in seen:
+            continue
+        seen.add(patient.id)
+        db.add(
+            CampaignRecipient(
+                campaign_id=campaign.id,
+                patient_id=patient.id,
+                status=DeliveryStatus.pending.value,
+            )
+        )
+    db.flush()
+
+
+def _recipient_count(db: Session, campaign_id: str) -> int:
+    return db.query(CampaignRecipient).filter(CampaignRecipient.campaign_id == campaign_id).count()
+
+
+def _claim_for_send(db: Session, campaign: Campaign) -> bool:
+    """Move a due or in-progress campaign to sending without reviving a cancelled one.
+
+    The status check and the update run together so a cancel committed after the read
+    is not overwritten.
+    """
+    if campaign.status in {CampaignStatus.sent.value, CampaignStatus.cancelled.value}:
+        return False
+    if campaign.status == CampaignStatus.scheduled.value:
+        if campaign.scheduled_at and _as_utc(campaign.scheduled_at) > _as_utc(utcnow()):
+            return False
+    elif campaign.status != CampaignStatus.sending.value:
+        return False
+    now = utcnow()
+    claimed = (
+        db.query(Campaign)
+        .filter(
+            Campaign.id == campaign.id,
+            Campaign.status.in_([CampaignStatus.scheduled.value, CampaignStatus.sending.value]),
+        )
+        .update({Campaign.status: CampaignStatus.sending.value, Campaign.updated_at: now}, synchronize_session=False)
+    )
+    db.commit()
+    if not claimed:
+        return False
+    db.refresh(campaign)
+    if campaign.started_at is None:
+        campaign.started_at = utcnow()
+        db.commit()
+    return campaign.status == CampaignStatus.sending.value
+
+
 def _send_to_patient(
     db: Session,
     campaign: Campaign,
@@ -310,6 +457,9 @@ def _send_to_patient(
     whatsapp: MetaWhatsAppService,
     storage,
 ) -> None:
+    db.refresh(campaign)
+    if campaign.status == CampaignStatus.cancelled.value:
+        return
     key = f"campaign:{campaign.id}:patient:{patient.id}"
     existing = db.query(Message).filter(Message.idempotency_key == key).one_or_none()
     recipient = (
@@ -341,6 +491,22 @@ def _send_to_patient(
             "A previous attempt did not confirm a WhatsApp message id. "
             "It was not retried automatically."
         )
+        db.commit()
+        return
+
+    blocks = send_eligibility(db, patient).campaign_blocks
+    if blocks and not (existing and existing.whatsapp_message_id):
+        if existing and existing.status == DeliveryStatus.failed.value:
+            return
+        if recipient.status in {
+            DeliveryStatus.sent.value,
+            DeliveryStatus.delivered.value,
+            DeliveryStatus.read.value,
+            DeliveryStatus.failed.value,
+        }:
+            return
+        recipient.status = DeliveryStatus.skipped.value
+        recipient.error_message = blocks[0].message
         db.commit()
         return
 
@@ -428,14 +594,17 @@ def _finalize(db: Session, campaign: Campaign) -> None:
 
 def refresh_campaign_outcome(db: Session, campaign: Campaign) -> None:
     """Derive campaign status from its recipients. Meta can report a failure after it accepted the send."""
+    if campaign.status == CampaignStatus.cancelled.value:
+        return
     recipients = db.query(CampaignRecipient).filter(CampaignRecipient.campaign_id == campaign.id).all()
-    if not recipients:
+    attempted = [row for row in recipients if row.status != DeliveryStatus.skipped.value]
+    if not attempted:
         campaign.status = CampaignStatus.failed.value
         campaign.failure_reason = "No eligible opted-in patients for this audience."
     else:
-        failed = [row for row in recipients if row.status == DeliveryStatus.failed.value]
-        pending = [row for row in recipients if row.status == DeliveryStatus.pending.value]
-        if len(failed) == len(recipients):
+        failed = [row for row in attempted if row.status == DeliveryStatus.failed.value]
+        pending = [row for row in attempted if row.status == DeliveryStatus.pending.value]
+        if len(failed) == len(attempted):
             campaign.status = CampaignStatus.failed.value
             campaign.failure_reason = "Every recipient failed."
             error = next((row.error_message for row in failed if row.error_message), None)
@@ -445,7 +614,7 @@ def refresh_campaign_outcome(db: Session, campaign: Campaign) -> None:
             campaign.status = CampaignStatus.sent.value
             problems = []
             if failed:
-                problems.append(f"{len(failed)} of {len(recipients)} recipients failed.")
+                problems.append(f"{len(failed)} of {len(attempted)} recipients failed.")
             if pending:
                 problems.append("Some recipients were not confirmed as sent.")
             campaign.failure_reason = " ".join(problems) or None

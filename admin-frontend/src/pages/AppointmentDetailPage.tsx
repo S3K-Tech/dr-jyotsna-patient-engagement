@@ -3,8 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { AppointmentForm } from "../components/AppointmentForm";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { PageHeader } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
+import { appointmentEditNotice, canConfirmAppointment } from "../lib/appointmentStatus";
 import { api, friendlyError } from "../services/api";
 import {
+  APPOINTMENT_NOTIFICATION_LABELS,
   appointmentTypeLabel,
   formatVisitDate,
   formatVisitTime,
@@ -17,13 +21,14 @@ function reminderFor(appointment: Appointment, window: string): AppointmentRemin
 }
 
 export function AppointmentDetailPage() {
+  const { admin } = useAuth();
   const { id } = useParams();
   const [appointment, setAppointment] = useState<Appointment | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [pending, setPending] = useState<null | "complete" | "cancel" | "remind-24h" | "remind-2h">(null);
+  const [pending, setPending] = useState<null | "confirm" | "complete" | "cancel" | "remind-24h" | "remind-1h">(null);
   const lock = useRef(false);
 
   function load() {
@@ -38,6 +43,27 @@ export function AppointmentDetailPage() {
   useEffect(() => {
     load();
   }, [id]);
+
+  async function confirmAppointment() {
+    if (lock.current || !appointment) return;
+    lock.current = true;
+    setPending("confirm");
+    setError("");
+    setNotice("");
+    try {
+      const updated = await api<Appointment>(`/api/appointments/${appointment.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "confirmed" }),
+      });
+      setAppointment(updated);
+      setNotice("Appointment confirmed.");
+    } catch (err) {
+      setError(friendlyError(err, "The appointment could not be confirmed. Please try again."));
+    } finally {
+      lock.current = false;
+      setPending(null);
+    }
+  }
 
   async function markCompleted() {
     if (lock.current || !appointment) return;
@@ -79,10 +105,10 @@ export function AppointmentDetailPage() {
     }
   }
 
-  async function sendReminder(window: "24h" | "2h") {
+  async function sendReminder(window: "24h" | "1h") {
     if (lock.current || !appointment) return;
     lock.current = true;
-    setPending(window === "24h" ? "remind-24h" : "remind-2h");
+    setPending(window === "24h" ? "remind-24h" : "remind-1h");
     setError("");
     setNotice("");
     try {
@@ -90,7 +116,7 @@ export function AppointmentDetailPage() {
         method: "POST",
       });
       setAppointment(updated);
-      setNotice(`WhatsApp ${window} reminder sent.`);
+      setNotice(window === "24h" ? "WhatsApp 24-hour reminder sent." : "WhatsApp 1-hour reminder sent.");
     } catch (err) {
       setError(friendlyError(err, "The WhatsApp reminder could not be sent."));
     } finally {
@@ -103,16 +129,22 @@ export function AppointmentDetailPage() {
     return <p>{error || "Loading appointment…"}</p>;
   }
 
+  const canConfirm = canConfirmAppointment(appointment.status) && can(admin, "appointments.confirm");
+  const canEdit = can(admin, "appointments.edit");
+  const canCancelVisit = can(admin, "appointments.cancel");
   const canComplete = appointment.status !== "completed" && appointment.status !== "cancelled";
   const canCancel = appointment.status !== "cancelled";
   const reminder24 = reminderFor(appointment, "24h");
-  const reminder2 = reminderFor(appointment, "2h");
+  const reminder1 = reminderFor(appointment, "1h");
   const upcoming =
     appointment.status === "scheduled" ||
     appointment.status === "confirmed" ||
     appointment.status === "rescheduled";
   const canSend24 = upcoming && reminder24?.status !== "Sent" && reminder24?.status !== "Delivered" && reminder24?.status !== "Not applicable";
-  const canSend2 = upcoming && reminder2?.status !== "Sent" && reminder2?.status !== "Delivered" && reminder2?.status !== "Not applicable";
+  const canSend1 = upcoming && reminder1?.status !== "Sent" && reminder1?.status !== "Delivered" && reminder1?.status !== "Not applicable";
+  const dryRun = [reminder24, reminder1].some((item) => item?.whatsapp_message_id?.startsWith("dry-run:"));
+  const updates = appointment.notifications || [];
+  const updateDryRun = updates.some((item) => item.whatsapp_message_id?.startsWith("dry-run:"));
 
   return (
     <div>
@@ -145,14 +177,12 @@ export function AppointmentDetailPage() {
         <h2 className="font-medium text-ink">WhatsApp reminders</h2>
         <p>Patient WhatsApp {appointment.patient_phone || "Not on file"}</p>
         <p>24-hour reminder: {reminder24?.status || "Not applicable"}</p>
-        <p>2-hour reminder: {reminder2?.status || "Not applicable"}</p>
-        {(reminder24?.error_message || reminder2?.error_message) && (
-          <p className="text-clay">
-            {reminder24?.error_message || reminder2?.error_message}
-          </p>
-        )}
+        <p>1-hour reminder: {reminder1?.status || "Not applicable"}</p>
+        {reminder24?.error_message && <p className="text-clay">24-hour reminder: {reminder24.error_message}</p>}
+        {reminder1?.error_message && <p className="text-clay">1-hour reminder: {reminder1.error_message}</p>}
+        {dryRun && <p>Recorded as a local dry run. No WhatsApp message was sent.</p>}
         <div className="flex flex-wrap gap-2 pt-1">
-          {canSend24 && (
+          {canEdit && canSend24 && (
             <button
               className="secondary"
               type="button"
@@ -163,37 +193,67 @@ export function AppointmentDetailPage() {
               {pending === "remind-24h" ? "Sending…" : "Send 24-hour reminder now"}
             </button>
           )}
-          {canSend2 && (
+          {canEdit && canSend1 && (
             <button
               className="secondary"
               type="button"
               disabled={pending !== null}
-              aria-busy={pending === "remind-2h"}
-              onClick={() => sendReminder("2h")}
+              aria-busy={pending === "remind-1h"}
+              onClick={() => sendReminder("1h")}
             >
-              {pending === "remind-2h" ? "Sending…" : "Send 2-hour reminder now"}
+              {pending === "remind-1h" ? "Sending…" : "Send 1-hour reminder now"}
             </button>
           )}
         </div>
       </section>
+      <section className="panel mt-4 space-y-2 p-5 text-sm">
+        <h2 className="font-medium text-ink">WhatsApp updates</h2>
+        {updates.length === 0 && <p>No appointment update has been recorded.</p>}
+        {updates.map((item) => (
+          <div key={item.id}>
+            <p>
+              {APPOINTMENT_NOTIFICATION_LABELS[item.event] || item.event}: {item.status}
+            </p>
+            {item.error_message && (
+              <p className="text-clay">
+                {APPOINTMENT_NOTIFICATION_LABELS[item.event] || item.event}: {item.error_message}
+              </p>
+            )}
+          </div>
+        ))}
+        {updateDryRun && <p>Recorded as a local dry run. No WhatsApp message was sent.</p>}
+      </section>
       <div className="mt-4 flex flex-wrap gap-2">
-        <button
-          className="primary"
-          type="button"
-          disabled={pending !== null}
-          onClick={() => {
-            setNotice("");
-            setEditing(true);
-          }}
-        >
-          Edit appointment
-        </button>
-        {canComplete && (
+        {canConfirm && (
+          <button
+            className="primary"
+            type="button"
+            disabled={pending !== null}
+            aria-busy={pending === "confirm"}
+            onClick={confirmAppointment}
+          >
+            {pending === "confirm" ? "Confirming…" : "Confirm appointment"}
+          </button>
+        )}
+        {canEdit && (
+          <button
+            className="secondary"
+            type="button"
+            disabled={pending !== null}
+            onClick={() => {
+              setNotice("");
+              setEditing(true);
+            }}
+          >
+            Edit appointment
+          </button>
+        )}
+        {canEdit && canComplete && (
           <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "complete"} onClick={markCompleted}>
             {pending === "complete" ? "Saving…" : "Mark completed"}
           </button>
         )}
-        {canCancel && !confirmCancel && (
+        {canCancelVisit && canCancel && !confirmCancel && (
           <button
             className="secondary"
             type="button"
@@ -207,7 +267,7 @@ export function AppointmentDetailPage() {
           </button>
         )}
       </div>
-      {confirmCancel && canCancel && (
+      {confirmCancel && canCancelVisit && canCancel && (
         <div className="panel mt-4 max-w-lg space-y-3 p-5">
           <p className="text-sm">Cancel this appointment? It will stay on the patient&apos;s record as cancelled.</p>
           <div className="flex flex-wrap gap-2">
@@ -226,9 +286,9 @@ export function AppointmentDetailPage() {
           initial={appointment}
           onClose={() => setEditing(false)}
           onSaved={(saved) => {
+            setNotice(appointmentEditNotice(appointment, saved));
             setAppointment(saved);
             setEditing(false);
-            setNotice("Appointment saved.");
           }}
         />
       )}

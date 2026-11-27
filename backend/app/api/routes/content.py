@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import require_any, require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.content import Content
@@ -35,7 +35,7 @@ def _read(row: Content) -> ContentRead:
 @router.get("", response_model=list[ContentRead])
 def get_content(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_any("chatbot.configure", "campaigns.view", "campaigns.create")),
 ) -> list[ContentRead]:
     rows = db.query(Content).order_by(Content.created_at.desc()).all()
     return [_read(row) for row in rows]
@@ -50,7 +50,7 @@ async def post_content(
     media_type: str = Form("text"),
     file: UploadFile | None = File(None),
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("chatbot.configure")),
 ) -> ContentRead:
     data = await file.read() if file is not None else None
     mime_type = file.content_type if file else None
@@ -81,7 +81,7 @@ async def post_content(
 def get_one(
     content_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_any("chatbot.configure", "campaigns.view", "campaigns.create")),
 ) -> ContentRead:
     row = db.get(Content, content_id)
     if row is None:
@@ -94,7 +94,7 @@ def patch_content(
     content_id: str,
     body: ContentUpdate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("chatbot.configure")),
 ) -> ContentRead:
     row = db.get(Content, content_id)
     if row is None:

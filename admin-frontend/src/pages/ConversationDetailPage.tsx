@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { PageHeader, StatusBadge, when } from "../components/Layout";
+import { useAuth } from "../hooks/useAuth";
+import { can } from "../lib/access";
 import { api, errorDetail } from "../services/api";
 import { ATTENTION_REASONS, type Conversation } from "../types";
 
@@ -12,12 +14,13 @@ const SENDER_LABELS: Record<string, string> = {
 };
 
 export function ConversationDetailPage() {
+  const { admin } = useAuth();
   const { id } = useParams();
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [body, setBody] = useState("");
   const [bodyError, setBodyError] = useState("");
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<null | "takeover" | "resolve" | "reply">(null);
+  const [pending, setPending] = useState<null | "takeover" | "release" | "resolve" | "reply">(null);
   const lock = useRef(false);
 
   function load() {
@@ -28,7 +31,7 @@ export function ConversationDetailPage() {
     load();
   }, [id]);
 
-  async function act(path: "takeover" | "resolve" | "reply", payload?: object) {
+  async function act(path: "takeover" | "release" | "resolve" | "reply", payload?: object) {
     if (lock.current) return false;
     lock.current = true;
     setPending(path);
@@ -67,7 +70,13 @@ export function ConversationDetailPage() {
   const reason = conversation.attention_reason
     ? ATTENTION_REASONS[conversation.attention_reason] ?? "Other"
     : "";
-  const canReply = conversation.replies_allowed !== false && conversation.service_window_open !== false;
+  const chatbotOn = conversation.ai_enabled && conversation.status !== "pending_human";
+  const latest = conversation.messages[conversation.messages.length - 1];
+  const newPatientMessage = latest?.sender === "patient" && (conversation.attention_required || !chatbotOn);
+  const canReply =
+    can(admin, "conversations.reply") &&
+    conversation.replies_allowed !== false &&
+    conversation.service_window_open !== false;
 
   return (
     <div>
@@ -80,6 +89,8 @@ export function ConversationDetailPage() {
         {" · "}
         {conversation.patient_phone}
         {reason ? ` · ${reason}` : ""}
+        {chatbotOn ? " · Chatbot on" : " · Chatbot paused"}
+        {newPatientMessage ? " · New patient message" : ""}
       </p>
       {conversation.faq_matches && conversation.faq_matches.length > 0 && (
         <ul className="mb-4 space-y-1 text-sm text-ink/70">
@@ -93,12 +104,21 @@ export function ConversationDetailPage() {
       )}
       {error && <p className="mb-4 text-clay">{error}</p>}
       <div className="mb-4 flex flex-wrap gap-2">
-        <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "takeover"} onClick={() => act("takeover")}>
-          {pending === "takeover" ? "Saving…" : "Take over"}
-        </button>
-        <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "resolve"} onClick={() => act("resolve")}>
-          {pending === "resolve" ? "Saving…" : "Mark resolved"}
-        </button>
+        {can(admin, "conversations.takeover") && (
+          <button className="secondary" type="button" disabled={pending !== null || !conversation.ai_enabled} aria-busy={pending === "takeover"} onClick={() => act("takeover")}>
+            {pending === "takeover" ? "Saving…" : "Take over"}
+          </button>
+        )}
+        {can(admin, "conversations.release") && (
+          <button className="secondary" type="button" disabled={pending !== null || chatbotOn} aria-busy={pending === "release"} onClick={() => act("release")}>
+            {pending === "release" ? "Saving…" : "Return to chatbot"}
+          </button>
+        )}
+        {can(admin, "conversations.reply") && (
+          <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "resolve"} onClick={() => act("resolve")}>
+            {pending === "resolve" ? "Saving…" : "Mark resolved"}
+          </button>
+        )}
       </div>
       <div className="panel space-y-3 p-4">
         {conversation.messages.map((message) => (
@@ -111,7 +131,7 @@ export function ConversationDetailPage() {
         ))}
         {conversation.messages.length === 0 && <p className="text-sm text-ink/60">No messages stored.</p>}
       </div>
-      <form className="mt-4 space-y-2" onSubmit={reply}>
+      {can(admin, "conversations.reply") && <form className="mt-4 space-y-2" onSubmit={reply}>
         {conversation.reply_block && (
           <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
             {conversation.reply_block.message}
@@ -138,7 +158,7 @@ export function ConversationDetailPage() {
           </button>
         </div>
         {bodyError && <p className="text-xs text-clay">{bodyError}</p>}
-      </form>
+      </form>}
     </div>
   );
 }

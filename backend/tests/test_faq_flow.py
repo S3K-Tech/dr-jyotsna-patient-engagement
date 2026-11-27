@@ -93,29 +93,23 @@ def test_unanswered_placeholder_and_inactive_faqs_are_not_exposed():
     assert tapped.parts[0].body.startswith("Hi! Welcome")
 
 
-def test_fallback_shows_categories_instead_of_every_faq():
+def test_unknown_question_is_handed_to_staff_without_a_menu():
     plan = plan_turn("I want to know something", None, APPROVED)
-    assert plan.attention is None
+    assert plan.attention is True
+    assert plan.set_status == "pending_human"
+    assert plan.attention_reason == "faq_not_found"
     assert plan.answer_intended is False
+    assert plan.auto_resolved is False
     first = plan.parts[0]
     assert first.body == UNMATCHED_TEXT
+    assert "won't guess" in first.body
+    assert "clinic team" in first.body
     assert len(plan.parts) == 1
-
-    ids = _ids(plan.parts)
-    assert not any(row_id.startswith("faq:") for row_id in ids)
-    assert "menu:rhinoplasty" in ids
-    assert "menu:ent" in ids
-    assert "action:talk" in ids
-    assert "action:other" not in ids
-    assert "More questions we can help with" not in first.body
-
-    every_title = [title for part in plan.parts for title in _titles(part)]
+    assert _ids(plan.parts) == []
+    assert "menu:rhinoplasty" not in first.body
     banned = ("Other question", "See more saved answers", "More questions", "Choose a topic")
     for phrase in banned:
-        assert phrase not in every_title
-        assert all(phrase not in part.list_button for part in plan.parts)
-    for part in plan.parts:
-        assert sum(len(section.rows) for section in part.sections) <= MAX_LIST_ROWS
+        assert phrase not in first.body
 
 
 def test_welcome_lists_seven_categories_and_not_every_question():
@@ -234,13 +228,13 @@ def test_personal_suitability_and_medication_questions_go_to_the_clinic():
 
 def test_unknown_question_shows_welcome_list_and_clinic_option():
     plan = plan_turn("what is the wifi password", None, APPROVED)
-    assert plan.attention is None
-    assert plan.set_status is None
+    assert plan.attention is True
+    assert plan.set_status == "pending_human"
+    assert plan.attention_reason == "faq_not_found"
     assert plan.answer_intended is False
     assert plan.parts[0].body == UNMATCHED_TEXT
-    ids = _ids(plan.parts)
-    assert "action:talk" in ids
-    assert "menu:rhinoplasty" in ids
+    assert plan.parts[0].kind == "text"
+    assert _ids(plan.parts) == []
 
 
 def test_faq_answer_is_stored_text_and_offers_approved_follow_ups():
@@ -464,15 +458,20 @@ def test_webhook_answers_from_faq_without_gemini(client: TestClient, auth_header
 
 
 def test_unknown_general_question_does_not_flood_needs_attention(client: TestClient, auth_header, monkeypatch):
+    """An unmatched question is one staff item, not a repeated FAQ menu."""
     _approve_answered(client, auth_header)
     sent = _record_sends(monkeypatch)
     raw = _payload("14155550030", "wamid.in.general", "I want to know something")
     assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
     assert sent[0]["body"] == UNMATCHED_TEXT
-    assert "action:talk" in _sent_ids(sent)
+    assert "action:talk" not in _sent_ids(sent)
+    assert "menu:rhinoplasty" not in _sent_ids(sent)
     body = client.get("/api/conversations/overview", headers=auth_header).json()
-    assert body["needs_attention"] == 0
-    assert body["faq_conversations"] == 1
+    assert body["needs_attention"] == 1
+    assert body["faq_conversations"] == 0
+    assert body["attention_items"][0]["reason"] == "faq_not_found"
+    assert body["attention_items"][0]["reason_label"] == "Unanswered question"
+    assert "I want to know something" in body["attention_items"][0]["last_message"]
 
 
 def test_unmatched_question_lands_in_needs_attention(client: TestClient, auth_header, monkeypatch):

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.conversation import Conversation
@@ -104,7 +104,7 @@ def _faq_matches(db: Session, conversation_id: str) -> list[FaqMatchRead]:
 @router.get("/overview", response_model=ConversationOverview)
 def get_overview(
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("conversations.view")),
 ) -> ConversationOverview:
     payload = conversation_overview(db)
     payload["attention_items"] = [AttentionItem(**item) for item in payload["attention_items"]]
@@ -118,7 +118,7 @@ def get_conversations(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("conversations.view")),
 ) -> ConversationList:
     rows, total = list_conversations(db, status, limit, offset, kind)
     return ConversationList(items=[_read(db, row, False) for row in rows], total=total)
@@ -128,7 +128,7 @@ def get_conversations(
 def get_one(
     conversation_id: str,
     db: Session = Depends(get_db),
-    _: AdminUser = Depends(get_current_user),
+    _: AdminUser = Depends(require_permission("conversations.view")),
 ) -> ConversationRead:
     conversation = get_conversation(db, conversation_id)
     if conversation is None:
@@ -141,7 +141,7 @@ def reply(
     conversation_id: str,
     body: ReplyRequest,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("conversations.reply")),
 ) -> ConversationRead:
     conversation = get_conversation(db, conversation_id)
     if conversation is None:
@@ -161,7 +161,7 @@ def reply(
 def takeover(
     conversation_id: str,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("conversations.takeover")),
 ) -> ConversationRead:
     conversation = get_conversation(db, conversation_id)
     if conversation is None:
@@ -170,11 +170,24 @@ def takeover(
     return _read(db, get_conversation(db, conversation_id), True)
 
 
+@router.post("/{conversation_id}/release", response_model=ConversationRead)
+def release(
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_permission("conversations.release")),
+) -> ConversationRead:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation was not found")
+    ConversationService().release_to_bot(db, conversation, user.id)
+    return _read(db, get_conversation(db, conversation_id), True)
+
+
 @router.post("/{conversation_id}/resolve", response_model=ConversationRead)
 def resolve(
     conversation_id: str,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(get_current_user),
+    user: AdminUser = Depends(require_permission("conversations.reply")),
 ) -> ConversationRead:
     conversation = get_conversation(db, conversation_id)
     if conversation is None:

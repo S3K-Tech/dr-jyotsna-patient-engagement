@@ -81,7 +81,7 @@ def test_opted_out_patient_manual_send_is_refused(client: TestClient, auth_heade
     manual = client.post(f"/api/appointments/{appointment_id}/reminders/24h/send", headers=auth_header)
     assert manual.status_code == 409
     assert "opted out" in manual.json()["detail"]
-    reminder_id = _make_due(appointment_id, "2h")
+    reminder_id = _make_due(appointment_id, "1h")
     with SessionLocal() as db:
         send_reminder(db, reminder_id, force=True)
     assert reminder_meta == []
@@ -95,7 +95,7 @@ def test_household_member_reminders_follow_the_phone_opt_out(
     member_id = _household_member("+919000000203", "Household Child")
     appointment_id = _appointment(client, auth_header, member_id, hours=23.5)
 
-    sent = client.post(f"/api/appointments/{appointment_id}/reminders/2h/send", headers=auth_header)
+    sent = client.post(f"/api/appointments/{appointment_id}/reminders/1h/send", headers=auth_header)
     assert sent.status_code == 200, sent.text
     assert len(reminder_meta) == 1
     params = reminder_meta[0]["template"]["components"][0]["parameters"]

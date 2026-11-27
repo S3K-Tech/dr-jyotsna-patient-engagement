@@ -2,8 +2,10 @@ from enum import StrEnum
 
 
 class AdminRole(StrEnum):
-    admin = "admin"
-    staff = "staff"
+    """The only accounts this clinic uses. Older rows may still say admin or staff until migrated."""
+
+    doctor = "doctor"
+    receptionist = "receptionist"
 
 
 class PatientStatus(StrEnum):
@@ -117,6 +119,12 @@ class DeliveryStatus(StrEnum):
     delivered = "delivered"
     read = "read"
     failed = "failed"
+    # Claimed for delivery, or accepted by Meta without a stored message id.
+    # Neither state is safe to send again.
+    sending = "sending"
+    uncertain = "uncertain"
+    # Left out before any message was sent. Not a delivery failure.
+    skipped = "skipped"
 
 
 class MessageDirection(StrEnum):
@@ -200,10 +208,14 @@ class AppointmentStatus(StrEnum):
 
 
 class ReminderWindow(StrEnum):
-    """How far before the visit the WhatsApp utility reminder is due."""
+    """How far before the visit the WhatsApp utility reminder is due.
+
+    Older rows may still store ``2h``. That window is no longer scheduled;
+    unsent ``2h`` rows are moved to ``1h`` when reminders are refreshed.
+    """
 
     hours_24 = "24h"
-    hours_2 = "2h"
+    hours_1 = "1h"
 
 
 class ConsultationSource(StrEnum):
@@ -225,7 +237,10 @@ class ConsultationStatus(StrEnum):
 
 
 class ReminderStatus(StrEnum):
-    """Local reminder lifecycle. Delivery detail after send comes from Message.status."""
+    """Local reminder lifecycle. Delivery detail after send comes from Message.status.
+
+    Appointment lifecycle notices use the same values. They are not reminder windows.
+    """
 
     scheduled = "scheduled"
     sent = "sent"
@@ -234,8 +249,32 @@ class ReminderStatus(StrEnum):
     suppressed = "suppressed"
 
 
+class LifecycleEvent(StrEnum):
+    """WhatsApp notice for one appointment change. Not a reminder and not a campaign."""
+
+    booked = "booked"
+    confirmed = "confirmed"
+    rescheduled = "rescheduled"
+    cancelled = "cancelled"
+
+
+class FeedbackRequestStatus(StrEnum):
+    """One post-visit feedback request. Delivery detail after send lives on Message."""
+
+    scheduled = "scheduled"
+    sending = "sending"
+    sent = "sent"
+    awaiting_comment = "awaiting_comment"
+    submitted = "submitted"
+    failed = "failed"
+    not_applicable = "not_applicable"
+    suppressed = "suppressed"
+
+
 STATUS_RANK = {
     DeliveryStatus.pending: 0,
+    DeliveryStatus.sending: 0,
+    DeliveryStatus.uncertain: 0,
     DeliveryStatus.sent: 1,
     DeliveryStatus.delivered: 2,
     DeliveryStatus.read: 3,

@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -42,8 +43,62 @@ class AdminRead(BaseModel):
     email: str
     full_name: str
     role: str
+    is_active: bool = True
+    permissions: list[str] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class StaffCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    full_name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=10, max_length=200)
+    permissions: list[str] | None = None
+    is_active: bool = True
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return _email(value)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Enter the receptionist's name")
+        return cleaned
+
+
+class StaffUpdate(BaseModel):
+    email: str | None = Field(default=None, min_length=3, max_length=255)
+    full_name: str | None = Field(default=None, max_length=255)
+    password: str | None = Field(default=None, min_length=10, max_length=200)
+    permissions: list[str] | None = None
+    is_active: bool | None = None
+    role: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _email(value)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Enter the receptionist's name")
+        return cleaned
+
+
+class StaffList(BaseModel):
+    items: list[AdminRead]
+    total: int
 
 
 class OptInRead(BaseModel):
@@ -432,6 +487,30 @@ class TemplateRead(BaseModel):
         return data
 
 
+class AudienceFiltersIn(BaseModel):
+    search: str = ""
+    opted_in_only: bool = True
+    active_only: bool = True
+    segment: str | None = None
+    registered_from: date | None = None
+    registered_to: date | None = None
+    last_visit_from: date | None = None
+    last_visit_to: date | None = None
+    appointment: Literal["upcoming", "none"] | None = None
+
+
+class AudienceSpecIn(BaseModel):
+    mode: Literal["manual", "matching"]
+    patient_ids: list[str] = Field(default_factory=list)
+    excluded_patient_ids: list[str] = Field(default_factory=list)
+    filters: AudienceFiltersIn = Field(default_factory=AudienceFiltersIn)
+
+
+class AudiencePreviewRequest(AudienceSpecIn):
+    limit: int = Field(default=25, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+
+
 class CampaignCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     campaign_type: CampaignType = CampaignType.educational
@@ -440,6 +519,7 @@ class CampaignCreate(BaseModel):
     whatsapp_template_id: str
     audience_type: AudienceType = AudienceType.all_opted_in
     patient_ids: list[str] | None = None
+    audience: AudienceSpecIn | None = None
 
 
 class CampaignSchedule(BaseModel):
@@ -471,6 +551,8 @@ class CampaignDetail(CampaignRead):
     delivered: int = 0
     read: int = 0
     failed: int = 0
+    pending: int = 0
+    excluded: int = 0
     replies: int = 0
     delivery_rate: float | None = None
     read_rate: float | None = None
@@ -536,6 +618,7 @@ class AttentionItem(BaseModel):
     last_message: str
     last_message_at: datetime | None
     status: str
+    ai_enabled: bool = True
 
 
 class ConversationOverview(BaseModel):
@@ -654,6 +737,15 @@ class AppointmentReminderRead(BaseModel):
     whatsapp_message_id: str | None = None
 
 
+class AppointmentNotificationRead(BaseModel):
+    id: str
+    event: str
+    status: str
+    sent_at: datetime | None = None
+    error_message: str | None = None
+    whatsapp_message_id: str | None = None
+
+
 class AppointmentRead(BaseModel):
     id: str
     patient_id: str
@@ -668,6 +760,7 @@ class AppointmentRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     reminders: list[AppointmentReminderRead] = []
+    notifications: list[AppointmentNotificationRead] = []
 
 
 class AppointmentList(BaseModel):
@@ -806,3 +899,46 @@ class ConsultationRequestRead(BaseModel):
 class ConsultationRequestList(BaseModel):
     items: list[ConsultationRequestRead]
     total: int
+
+
+class ConsultationPatientCreate(BaseModel):
+    """Create or reuse a chart for one request. Consent is never granted by this call."""
+
+    confirm_shared_phone: bool = False
+
+
+class FeedbackSubmit(BaseModel):
+    rating: Any = None
+    comments: str | None = None
+
+
+class FeedbackSummaryRead(BaseModel):
+    total_responses: int
+    average_rating: float | None
+    distribution: dict[str, int]
+    unanswered: int
+
+
+class FeedbackRead(BaseModel):
+    id: str
+    appointment_id: str
+    patient_id: str
+    patient_name: str
+    patient_phone: str
+    appointment_type: str
+    appointment_start: datetime
+    rating: int | None
+    comments: str | None
+    request_status: str
+    delivery_status: str
+    sent_at: datetime | None
+    submitted_at: datetime | None
+    scheduled_for: datetime
+    error_message: str | None
+    created_at: datetime
+
+
+class FeedbackList(BaseModel):
+    items: list[FeedbackRead]
+    total: int
+    summary: FeedbackSummaryRead

@@ -63,6 +63,25 @@ const STATUS_VALUES = new Set<string>(CONSULTATION_STATUSES.map(([value]) => val
 const SOURCE_VALUES = new Set<string>(CONSULTATION_SOURCES.map(([value]) => value));
 const SERVICE_VALUES = new Set<string>(APPOINTMENT_TYPES.map(([value]) => value));
 
+/** Forward moves only. Booking may also set scheduled from new or contacted. */
+export const STATUS_TRANSITIONS: Record<ConsultationStatus, readonly ConsultationStatus[]> = {
+  new: ["contacted", "scheduled", "declined", "withdrawn"],
+  contacted: ["scheduled", "declined", "withdrawn"],
+  scheduled: ["declined", "withdrawn"],
+  declined: ["withdrawn"],
+  withdrawn: [],
+};
+
+export type RequestListFilter = ConsultationStatus | "all" | "closed";
+
+export type ConsultationDetailDraft = {
+  name: string;
+  phone_number: string;
+  concern: string;
+  preferred_timing: string;
+  source: ConsultationSource;
+};
+
 export function consultationStatusLabel(value: string) {
   return CONSULTATION_STATUSES.find(([status]) => status === value)?.[1] ?? value.replaceAll("_", " ");
 }
@@ -124,4 +143,67 @@ export function statusChangeBody(status: string): { status: ConsultationStatus }
     throw new Error("Choose a valid request status.");
   }
   return { status: status as ConsultationStatus };
+}
+
+export function canChangeStatus(from: string, to: string): boolean {
+  if (from === to) return true;
+  const allowed = STATUS_TRANSITIONS[from as ConsultationStatus];
+  return Boolean(allowed?.includes(to as ConsultationStatus));
+}
+
+export function canBookRequest(request: {
+  patient_id: string | null;
+  appointment_id: string | null;
+  status: string;
+}): boolean {
+  return Boolean(request.patient_id) && !request.appointment_id && canChangeStatus(request.status, "scheduled");
+}
+
+export function detailDraftFromRequest(request: ConsultationRequest): ConsultationDetailDraft {
+  const source = SOURCE_VALUES.has(request.source) ? (request.source as ConsultationSource) : "staff";
+  return {
+    name: request.name,
+    phone_number: request.phone_number,
+    concern: request.concern,
+    preferred_timing: request.preferred_timing,
+    source,
+  };
+}
+
+export function validateDetailDraft(draft: ConsultationDetailDraft): string {
+  if (!draft.name.trim()) return "Enter the person's name.";
+  if (!draft.phone_number.trim()) return "Enter a phone number.";
+  if (!draft.concern.trim()) return "Describe the concern or requested service.";
+  if (draft.preferred_timing.trim().length > 255) return "Preferred timing is too long.";
+  if (!SOURCE_VALUES.has(draft.source)) return "Choose where this request was recorded.";
+  return "";
+}
+
+export function detailSaveBody(draft: ConsultationDetailDraft) {
+  return {
+    name: draft.name.trim(),
+    phone_number: draft.phone_number.trim(),
+    concern: draft.concern.trim(),
+    preferred_timing: draft.preferred_timing.trim(),
+    source: draft.source,
+  };
+}
+
+/** Server filters only. Closed is declined and withdrawn together; new is the uncontacted queue. */
+export function consultationListParams(input: {
+  filter: RequestListFilter;
+  search: string;
+  createdOn: string;
+  limit: number;
+  offset: number;
+}): URLSearchParams {
+  const params = new URLSearchParams();
+  params.set("limit", String(input.limit));
+  params.set("offset", String(input.offset));
+  if (input.filter === "closed") params.set("view", "closed");
+  else if (input.filter !== "all") params.set("status", input.filter);
+  const search = input.search.trim();
+  if (search) params.set("search", search);
+  if (input.createdOn) params.set("created_on", input.createdOn);
+  return params;
 }

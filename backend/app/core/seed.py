@@ -149,7 +149,7 @@ def _seed_admin(db: Session, email: str, password: str, full_name: str) -> None:
             email=email.lower(),
             full_name=full_name,
             password_hash=hash_password(password),
-            role=AdminRole.admin.value,
+            role=AdminRole.doctor.value,
             is_active=True,
         )
     )

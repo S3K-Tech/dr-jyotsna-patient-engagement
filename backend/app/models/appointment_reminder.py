@@ -12,7 +12,8 @@ class AppointmentReminder(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """One WhatsApp utility reminder window for a single appointment.
 
     Duplicate protection is the unique (appointment_id, window) pair plus
-    Message.idempotency_key = appointment:{id}:reminder:{window}.
+    Message.idempotency_key, which includes the window and the due time.
+    Rescheduling updates these same rows instead of inserting another pair.
     """
 
     __tablename__ = "appointment_reminders"

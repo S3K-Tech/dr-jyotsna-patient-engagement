@@ -3,6 +3,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { LoadingRow, PageHeader } from "../components/Layout";
 import { PatientFiltersPopover } from "../components/PatientFiltersPopover";
 import { useAuth } from "../hooks/useAuth";
+import { can, isDoctor } from "../lib/access";
 import {
   createPatientPayload,
   DUPLICATE_PATIENT_MESSAGE,
@@ -89,8 +90,10 @@ export function PatientsPage() {
         title="Patients"
         action={
           <div className="flex gap-2">
-            {admin?.role === "admin" && <Link className="secondary" to="/patients/import">Import patients</Link>}
-            <button className="primary" onClick={() => { setNotice(""); setOpen(true); }} type="button">Add patient</button>
+            {isDoctor(admin) && <Link className="secondary" to="/patients/import">Import patients</Link>}
+            {can(admin, "patients.create") && (
+              <button className="primary" onClick={() => { setNotice(""); setOpen(true); }} type="button">Add patient</button>
+            )}
           </div>
         }
       />

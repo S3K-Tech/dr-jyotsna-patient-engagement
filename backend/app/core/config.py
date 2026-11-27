@@ -60,6 +60,10 @@ class Settings(BaseSettings):
 
     campaign_worker_enabled: bool = True
     campaign_poll_seconds: int = 15
+    # Optional estimate only. Empty means the campaign UI shows that pricing is not configured.
+    # These values are never used to bill anyone or to call WhatsApp.
+    whatsapp_campaign_unit_price: str = ""
+    whatsapp_campaign_currency: str = ""
     campaign_reply_window_hours: int = 168
     default_country_code: str = "91"
     # Consent columns stay out of patient imports until a verified consent source is mapped to patients.
@@ -68,7 +72,36 @@ class Settings(BaseSettings):
     # Approved Meta UTILITY template for appointment reminders (not campaigns).
     whatsapp_appointment_reminder_template_name: str = ""
     whatsapp_appointment_reminder_template_language: str = "en"
+    # live contacts Meta. dry_run records the reminder and does not. Empty follows
+    # the environment: production sends, every other environment is a dry run.
+    whatsapp_reminder_delivery: str = ""
+    # Approved Meta UTILITY templates for appointment lifecycle notices.
+    # Empty means the notice is recorded as failed and WhatsApp is not contacted.
+    # This app does not create or submit these templates.
+    whatsapp_appointment_booked_template_name: str = ""
+    whatsapp_appointment_confirmed_template_name: str = ""
+    whatsapp_appointment_rescheduled_template_name: str = ""
+    whatsapp_appointment_cancelled_template_name: str = ""
+    whatsapp_appointment_lifecycle_template_language: str = "en"
+    # live contacts Meta. Any other value, including empty, records a dry run.
+    # Unlike reminders, production does not send these until this is set to live.
+    whatsapp_lifecycle_delivery: str = ""
+    # Approved Meta UTILITY template for a post-visit feedback request.
+    # Empty, missing, or unapproved means the request is recorded as failed
+    # and WhatsApp is not contacted. This app does not create or submit templates.
+    # Body: {{1}} patient first name, or no variables.
+    # Buttons: one URL button whose only variable is {{1}}, the private feedback token.
+    whatsapp_appointment_feedback_template_name: str = ""
+    whatsapp_appointment_feedback_template_language: str = "en"
+    # live contacts Meta. Any other value, including empty, records a dry run.
+    whatsapp_feedback_delivery: str = ""
+    # Hours after the visit is marked completed before the request can send.
+    whatsapp_feedback_delay_hours: float = Field(default=2, ge=0, le=168)
+    # How long the private feedback link works after the request is sent.
+    feedback_link_valid_hours: int = Field(default=168, ge=1, le=24 * 90)
     clinic_display_name: str = "Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center"
+    clinic_contact_phone: str = ""
+    clinic_visit_instructions: str = ""
 
     @field_validator("database_url", mode="before")
     @classmethod
@@ -83,6 +116,20 @@ class Settings(BaseSettings):
                 value = "postgresql+psycopg2://" + value[len("postgresql://"):]
         return value
 
+    @field_validator("whatsapp_feedback_delay_hours", mode="before")
+    @classmethod
+    def _blank_feedback_delay(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 2
+        return value
+
+    @field_validator("feedback_link_valid_hours", mode="before")
+    @classmethod
+    def _blank_feedback_link_hours(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 168
+        return value
+
     @field_validator("whatsapp_api_version")
     @classmethod
     def version_has_prefix(cls, value: str) -> str:
@@ -94,6 +141,25 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def reminder_dry_run(self) -> bool:
+        mode = self.whatsapp_reminder_delivery.strip().lower().replace("-", "_")
+        if mode in {"live", "send"}:
+            return False
+        if mode in {"dry_run", "mock"}:
+            return True
+        return self.environment.strip().lower() not in {"production", "prod"}
+
+    @property
+    def lifecycle_dry_run(self) -> bool:
+        mode = self.whatsapp_lifecycle_delivery.strip().lower().replace("-", "_")
+        return mode not in {"live", "send"}
+
+    @property
+    def feedback_dry_run(self) -> bool:
+        mode = self.whatsapp_feedback_delivery.strip().lower().replace("-", "_")
+        return mode not in {"live", "send"}
 
     @property
     def whatsapp_configured(self) -> bool:

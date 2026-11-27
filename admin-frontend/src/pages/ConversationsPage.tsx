@@ -103,6 +103,8 @@ export function ConversationsPage() {
                   message={item.last_message}
                   reason={item.reason_label}
                   at={item.last_message_at}
+                  chatbotOn={item.ai_enabled !== false && item.status !== "pending_human"}
+                  unanswered={item.reason === "faq_not_found"}
                 />
               ))}
               {overview && overview.attention_items.length === 0 && <Empty text={active.empty} />}
@@ -119,6 +121,8 @@ export function ConversationsPage() {
                   message={conversation.last_patient_message}
                   reason={conversation.attention_reason ? ATTENTION_REASONS[conversation.attention_reason] ?? "Other" : ""}
                   at={conversation.last_message_at}
+                  chatbotOn={conversation.ai_enabled && conversation.status !== "pending_human"}
+                  unanswered={conversation.attention_reason === "faq_not_found"}
                 />
               ))}
               {lists[tab]?.length === 0 && <Empty text={active.empty} />}
@@ -139,6 +143,8 @@ function Row({
   message,
   reason,
   at,
+  chatbotOn,
+  unanswered,
 }: {
   id: string;
   name: string;
@@ -147,6 +153,8 @@ function Row({
   message: string;
   reason: string;
   at: string | null;
+  chatbotOn: boolean;
+  unanswered: boolean;
 }) {
   return (
     <article className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
@@ -155,6 +163,8 @@ function Row({
           <p className="font-medium">{name}</p>
           <span className="text-sm text-ink/60">{phone}</span>
           <StatusBadge value={status} />
+          <span className="text-xs text-ink/60">{chatbotOn ? "Chatbot on" : "Chatbot paused"}</span>
+          {unanswered && <span className="text-xs text-clay">Unanswered question</span>}
         </div>
         <p className="mt-2 text-sm text-ink/80">“{message || "No message text"}”</p>
         {reason && <p className="mt-1 text-sm text-clay">{reason}</p>}

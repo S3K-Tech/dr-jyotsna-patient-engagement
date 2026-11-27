@@ -1,15 +1,23 @@
 """Consultation requests the clinic reviews before anyone books a visit.
 
 Creating or updating a request does not send WhatsApp, create an appointment,
-or arm a reminder. Those stay on the appointment services.
+or arm a reminder. Booking uses the appointment service, which links the visit
+and marks the request scheduled in the same transaction.
 
 A WhatsApp booking intent reuses one open request per conversation. Open means
 the clinic has not finished with it (`new` or `contacted`). A request that is
 `scheduled`, `declined`, or `withdrawn` is finished, so a later booking message
 starts a new request. Marking a request scheduled does not create an appointment.
+
+Status moves forward: new may become contacted, scheduled, declined, or
+withdrawn; contacted may become scheduled, declined, or withdrawn; scheduled
+may become declined or withdrawn; declined may become withdrawn. Withdrawn
+stays withdrawn. The same status may be saved again.
 """
 
 import re
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -21,8 +29,10 @@ from app.models.conversation import Conversation
 from app.models.enums import AppointmentType, ConsultationSource, ConsultationStatus
 from app.models.patient import Patient
 from app.services.audit import write_audit
-from app.services.patients.patient_service import get_patient_by_phone
+from app.services.patients.patient_service import PatientError, create_patient, get_patient_by_phone
 from app.services.whatsapp.phone import normalize_phone
+
+CLINIC_TZ = ZoneInfo("Asia/Kolkata")
 
 
 class ConsultationError(Exception):
@@ -41,6 +51,39 @@ CLOSED_REQUEST_STATUSES = frozenset(
         ConsultationStatus.withdrawn.value,
     }
 )
+# A closed enquiry is not booked again. Scheduled may still receive its visit.
+UNBOOKABLE_REQUEST_STATUSES = frozenset(
+    {ConsultationStatus.declined.value, ConsultationStatus.withdrawn.value}
+)
+STATUS_TRANSITIONS = {
+    ConsultationStatus.new.value: frozenset(
+        {
+            ConsultationStatus.contacted.value,
+            ConsultationStatus.scheduled.value,
+            ConsultationStatus.declined.value,
+            ConsultationStatus.withdrawn.value,
+        }
+    ),
+    ConsultationStatus.contacted.value: frozenset(
+        {
+            ConsultationStatus.scheduled.value,
+            ConsultationStatus.declined.value,
+            ConsultationStatus.withdrawn.value,
+        }
+    ),
+    ConsultationStatus.scheduled.value: frozenset(
+        {ConsultationStatus.declined.value, ConsultationStatus.withdrawn.value}
+    ),
+    ConsultationStatus.declined.value: frozenset({ConsultationStatus.withdrawn.value}),
+    ConsultationStatus.withdrawn.value: frozenset(),
+}
+REQUEST_VIEWS = {
+    "new": frozenset({ConsultationStatus.new.value}),
+    "uncontacted": frozenset({ConsultationStatus.new.value}),
+    "open": OPEN_REQUEST_STATUSES,
+    "scheduled": frozenset({ConsultationStatus.scheduled.value}),
+    "closed": frozenset({ConsultationStatus.declined.value, ConsultationStatus.withdrawn.value}),
+}
 
 _TIMING_TOKEN = re.compile(
     r"\b(?:today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
@@ -220,12 +263,25 @@ def list_consultation_requests(
     source: str | None = None,
     patient_id: str | None = None,
     search: str | None = None,
+    view: str | None = None,
+    created_on: date | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[ConsultationRequest], int]:
     query = db.query(ConsultationRequest)
     if status:
         query = query.filter(ConsultationRequest.status == _status(status))
+    if view:
+        allowed = REQUEST_VIEWS.get(view)
+        if allowed is None:
+            raise ConsultationError("Choose a valid request view.")
+        query = query.filter(ConsultationRequest.status.in_(tuple(allowed)))
+    if created_on is not None:
+        start = datetime.combine(created_on, time.min, tzinfo=CLINIC_TZ)
+        query = query.filter(
+            ConsultationRequest.created_at >= start,
+            ConsultationRequest.created_at < start + timedelta(days=1),
+        )
     if source:
         query = query.filter(ConsultationRequest.source == _source(source))
     if patient_id:
@@ -253,6 +309,55 @@ def get_consultation_request(db: Session, request_id: str) -> ConsultationReques
     return db.get(ConsultationRequest, request_id)
 
 
+def can_change_status(current: str, proposed: str) -> bool:
+    if current == proposed:
+        return True
+    return proposed in STATUS_TRANSITIONS.get(current, frozenset())
+
+
+def create_patient_from_request(
+    db: Session,
+    row: ConsultationRequest,
+    actor_id: str | None,
+    *,
+    confirm_shared_phone: bool = False,
+) -> ConsultationRequest:
+    """Link this request to a chart. Reuses patient creation and its duplicate rules.
+
+    An existing chart with the same name and phone is linked. A different person
+    on that phone is created only after confirm_shared_phone. Consent is not
+    granted here. The request row itself is kept.
+    """
+    current = _reload(db, row.id)
+    if current.patient_id:
+        return current
+
+    try:
+        patient = create_patient(
+            db,
+            name=current.name,
+            phone_number=current.phone_number,
+            email=current.email,
+            segment_slugs=[],
+            opt_in=False,
+            consent_source=None,
+            actor_id=actor_id,
+            confirm_shared_phone=confirm_shared_phone,
+        )
+        patient_id = patient.id
+    except PatientError as exc:
+        if exc.code != "duplicate_patient" or not exc.extra.get("patient_id"):
+            raise
+        patient_id = str(exc.extra["patient_id"])
+
+    current = _reload(db, row.id)
+    if current.patient_id:
+        if current.patient_id != patient_id:
+            raise ConsultationError("This request is already linked to a patient.", 409)
+        return current
+    return update_consultation_request(db, current, {"patient_id": patient_id}, actor_id)
+
+
 def update_consultation_request(
     db: Session,
     row: ConsultationRequest,
@@ -262,9 +367,18 @@ def update_consultation_request(
     if not changes:
         return row
 
+    if "appointment_id" in changes and row.appointment_id and changes["appointment_id"] != row.appointment_id:
+        raise ConsultationError("That consultation request is already linked to an appointment.", 409)
+
+    linking_patient = "patient_id" in changes and bool(changes.get("patient_id"))
     patient_id = row.patient_id if "patient_id" not in changes else changes["patient_id"]
-    name = row.name if "name" not in changes else changes["name"]
-    phone_number = row.phone_number if "phone_number" not in changes else changes["phone_number"]
+    # Linking a chart adopts that chart's name and phone unless this save also edits them.
+    name = None if linking_patient and "name" not in changes else (row.name if "name" not in changes else changes["name"])
+    phone_number = (
+        None
+        if linking_patient and "phone_number" not in changes
+        else (row.phone_number if "phone_number" not in changes else changes["phone_number"])
+    )
     email = row.email if "email" not in changes else changes["email"]
     conversation_id = row.conversation_id if "conversation_id" not in changes else changes["conversation_id"]
     appointment_id = row.appointment_id if "appointment_id" not in changes else changes["appointment_id"]
@@ -296,7 +410,10 @@ def update_consultation_request(
     if "source" in changes and changes["source"] is not None:
         row.source = _source(_enum_text(changes["source"]))
     if "status" in changes and changes["status"] is not None:
-        row.status = _status(_enum_text(changes["status"]))
+        proposed = _status(_enum_text(changes["status"]))
+        if not can_change_status(row.status, proposed):
+            raise ConsultationError("That status change is not allowed.", 409)
+        row.status = proposed
     if "notes" in changes and changes["notes"] is not None:
         row.notes = _notes(changes["notes"])
     row.updated_at = utcnow()

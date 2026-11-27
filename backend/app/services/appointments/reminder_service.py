@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import timedelta
+import threading
+from datetime import datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
@@ -32,14 +33,18 @@ from app.services.appointments.appointment_service import UPCOMING_STATUSES, _as
 from app.services.appointments.reminder_template import build_reminder_components, render_reminder_body
 from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason
-from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
+from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
 
 logger = logging.getLogger(__name__)
 
 REMINDER_OFFSETS = {
     ReminderWindow.hours_24.value: timedelta(hours=24),
-    ReminderWindow.hours_2.value: timedelta(hours=2),
+    ReminderWindow.hours_1.value: timedelta(hours=1),
 }
+# Unsent rows from the previous short window are moved onto the 1-hour reminder.
+LEGACY_SHORT_WINDOW = "2h"
+_LOCAL_LOCKS: dict[str, threading.Lock] = {}
+_LOCAL_LOCKS_GUARD = threading.Lock()
 
 TERMINAL_APPOINTMENT_STATUSES = {
     "cancelled",
@@ -67,12 +72,20 @@ def ensure_reminders(
     *,
     start_changed: bool = False,
 ) -> list[AppointmentReminder]:
-    """Create or refresh unsent reminder rows for an appointment.
+    """Create or refresh the 24-hour and 1-hour rows for an appointment.
 
     A window whose due time is already past when first armed (or after the visit
     time moves) becomes ``not_applicable``. Rows already ``scheduled`` and due
     stay armed so the worker can send them.
+
+    A window already sent for this start time is left alone. If the visit moves
+    and that window is still open for the new start, the same row is armed again
+    for the new due time. The previous WhatsApp message stays in history, and the
+    idempotency key includes the due time so the new send is not treated as a
+    duplicate of the old one. A window that has already closed for the new start
+    is not sent again.
     """
+    _adopt_legacy_short_window(db, appointment)
     start = _as_utc(appointment.start_time)
     now = utcnow()
     rows: list[AppointmentReminder] = []
@@ -86,21 +99,34 @@ def ensure_reminders(
             .one_or_none()
         )
         created = row is None
+        new_due = start - offset
         if row is None:
             row = AppointmentReminder(
                 appointment_id=appointment.id,
                 window=window,
-                scheduled_for=start - offset,
+                scheduled_for=new_due,
                 status=ReminderStatus.scheduled.value,
             )
             db.add(row)
             db.flush()
         rows.append(row)
 
-        if _already_sent(db, row):
+        if _sent_for_this_start(db, row, start, offset):
             continue
 
-        row.scheduled_for = start - offset
+        if _already_sent(db, row) and not start_changed:
+            continue
+
+        if _already_sent(db, row) and start_changed:
+            if _visit_still_open(appointment, start, now) and new_due > now:
+                _rearm(row, new_due)
+            else:
+                row.scheduled_for = new_due
+                row.status = ReminderStatus.not_applicable.value
+                row.error_message = None
+            continue
+
+        row.scheduled_for = new_due
         due = _as_utc(row.scheduled_for)
 
         if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now:
@@ -132,6 +158,64 @@ def ensure_reminders(
     return rows
 
 
+def _visit_still_open(appointment: Appointment, start: datetime, now: datetime) -> bool:
+    return appointment.status not in TERMINAL_APPOINTMENT_STATUSES and start > now
+
+
+def _sent_for_this_start(db: Session, row: AppointmentReminder, start: datetime, offset: timedelta) -> bool:
+    if not _already_sent(db, row):
+        return False
+    covered = _as_utc(row.scheduled_for) + offset
+    return abs((covered - start).total_seconds()) < 2
+
+
+def _rearm(row: AppointmentReminder, new_due: datetime) -> None:
+    """Point this window at a new visit time without dropping the old message row."""
+    row.scheduled_for = new_due
+    row.status = ReminderStatus.scheduled.value
+    row.message_id = None
+    row.sent_at = None
+    row.error_message = None
+
+
+def _adopt_legacy_short_window(db: Session, appointment: Appointment) -> None:
+    """Retire an unsent 2-hour row so it cannot fire after the window change."""
+    legacy = (
+        db.query(AppointmentReminder)
+        .filter(
+            AppointmentReminder.appointment_id == appointment.id,
+            AppointmentReminder.window == LEGACY_SHORT_WINDOW,
+        )
+        .one_or_none()
+    )
+    if legacy is None or _already_sent(db, legacy):
+        return
+    current = (
+        db.query(AppointmentReminder)
+        .filter(
+            AppointmentReminder.appointment_id == appointment.id,
+            AppointmentReminder.window == ReminderWindow.hours_1.value,
+        )
+        .one_or_none()
+    )
+    if current is not None:
+        legacy.status = ReminderStatus.not_applicable.value
+        legacy.error_message = None
+        db.flush()
+        return
+    start = _as_utc(appointment.start_time)
+    now = utcnow()
+    due = start - REMINDER_OFFSETS[ReminderWindow.hours_1.value]
+    legacy.window = ReminderWindow.hours_1.value
+    legacy.scheduled_for = due
+    if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now or due <= now:
+        legacy.status = ReminderStatus.not_applicable.value
+    else:
+        legacy.status = ReminderStatus.scheduled.value
+    legacy.error_message = None
+    db.flush()
+
+
 def _already_sent(db: Session, row: AppointmentReminder) -> bool:
     if row.status != ReminderStatus.sent.value or not row.message_id:
         return False
@@ -145,13 +229,17 @@ def mark_reminders_not_applicable(db: Session, appointment_id: str) -> None:
         .filter(
             AppointmentReminder.appointment_id == appointment_id,
             AppointmentReminder.status.in_(
-                (ReminderStatus.scheduled.value, ReminderStatus.failed.value)
+                (
+                    ReminderStatus.scheduled.value,
+                    ReminderStatus.failed.value,
+                    ReminderStatus.suppressed.value,
+                )
             ),
         )
         .all()
     )
     for row in rows:
-        if row.message_id:
+        if _already_sent(db, row):
             continue
         row.status = ReminderStatus.not_applicable.value
         row.error_message = None
@@ -215,6 +303,7 @@ def process_due_reminders() -> None:
                 .join(Appointment, Appointment.id == AppointmentReminder.appointment_id)
                 .filter(
                     AppointmentReminder.status == ReminderStatus.scheduled.value,
+                    AppointmentReminder.window.in_(tuple(REMINDER_OFFSETS)),
                     AppointmentReminder.scheduled_for <= now,
                     Appointment.start_time > now,
                     Appointment.status.in_(tuple(UPCOMING_STATUSES)),
@@ -251,8 +340,15 @@ def send_reminder(
     whatsapp: MetaWhatsAppService | None = None,
 ) -> AppointmentReminder:
     settings = settings or get_settings()
+    local_lock = _local_lock_for(reminder_id)
+    if not local_lock.acquire(blocking=False):
+        reminder = db.get(AppointmentReminder, reminder_id)
+        if reminder is None:
+            raise ReminderError("That reminder was not found.", 404)
+        return reminder
     lock_key = _lock_key(reminder_id)
     if not _try_lock(db, lock_key):
+        local_lock.release()
         reminder = db.get(AppointmentReminder, reminder_id)
         if reminder is None:
             raise ReminderError("That reminder was not found.", 404)
@@ -327,8 +423,16 @@ def send_reminder(
             )
             return reminder
 
-        key = idempotency_key(appointment.id, reminder.window)
+        if _reminder_no_longer_due(db, reminder, appointment, force=force):
+            return reminder
+
+        key = idempotency_key(appointment.id, reminder.window, reminder.scheduled_for)
         existing = db.query(Message).filter(Message.idempotency_key == key).one_or_none()
+        if existing is None and reminder.message_id:
+            linked = db.get(Message, reminder.message_id)
+            legacy_key = f"appointment:{appointment.id}:reminder:{reminder.window}"
+            if linked is not None and linked.idempotency_key == legacy_key:
+                existing = linked
         if existing and existing.whatsapp_message_id:
             reminder.message_id = existing.id
             reminder.status = ReminderStatus.sent.value
@@ -347,7 +451,6 @@ def send_reminder(
             db.commit()
             return reminder
 
-        client = whatsapp or MetaWhatsAppService(settings)
         body_text = render_reminder_body(
             template,
             patient=patient,
@@ -369,19 +472,33 @@ def send_reminder(
             reminder.message_id = existing.id
             db.commit()
 
+        # Cancel or reschedule may have committed after the message row was reserved.
+        if _reminder_no_longer_due(db, reminder, appointment, force=force):
+            return reminder
+
         try:
-            components = build_reminder_components(
-                template,
-                patient=patient,
-                appointment=appointment,
-                clinic_name=settings.clinic_display_name,
-            )
-            sent = client.send_template(
-                to_e164=patient.phone_number,
-                template_name=template.name,
-                language_code=template.language,
-                components=components or None,
-            )
+            if settings.reminder_dry_run:
+                stamp = _as_utc(reminder.scheduled_for).strftime("%Y%m%dT%H%M%SZ")
+                sent = SentMessage(whatsapp_message_id=f"dry-run:{reminder.id}:{stamp}")
+                logger.info(
+                    "Appointment reminder %s (%s) recorded as a dry run. WhatsApp was not contacted.",
+                    reminder.id,
+                    reminder.window,
+                )
+            else:
+                client = whatsapp or MetaWhatsAppService(settings)
+                components = build_reminder_components(
+                    template,
+                    patient=patient,
+                    appointment=appointment,
+                    clinic_name=settings.clinic_display_name,
+                )
+                sent = client.send_template(
+                    to_e164=patient.phone_number,
+                    template_name=template.name,
+                    language_code=template.language,
+                    components=components or None,
+                )
         except MetaAPIError as exc:
             existing.error_message = str(exc)[:500]
             if exc.ambiguous:
@@ -410,6 +527,7 @@ def send_reminder(
         return reminder
     finally:
         _unlock(db, lock_key)
+        local_lock.release()
 
 
 def send_reminder_now(
@@ -421,7 +539,7 @@ def send_reminder_now(
     whatsapp: MetaWhatsAppService | None = None,
 ) -> AppointmentReminder:
     if window not in REMINDER_OFFSETS:
-        raise ReminderError("Choose a 24h or 2h reminder.")
+        raise ReminderError("Choose a 24h or 1h reminder.")
     ensure_reminders(db, appointment)
     db.commit()
     reminder = (
@@ -452,8 +570,49 @@ def send_reminder_now(
     return send_reminder(db, reminder.id, force=True, settings=settings, whatsapp=whatsapp)
 
 
-def idempotency_key(appointment_id: str, window: str) -> str:
-    return f"appointment:{appointment_id}:reminder:{window}"
+def idempotency_key(appointment_id: str, window: str, scheduled_for: datetime) -> str:
+    """One send per appointment, window, and due instant.
+
+    Moving the visit changes the due instant, so a later reminder can be sent
+    without repeating the message that already went out for the old time.
+    """
+    due = _as_utc(scheduled_for).replace(microsecond=0)
+    stamp = due.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"appointment:{appointment_id}:reminder:{window}:{stamp}"
+
+
+def _reminder_no_longer_due(
+    db: Session,
+    reminder: AppointmentReminder,
+    appointment: Appointment,
+    *,
+    force: bool,
+) -> bool:
+    """Re-read the visit so a cancel or reschedule wins over a send already in progress."""
+    db.refresh(appointment)
+    db.refresh(reminder)
+    now = utcnow()
+    start = _as_utc(appointment.start_time)
+    if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now:
+        if reminder.status != ReminderStatus.sent.value:
+            reminder.status = ReminderStatus.not_applicable.value
+            reminder.error_message = None
+            db.commit()
+        return True
+    if not force and _as_utc(reminder.scheduled_for) > now:
+        return True
+    if reminder.status == ReminderStatus.not_applicable.value and not force:
+        return True
+    return False
+
+
+def _local_lock_for(reminder_id: str) -> threading.Lock:
+    with _LOCAL_LOCKS_GUARD:
+        lock = _LOCAL_LOCKS.get(reminder_id)
+        if lock is None:
+            lock = threading.Lock()
+            _LOCAL_LOCKS[reminder_id] = lock
+        return lock
 
 
 def _resolve_template(db: Session, settings: Settings) -> WhatsAppTemplate | None:
