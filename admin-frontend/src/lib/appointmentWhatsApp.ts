@@ -13,3 +13,11 @@ export function whatsappConfirmationSummary(notice: AppointmentNotification | un
   const dry = notice.whatsapp_message_id?.startsWith("dry-run:") ? " (dry run)" : "";
   return `${notice.status}${dry}`;
 }
+
+export function whatsappFeedbackSummary(
+  feedback: { status: string; whatsapp_message_id?: string | null } | null | undefined,
+): string {
+  if (!feedback) return "Not sent";
+  const dry = feedback.whatsapp_message_id?.startsWith("dry-run:") ? " (dry run)" : "";
+  return `${feedback.status}${dry}`;
+}

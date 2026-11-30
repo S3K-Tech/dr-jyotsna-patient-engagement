@@ -102,7 +102,8 @@ class Settings(BaseSettings):
     whatsapp_appointment_feedback_template_language: str = "en"
     # live contacts Meta. Any other value, including empty, records a dry run.
     whatsapp_feedback_delivery: str = ""
-    # Hours after the visit is marked completed before the request can send.
+    # Kept so older environments still load. Marking a visit completed sends
+    # the request immediately; this delay is not applied.
     whatsapp_feedback_delay_hours: float = Field(default=2, ge=0, le=168)
     # How long the private feedback link works after the request is sent.
     feedback_link_valid_hours: int = Field(default=168, ge=1, le=24 * 90)

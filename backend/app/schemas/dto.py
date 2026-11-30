@@ -766,6 +766,13 @@ class AppointmentNotificationRead(BaseModel):
     new_start: datetime | None = None
 
 
+class AppointmentFeedbackNotice(BaseModel):
+    status: str
+    sent_at: datetime | None = None
+    error_message: str | None = None
+    whatsapp_message_id: str | None = None
+
+
 class AppointmentRead(BaseModel):
     id: str
     patient_id: str
@@ -781,6 +788,7 @@ class AppointmentRead(BaseModel):
     updated_at: datetime
     reminders: list[AppointmentReminderRead] = []
     notifications: list[AppointmentNotificationRead] = []
+    feedback: AppointmentFeedbackNotice | None = None
 
 
 class AppointmentList(BaseModel):

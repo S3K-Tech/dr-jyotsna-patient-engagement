@@ -359,7 +359,7 @@ def _commit_and_notify(db: Session, appointment_id: str) -> None:
 
 
 def _sync_feedback(db: Session, appointment: Appointment, *, previous_status: str | None) -> None:
-    """Aim one feedback request at the visit end. No send in this transaction."""
+    """Reserve one feedback request when the visit is completed. No send in this transaction."""
     del previous_status
     from app.services.appointments.feedback_service import ensure_visit_feedback
 

@@ -10,6 +10,7 @@ from app.models.admin_user import AdminUser
 from app.models.appointment import Appointment
 from app.schemas.dto import (
     AppointmentCreate,
+    AppointmentFeedbackNotice,
     AppointmentList,
     AppointmentNotificationRead,
     AppointmentRead,
@@ -36,6 +37,7 @@ from app.services.appointments.availability import (
     list_type_settings,
     save_type_setting,
 )
+from app.services.appointments.feedback_service import feedback_for_appointment, feedback_notice
 from app.services.appointments.lifecycle_service import (
     display_status as lifecycle_display_status,
     list_notifications,
@@ -87,6 +89,20 @@ def _notification_read(row) -> AppointmentNotificationRead:
     )
 
 
+def _feedback_read(db: Session, appointment_id: str) -> AppointmentFeedbackNotice | None:
+    row = feedback_for_appointment(db, appointment_id)
+    if row is None:
+        return None
+    notice = feedback_notice(row)
+    sent_at = notice["sent_at"]
+    return AppointmentFeedbackNotice(
+        status=notice["status"],
+        sent_at=_utc(sent_at) if sent_at is not None else None,
+        error_message=notice["error_message"],
+        whatsapp_message_id=notice["whatsapp_message_id"],
+    )
+
+
 def _read(db: Session, row: Appointment, *, sync_reminders: bool = False) -> AppointmentRead:
     patient = row.patient
     if sync_reminders:
@@ -109,6 +125,7 @@ def _read(db: Session, row: Appointment, *, sync_reminders: bool = False) -> App
         updated_at=_utc(row.updated_at),
         reminders=[_reminder_read(item) for item in reminders],
         notifications=[_notification_read(item) for item in notifications],
+        feedback=_feedback_read(db, row.id),
     )
 
 

@@ -425,6 +425,13 @@ export type ImportRow = {
   preview: { name: string | null; phone: string | null; date_of_birth: string | null; gender: string | null; email: string | null } | null;
 };
 
+export type AppointmentFeedbackNotice = {
+  status: string;
+  sent_at: string | null;
+  error_message: string | null;
+  whatsapp_message_id: string | null;
+};
+
 export type Appointment = {
   id: string;
   patient_id: string;
@@ -440,6 +447,7 @@ export type Appointment = {
   updated_at: string;
   reminders?: AppointmentReminder[];
   notifications?: AppointmentNotification[];
+  feedback?: AppointmentFeedbackNotice | null;
 };
 
 export const APPOINTMENT_TYPES = [

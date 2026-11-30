@@ -6,7 +6,7 @@ import { PageHeader } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
 import { appointmentEditNotice, canConfirmAppointment } from "../lib/appointmentStatus";
-import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
+import { whatsappConfirmation, whatsappConfirmationSummary, whatsappFeedbackSummary } from "../lib/appointmentWhatsApp";
 import { api, friendlyError } from "../services/api";
 import {
   APPOINTMENT_NOTIFICATION_LABELS,
@@ -232,6 +232,14 @@ export function AppointmentDetailPage() {
           </div>
         ))}
         {updateDryRun && <p>Recorded as a local dry run. No WhatsApp message was sent.</p>}
+      </section>
+      <section className="panel mt-4 space-y-2 p-5 text-sm">
+        <h2 className="font-medium text-ink">WhatsApp feedback</h2>
+        <p>Feedback request: {whatsappFeedbackSummary(appointment.feedback)}</p>
+        {appointment.feedback?.error_message && <p className="text-clay">{appointment.feedback.error_message}</p>}
+        {appointment.feedback?.whatsapp_message_id?.startsWith("dry-run:") && (
+          <p>Recorded as a local dry run. No WhatsApp message was sent.</p>
+        )}
       </section>
       <div className="mt-4 flex flex-wrap gap-2">
         {canConfirm && (

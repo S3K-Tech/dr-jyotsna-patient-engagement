@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { whatsappConfirmation, whatsappConfirmationSummary } from "./appointmentWhatsApp";
+import { whatsappConfirmation, whatsappConfirmationSummary, whatsappFeedbackSummary } from "./appointmentWhatsApp";
 
 const booked = {
   id: "n1",
@@ -31,5 +31,17 @@ describe("whatsapp confirmation status", () => {
 
   it("says when no confirmation has been recorded", () => {
     expect(whatsappConfirmationSummary(undefined)).toBe("Not recorded");
+  });
+});
+
+describe("whatsapp feedback status", () => {
+  it("shows a later delivery failure and a dry run", () => {
+    expect(whatsappFeedbackSummary(null)).toBe("Not sent");
+    expect(
+      whatsappFeedbackSummary({ status: "Failed", whatsapp_message_id: "wamid.fail.later" }),
+    ).toBe("Failed");
+    expect(
+      whatsappFeedbackSummary({ status: "Sent", whatsapp_message_id: "dry-run:feedback-1" }),
+    ).toBe("Sent (dry run)");
   });
 });

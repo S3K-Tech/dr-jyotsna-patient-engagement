@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { canConfirmAppointment } from "../lib/appointmentStatus";
-import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
+import { whatsappConfirmation, whatsappConfirmationSummary, whatsappFeedbackSummary } from "../lib/appointmentWhatsApp";
 import { AppointmentStatus } from "./AppointmentStatus";
 import {
   APPOINTMENT_NOTIFICATION_LABELS,
@@ -84,6 +84,13 @@ export function AppointmentPanel({
                 {item.whatsapp_message_id?.startsWith("dry-run:") ? " (dry run)" : ""}
               </p>
             ))}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-ink/60">Feedback request</dt>
+          <dd>
+            {whatsappFeedbackSummary(appointment.feedback)}
+            {appointment.feedback?.error_message && <p className="text-clay">{appointment.feedback.error_message}</p>}
           </dd>
         </div>
       </dl>

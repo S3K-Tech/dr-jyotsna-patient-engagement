@@ -54,16 +54,22 @@ def feedback_settings(monkeypatch):
     return settings
 
 
-def _seed_template(*, status: str = TemplateStatus.approved.value, body: str = BODY, url: str | None = "https://clinic.example/feedback/{{1}}") -> None:
+def _seed_template(
+    *,
+    status: str = TemplateStatus.approved.value,
+    body: str = BODY,
+    url: str | None = "https://clinic.example/feedback/{{1}}",
+    name: str = "appointment_feedback",
+) -> None:
     db = SessionLocal()
     try:
         row = (
             db.query(WhatsAppTemplate)
-            .filter(WhatsAppTemplate.name == "appointment_feedback", WhatsAppTemplate.language == "en")
+            .filter(WhatsAppTemplate.name == name, WhatsAppTemplate.language == "en")
             .one_or_none()
         )
         if row is None:
-            row = WhatsAppTemplate(name="appointment_feedback", language="en")
+            row = WhatsAppTemplate(name=name, language="en")
             db.add(row)
         buttons = []
         if url is not None:
@@ -178,41 +184,27 @@ def test_delay_setting_defaults_to_two_hours_and_stays_a_dry_run():
     assert get_settings().feedback_dry_run is True
 
 
-def test_completed_visit_is_eligible_and_waits_for_the_delay(
+def test_completed_visit_sends_immediately_even_before_the_end_time(
     client: TestClient, auth_header, feedback_settings, monkeypatch
 ):
     monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delay_hours", 2)
     _seed_template()
     patient = _patient(client, auth_header, "Delay Patient", "9100000201")
-    created = _book(client, auth_header, patient["id"], datetime(2027, 6, 1, 10, 0, tzinfo=IST), status="completed")
+    start = datetime(2027, 6, 1, 10, 0, tzinfo=IST)
+    created = _book(client, auth_header, patient["id"], start, status="completed")
     assert created.status_code == 201, created.text
+    assert created.json()["feedback"]["status"] == "Sent"
     rows = _rows()
     assert len(rows) == 1
     row = rows[0]
     assert row.appointment_id == created.json()["id"]
     assert row.patient_id == patient["id"]
-    assert row.status == "scheduled"
-    assert row.sent_at is None
-    end = datetime(2027, 6, 1, 10, 30, tzinfo=IST).astimezone(UTC)
+    assert row.status == "sent"
+    assert row.sent_at is not None
     due = row.scheduled_for if row.scheduled_for.tzinfo is not None else row.scheduled_for.replace(tzinfo=UTC)
-    assert abs(due - end) < timedelta(seconds=2)
+    assert due < start.astimezone(UTC)
     process_due_feedback()
-    assert _reload(row.id).status == "scheduled"
-    assert _messages(patient["id"]) == []
-
-    due = row.scheduled_for
-    if due.tzinfo is None:
-        due = due.replace(tzinfo=UTC)
-    monkeypatch.setattr(
-        "app.services.appointments.feedback_service.utcnow",
-        lambda: due + timedelta(minutes=1),
-    )
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(feedback_settings, "whatsapp_feedback_delivery", "dry_run")
-    process_due_feedback()
-    sent = _reload(row.id)
-    assert sent.status == "sent"
-    assert sent.sent_at is not None
+    assert _reload(row.id).status == "sent"
     messages = _messages(patient["id"])
     assert len(messages) == 1
     assert messages[0].whatsapp_message_id.startswith("dry-run:")
@@ -230,9 +222,10 @@ def test_cancelled_and_no_show_visits_are_not_asked(client: TestClient, auth_hea
     assert _messages(patient["id"]) == []
 
 
-def test_a_scheduled_visit_asks_for_feedback_at_the_end_time(
+def test_a_scheduled_visit_is_not_asked_until_it_is_marked_completed(
     client: TestClient, auth_header, feedback_settings
 ):
+    _seed_template()
     patient = _patient(client, auth_header, "Still Booked", "9100000203")
     start = datetime(2027, 6, 3, 10, 0, tzinfo=IST)
     created = _book(client, auth_header, patient["id"], start)
@@ -243,13 +236,21 @@ def test_a_scheduled_visit_asks_for_feedback_at_the_end_time(
     finally:
         db.close()
     assert reminders >= 1
-    rows = _rows()
-    assert len(rows) == 1
-    due = rows[0].scheduled_for if rows[0].scheduled_for.tzinfo else rows[0].scheduled_for.replace(tzinfo=UTC)
-    assert abs(due - (start + timedelta(minutes=30)).astimezone(UTC)) < timedelta(seconds=2)
+    assert _rows() == []
+    assert created.json()["feedback"] is None
     process_due_feedback()
-    assert _reload(rows[0].id).status == "scheduled"
     assert _messages(patient["id"]) == []
+
+    completed = client.patch(
+        f"/api/appointments/{created.json()['id']}",
+        headers=auth_header,
+        json={"status": "completed"},
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["feedback"]["status"] == "Sent"
+    assert len(_messages(patient["id"])) == 1
+    process_due_feedback()
+    assert len(_messages(patient["id"])) == 1
 
 
 def test_completing_twice_does_not_create_a_second_request(client: TestClient, auth_header, feedback_settings):
@@ -276,8 +277,8 @@ def test_completing_twice_does_not_create_a_second_request(client: TestClient, a
     assert rows[0].idempotency_key == idempotency_key(appointment_id)
 
 
-def test_changing_the_visit_after_it_is_scheduled_does_not_send(
-    client: TestClient, auth_header, feedback_settings, monkeypatch, caplog
+def test_a_sent_request_is_not_sent_again_after_no_show_or_another_completion(
+    client: TestClient, auth_header, feedback_settings, monkeypatch
 ):
     _seed_template()
     monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delay_hours", 2)
@@ -286,39 +287,23 @@ def test_changing_the_visit_after_it_is_scheduled_does_not_send(
     appointment_id = created.json()["id"]
     completed = client.patch(f"/api/appointments/{appointment_id}", headers=auth_header, json={"status": "completed"})
     assert completed.status_code == 200, completed.text
+    assert completed.json()["feedback"]["status"] == "Sent"
     row = _rows()[0]
+    assert len(_messages(patient["id"])) == 1
+
     missed = client.patch(f"/api/appointments/{appointment_id}", headers=auth_header, json={"status": "no_show"})
     assert missed.status_code == 200, missed.text
-    withdrawn = _reload(row.id)
-    assert withdrawn.status == "not_applicable"
-    due = withdrawn.scheduled_for
-    if due.tzinfo is None:
-        due = due.replace(tzinfo=UTC)
-    monkeypatch.setattr("app.services.appointments.feedback_service.utcnow", lambda: due + timedelta(hours=3))
-    with caplog.at_level(logging.INFO):
-        process_due_feedback()
+    assert missed.json()["feedback"]["status"] == "Sent"
     assert _reload(row.id).status == "not_applicable"
-    assert _messages(patient["id"]) == []
+    process_due_feedback()
+    assert len(_messages(patient["id"])) == 1
 
-    from app.models.base import utcnow as real_utcnow
-
-    monkeypatch.setattr("app.services.appointments.feedback_service.utcnow", real_utcnow)
     restored = client.patch(f"/api/appointments/{appointment_id}", headers=auth_header, json={"status": "completed"})
     assert restored.status_code == 200, restored.text
     rows = _rows()
     assert len(rows) == 1
     assert rows[0].id == row.id
-    assert rows[0].status == "scheduled"
-    rearmed = rows[0].scheduled_for
-    if rearmed.tzinfo is None:
-        rearmed = rearmed.replace(tzinfo=UTC)
-    monkeypatch.setattr(
-        "app.services.appointments.feedback_service.utcnow",
-        lambda: rearmed + timedelta(minutes=1),
-    )
-    process_due_feedback()
-    sent = _reload(row.id)
-    assert sent.status == "sent"
+    assert rows[0].status == "not_applicable"
     assert len(_messages(patient["id"])) == 1
 
 
@@ -329,17 +314,16 @@ def test_dry_run_records_a_request_without_calling_whatsapp(
     calls = FakeWhatsApp()
     monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: calls.send_template(**kwargs))
     patient = _patient(client, auth_header, "Meera Kulkarni", "9100000206")
-    created = _book(
-        client,
-        auth_header,
-        patient["id"],
-        datetime(2027, 6, 6, 10, 0, tzinfo=IST),
-        status="completed",
-    )
-    row = _rows()[0]
-    _make_feedback_due(created.json()["id"])
     with caplog.at_level(logging.INFO, logger="app.services.appointments.feedback_service"):
-        process_due_feedback()
+        created = _book(
+            client,
+            auth_header,
+            patient["id"],
+            datetime(2027, 6, 6, 10, 0, tzinfo=IST),
+            status="completed",
+        )
+    assert created.status_code == 201, created.text
+    row = _rows()[0]
     assert calls.calls == []
     assert "WhatsApp was not contacted" in caplog.text
     sent = _reload(row.id)
@@ -362,16 +346,12 @@ def test_a_live_send_uses_the_fake_client_and_only_the_token_plus_first_name(
 ):
     _seed_template()
     monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delivery", "live")
+    fake = FakeWhatsApp()
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: fake.send_template(**kwargs))
     patient = _patient(client, auth_header, "Meera Kulkarni", "9100000207")
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 7, 10, 0, tzinfo=IST), status="completed")
+    assert created.status_code == 201, created.text
     row = _rows()[0]
-    _make_feedback_due(created.json()["id"])
-    fake = FakeWhatsApp()
-    db = SessionLocal()
-    try:
-        send_feedback(db, row.id, settings=get_settings(), whatsapp=fake)
-    finally:
-        db.close()
     assert len(fake.calls) == 1
     call = fake.calls[0]
     assert call["template_name"] == "appointment_feedback"
@@ -428,21 +408,30 @@ def test_missing_unapproved_and_invalid_templates_do_not_contact_whatsapp(
 def test_failed_delivery_is_not_retried(client: TestClient, auth_header, feedback_settings, monkeypatch):
     _seed_template()
     monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delivery", "live")
-    patient = _patient(client, auth_header, "Rejected Send", "9100000209")
-    booked = _book(client, auth_header, patient["id"], datetime(2027, 6, 9, 10, 0, tzinfo=IST), status="completed")
-    _make_feedback_due(booked.json()["id"])
-    row = _rows()[0]
     fake = FakeWhatsApp(MetaAPIError("Template rejected", error_code=132001))
-    db = SessionLocal()
-    try:
-        send_feedback(db, row.id, settings=get_settings(), whatsapp=fake)
-        send_feedback(db, row.id, settings=get_settings(), whatsapp=fake)
-    finally:
-        db.close()
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: fake.send_template(**kwargs))
+    patient = _patient(client, auth_header, "Rejected Send", "9100000209")
+    booked = _book(client, auth_header, patient["id"], datetime(2027, 6, 9, 10, 0, tzinfo=IST))
+    assert booked.status_code == 201, booked.text
+    completed = client.patch(
+        f"/api/appointments/{booked.json()['id']}",
+        headers=auth_header,
+        json={"status": "completed"},
+    )
+    assert completed.status_code == 200, completed.text
+    again = client.patch(
+        f"/api/appointments/{booked.json()['id']}",
+        headers=auth_header,
+        json={"status": "completed", "notes": "Same visit"},
+    )
+    assert again.status_code == 200, again.text
+    row = _rows()[0]
     assert len(fake.calls) == 1
     failed = _reload(row.id)
     assert failed.status == "failed"
     assert "Template rejected" in failed.error_message
+    assert completed.json()["feedback"]["status"] == "Failed"
+    assert "Template rejected" in completed.json()["feedback"]["error_message"]
     message = _messages(patient["id"])[0]
     assert message.status == DeliveryStatus.failed.value
     assert message.whatsapp_message_id is None
@@ -453,8 +442,24 @@ def test_an_unconfirmed_send_is_failed_without_another_whatsapp_call(
 ):
     _seed_template()
     patient = _patient(client, auth_header, "Stuck Send", "9100000210")
-    _book(client, auth_header, patient["id"], datetime(2027, 6, 10, 10, 0, tzinfo=IST), status="completed")
-    row = _rows()[0]
+    created = _book(client, auth_header, patient["id"], datetime(2027, 6, 10, 10, 0, tzinfo=IST))
+    assert created.status_code == 201, created.text
+    db = SessionLocal()
+    try:
+        stored = AppointmentFeedback(
+            appointment_id=created.json()["id"],
+            patient_id=patient["id"],
+            status="scheduled",
+            idempotency_key=idempotency_key(created.json()["id"]),
+            token="a" * 43,
+            scheduled_for=datetime.now(UTC) - timedelta(minutes=1),
+        )
+        db.add(stored)
+        db.commit()
+        feedback_id = stored.id
+    finally:
+        db.close()
+    row = _reload(feedback_id)
     db = SessionLocal()
     try:
         message = Message(
@@ -786,15 +791,15 @@ def test_missing_duration_uses_the_appointment_type_default(client: TestClient):
     assert due == (start + timedelta(minutes=20)).astimezone(UTC)
 
 
-def test_cancel_and_reschedule_move_the_unsent_feedback_request(
+def test_cancel_and_reschedule_do_not_ask_for_feedback(
     client: TestClient, auth_header, feedback_settings
 ):
+    _seed_template()
     patient = _patient(client, auth_header, "Move Feedback", "9100000220")
     start = datetime(2027, 7, 1, 15, 0, tzinfo=IST)
     created = _book(client, auth_header, patient["id"], start)
     appointment_id = created.json()["id"]
-    original = _rows()[0]
-    assert original.status == "scheduled"
+    assert _rows() == []
 
     new_start = start + timedelta(days=2, hours=1)
     moved = client.patch(
@@ -806,15 +811,12 @@ def test_cancel_and_reschedule_move_the_unsent_feedback_request(
         },
     )
     assert moved.status_code == 200, moved.text
-    shifted = _reload(original.id)
-    due = shifted.scheduled_for if shifted.scheduled_for.tzinfo else shifted.scheduled_for.replace(tzinfo=UTC)
-    assert abs(due - (new_start + timedelta(minutes=30)).astimezone(UTC)) < timedelta(seconds=2)
-    assert shifted.status == "scheduled"
-    assert len(_rows()) == 1
+    assert moved.json()["feedback"] is None
+    assert _rows() == []
 
     cancelled = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
     assert cancelled.status_code == 200, cancelled.text
-    assert _reload(original.id).status == "not_applicable"
+    assert cancelled.json()["feedback"] is None
     process_due_feedback()
     assert _messages(patient["id"]) == []
 
@@ -825,15 +827,155 @@ def test_static_feedback_button_sends_the_first_name_only(
     _seed_template(url="https://drjyotsna-enthospital.com/")
     monkeypatch.setattr(feedback_settings, "whatsapp_appointment_feedback_template_name", "appointment_feedback")
     monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delivery", "live")
+    fake = FakeWhatsApp()
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: fake.send_template(**kwargs))
     patient = _patient(client, auth_header, "Rachel Fernandes", "9100000221")
     created = _book(client, auth_header, patient["id"], datetime(2027, 7, 2, 12, 55, tzinfo=IST))
-    _make_feedback_due(created.json()["id"])
-    fake = FakeWhatsApp()
-    row = _rows()[0]
-    with SessionLocal() as db:
-        send_feedback(db, row.id, settings=get_settings(), whatsapp=fake)
+    assert created.status_code == 201, created.text
+    completed = client.patch(
+        f"/api/appointments/{created.json()['id']}",
+        headers=auth_header,
+        json={"status": "completed"},
+    )
+    assert completed.status_code == 200, completed.text
     assert len(fake.calls) == 1
     assert fake.calls[0]["template_name"] == "appointment_feedback"
     components = fake.calls[0]["components"]
     assert [item["type"] for item in components] == ["body"]
     assert components[0]["parameters"][0]["text"] == "Rachel"
+
+
+CLINIC_BODY = (
+    "Hello {{1}}, thank you for visiting Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center.\n\n"
+    "We value your feedback and would appreciate a few moments of your time to share your experience.\n\n"
+    "Please tap the button below to submit your feedback."
+)
+
+
+def test_mark_completed_sends_the_approved_feedback_template_once(
+    client: TestClient, auth_header, feedback_settings, monkeypatch
+):
+    import hashlib
+    import hmac
+    import json
+
+    _seed_template(
+        name="appointment_feedback_request",
+        body=CLINIC_BODY,
+        url="https://drjyotsna-enthospital.com/",
+    )
+    monkeypatch.setattr(feedback_settings, "whatsapp_appointment_feedback_template_name", "appointment_feedback_request")
+    monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delivery", "live")
+    monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delay_hours", 2)
+    monkeypatch.setattr(feedback_settings, "whatsapp_test_recipients", "9100000222")
+    fake = FakeWhatsApp()
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: fake.send_template(**kwargs))
+
+    patient = _patient(client, auth_header, "Rachel Fernandes", "9100000222")
+    start = datetime(2027, 8, 1, 16, 0, tzinfo=IST)
+    created = _book(client, auth_header, patient["id"], start)
+    assert created.status_code == 201, created.text
+    assert created.json()["feedback"] is None
+    assert fake.calls == []
+
+    appointment_id = created.json()["id"]
+    completed = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "completed"},
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+    notice = completed.json()["feedback"]
+    assert notice["status"] == "Sent"
+    assert notice["whatsapp_message_id"] == "wamid.feedback.fake"
+    assert len(fake.calls) == 1
+    call = fake.calls[0]
+    assert call["template_name"] == "appointment_feedback_request"
+    assert call["to_e164"] == patient["phone_number"]
+    assert [item["type"] for item in call["components"]] == ["body"]
+    assert call["components"][0]["parameters"][0]["text"] == "Rachel"
+    message = _messages(patient["id"])[0]
+    assert "Rachel" in message.content
+    assert "Fernandes" not in message.content
+    assert "Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center" in message.content
+    assert SECRET_NOTE not in message.content
+
+    again = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={"status": "completed", "notes": "Checked out"},
+    )
+    assert again.status_code == 200, again.text
+    assert len(fake.calls) == 1
+    assert len(_rows()) == 1
+    process_due_feedback()
+    assert len(fake.calls) == 1
+
+    missed = _patient(client, auth_header, "No Show Patient", "9100000224")
+    missed_visit = _book(client, auth_header, missed["id"], start + timedelta(hours=4))
+    assert missed_visit.status_code == 201, missed_visit.text
+    no_show = client.patch(
+        f"/api/appointments/{missed_visit.json()['id']}",
+        headers=auth_header,
+        json={"status": "no_show"},
+    )
+    assert no_show.status_code == 200, no_show.text
+    assert no_show.json()["feedback"] is None
+    cancelled = _book(
+        client,
+        auth_header,
+        patient["id"],
+        start + timedelta(hours=8),
+        status="cancelled",
+    )
+    assert cancelled.status_code == 201, cancelled.text
+    assert cancelled.json()["feedback"] is None
+    assert len(fake.calls) == 1
+    assert _messages(missed["id"]) == []
+
+    blocked = _patient(client, auth_header, "Other Patient", "9100000223")
+    blocked_visit = _book(client, auth_header, blocked["id"], start + timedelta(hours=12))
+    blocked_done = client.patch(
+        f"/api/appointments/{blocked_visit.json()['id']}",
+        headers=auth_header,
+        json={"status": "completed"},
+    )
+    assert blocked_done.status_code == 200, blocked_done.text
+    assert blocked_done.json()["feedback"]["status"] == "Suppressed"
+    assert "test number" in blocked_done.json()["feedback"]["error_message"]
+    assert blocked_done.json()["feedback"]["whatsapp_message_id"] is None
+    assert len(fake.calls) == 1
+
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "changes": [{
+                "field": "messages",
+                "value": {
+                    "statuses": [{
+                        "id": "wamid.feedback.fake",
+                        "status": "failed",
+                        "timestamp": "1764500000",
+                        "errors": [{"code": 131026, "title": "Message undeliverable"}],
+                    }]
+                },
+            }]
+        }],
+    }
+    raw = json.dumps(payload).encode()
+    digest = hmac.new(b"test-app-secret", raw, hashlib.sha256).hexdigest()
+    webhook = client.post(
+        "/api/webhooks/whatsapp",
+        content=raw,
+        headers={"X-Hub-Signature-256": f"sha256={digest}", "Content-Type": "application/json"},
+    )
+    assert webhook.status_code == 200, webhook.text
+    detail = client.get(f"/api/appointments/{appointment_id}", headers=auth_header)
+    assert detail.status_code == 200, detail.text
+    failed = detail.json()["feedback"]
+    assert failed["status"] == "Failed"
+    assert failed["whatsapp_message_id"] == "wamid.feedback.fake"
+    assert "undeliverable" in (failed["error_message"] or "").lower()
+    assert detail.json()["status"] == "completed"
+    assert len(fake.calls) == 1
