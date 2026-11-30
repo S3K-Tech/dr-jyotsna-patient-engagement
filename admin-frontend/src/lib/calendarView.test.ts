@@ -10,6 +10,16 @@ describe("clinic time", () => {
     expect(clinicTimeInput(iso)).toBe("09:00");
   });
 
+  it("keeps 12:55 pm and 12:55 am on the India clock", () => {
+    const noon = clinicIso("2026-11-30", "12:55");
+    const after_midnight = clinicIso("2026-11-30", "00:55");
+    expect(noon).toBe("2026-11-30T07:25:00.000Z");
+    expect(after_midnight).toBe("2026-11-29T19:25:00.000Z");
+    expect(clinicTimeInput(noon)).toBe("12:55");
+    expect(clinicTimeInput(after_midnight)).toBe("00:55");
+    expect(clinicDateInput(after_midnight)).toBe("2026-11-30");
+  });
+
   it("rejects an end time that is not after the start", () => {
     expect(visitTimeError("2026-11-16T03:30:00.000Z", "2026-11-16T03:30:00.000Z")).toBe(
       "The end time must be after the start time.",

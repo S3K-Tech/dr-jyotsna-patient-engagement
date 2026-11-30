@@ -37,8 +37,8 @@ from app.services.appointments.lifecycle_template import build_lifecycle_compone
 from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
-from app.services.whatsapp.phone import PhoneNumberError, normalize_phone
 from app.services.whatsapp.template_registry import UTILITY, TemplateLookup, resolve_template
+from app.services.whatsapp.test_recipients import test_recipient_block
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ def deliver_notification(
         if blocked:
             _suppress(db, notice, appointment, blocked)
             return notice
-        limited = _test_recipient_block(settings, patient.phone_number)
+        limited = test_recipient_block(settings, patient.phone_number)
         if limited:
             _suppress(db, notice, appointment, limited)
             return notice
@@ -439,35 +439,6 @@ def _template_name_exists(db: Session, name: str) -> bool:
     return (
         db.query(WhatsAppTemplate.id).filter(WhatsAppTemplate.name == name).first() is not None
     )
-
-
-def _test_recipient_block(settings: Settings, phone: str) -> str | None:
-    """None when this number may be messaged. A reason when the test list excludes it."""
-    raw = (settings.whatsapp_test_recipients or "").strip()
-    if not raw:
-        return None
-    allowed: set[str] = set()
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            allowed.add(normalize_phone(part))
-        except PhoneNumberError:
-            logger.warning("WHATSAPP_TEST_RECIPIENTS contains a number that could not be read. It was ignored.")
-    try:
-        patient_phone = normalize_phone(phone)
-    except PhoneNumberError:
-        return (
-            "This patient's number could not be checked against the test recipient list. "
-            "No WhatsApp message was sent."
-        )
-    if patient_phone not in allowed:
-        return (
-            "WhatsApp confirmations in this environment are limited to the configured test number. "
-            "This patient was not messaged."
-        )
-    return None
 
 
 def _mark_sent(

@@ -1,5 +1,12 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { addClinicMinutes, clinicDateInput, clinicIso, clinicTimeInput, visitTimeError } from "../lib/clinicTime";
+import {
+  addClinicMinutes,
+  clinicDateInput,
+  clinicIso,
+  clinicTimeInput,
+  formatClinicTime,
+  visitTimeError,
+} from "../lib/clinicTime";
 import { api, friendlyError } from "../services/api";
 import { APPOINTMENT_TYPES, type Appointment, type Patient } from "../types";
 
@@ -279,6 +286,12 @@ export function AppointmentForm({
             {endError && <p className="mt-1 text-xs text-clay">{endError}</p>}
           </div>
         </div>
+        {date && startTime && (
+          <p className="text-sm text-ink/70">
+            Saved in India time as {formatClinicTime(clinicIso(date, startTime))}
+            {endTime ? `–${formatClinicTime(clinicIso(date, endTime))}` : ""}.
+          </p>
+        )}
         <div>
           <label className="mb-1 block text-sm text-ink/70" htmlFor="appointment-notes">
             Notes (optional)

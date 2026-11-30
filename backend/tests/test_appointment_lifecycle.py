@@ -622,3 +622,73 @@ def test_webhook_failure_is_shown_on_the_appointment(
     assert notice["whatsapp_message_id"] == "wamid.fail.later"
     assert "undeliverable" in (notice["error_message"] or "").lower()
     assert detail.json()["status"] == "scheduled"
+
+
+def test_booking_inside_the_hour_still_sends_appointment_booked(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    _seed_templates("appointment_booked")
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+    sent: list[dict] = []
+
+    def capture(self, **kwargs):
+        sent.append(kwargs)
+        return SentMessage(whatsapp_message_id="wamid.soon.booked")
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
+    patient_id = _patient(client, auth_header, "Noon Visit", "9100000119")
+    start = datetime.now(IST).replace(second=0, microsecond=0) + timedelta(hours=1)
+    created = _book(client, auth_header, patient_id, start)
+    assert created.status_code == 201, created.text
+    assert created.json()["notifications"][0]["event"] == "booked"
+    assert created.json()["notifications"][0]["status"] == "Sent"
+    assert sent[0]["template_name"] == "appointment_booked"
+    values = [item["text"] for item in sent[0]["components"][0]["parameters"]]
+    assert values[2] == format_clinic_time(start)
+
+    cancelled = _book(
+        client,
+        auth_header,
+        patient_id,
+        start + timedelta(hours=3),
+        status="cancelled",
+    )
+    assert cancelled.status_code == 201, cancelled.text
+    assert cancelled.json()["notifications"] == []
+    assert len(sent) == 1
+
+
+def test_approved_reschedule_template_uses_the_new_time(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    _seed_templates("appointment_booked")
+    _seed_templates(
+        "appointment_rescheduled",
+        body="Hello {{1}}. New date {{2}}. New time {{3}}.",
+    )
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+    sent: list[dict] = []
+
+    def capture(self, **kwargs):
+        sent.append(kwargs)
+        return SentMessage(whatsapp_message_id=f"wamid.move.{len(sent)}")
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
+    patient_id = _patient(client, auth_header, "Move Noon", "9100000120")
+    start = datetime(2027, 12, 20, 0, 55, tzinfo=IST)
+    created = _book(client, auth_header, patient_id, start)
+    assert created.status_code == 201, created.text
+    new_start = datetime(2027, 12, 20, 12, 55, tzinfo=IST)
+    moved = client.patch(
+        f"/api/appointments/{created.json()['id']}",
+        headers=auth_header,
+        json={
+            "start_time": new_start.isoformat(),
+            "end_time": (new_start + timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    rescheduled = next(item for item in sent if item["template_name"] == "appointment_rescheduled")
+    values = [item["text"] for item in rescheduled["components"][0]["parameters"]]
+    assert values == ["Move Noon", "20 Dec 2027", "12:55 PM"]
+    assert len([item for item in sent if item["template_name"] == "appointment_rescheduled"]) == 1

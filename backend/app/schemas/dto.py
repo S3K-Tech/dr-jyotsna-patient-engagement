@@ -762,6 +762,8 @@ class AppointmentNotificationRead(BaseModel):
     sent_at: datetime | None = None
     error_message: str | None = None
     whatsapp_message_id: str | None = None
+    previous_start: datetime | None = None
+    new_start: datetime | None = None
 
 
 class AppointmentRead(BaseModel):

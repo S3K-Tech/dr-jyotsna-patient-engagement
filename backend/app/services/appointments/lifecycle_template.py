@@ -232,6 +232,18 @@ def _values_for_template(
     values = event_body_values(event, **kwargs)
     limit = _VALUE_COUNTS.get(event, len(values))
     count = _body_variable_count(template_body_text(template), limit, event)
+    if event == LifecycleEvent.rescheduled.value and count <= 3:
+        # Approved appointment_rescheduled uses {{1}} name, {{2}} new date, {{3}} new time.
+        # Templates with more variables still receive the previous time first.
+        start = kwargs.get("start")
+        clinic_tz = kwargs.get("clinic_tz", CLINIC_TZ)
+        if start is None:
+            raise MetaAPIError("A reschedule notice needs the new appointment time.")
+        return [
+            values[0],
+            format_clinic_date(start, clinic_tz),
+            format_clinic_time(start, clinic_tz),
+        ][:count]
     return values[:count]
 
 

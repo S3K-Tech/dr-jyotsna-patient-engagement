@@ -60,6 +60,75 @@ describe("appointment calendar", () => {
     expect(html).toContain("Festival");
     expect(html).toContain("Asia/Kolkata");
   });
+
+  it("mutes a cancelled visit and leaves a rescheduled visit on its new time", () => {
+    const html = text(
+      <AppointmentCalendar
+        mode="week"
+        anchor="2026-10-28"
+        appointments={[
+          { ...visit, id: "cancelled-1", patient_name: "Cancelled Patient", status: "cancelled" },
+          {
+            ...visit,
+            id: "moved-1",
+            patient_name: "Moved Patient",
+            status: "rescheduled",
+            start_time: "2026-10-28T05:00:00.000Z",
+            notifications: [
+              {
+                id: "notice-1",
+                event: "rescheduled",
+                status: "Sent",
+                sent_at: "2026-10-27T00:00:00.000Z",
+                error_message: null,
+                whatsapp_message_id: null,
+                previous_start: "2026-10-28T04:00:00.000Z",
+                new_start: "2026-10-28T05:00:00.000Z",
+              },
+            ],
+          },
+          { ...visit, id: "confirmed-1", patient_name: "Confirmed Patient", status: "confirmed" },
+        ]}
+        blocks={[]}
+        onMode={() => {}}
+        onAnchor={() => {}}
+        onToday={() => {}}
+        onSelect={() => {}}
+      />,
+    );
+    expect(html).toContain("CANCELLED");
+    expect(html).toContain("line-through");
+    expect(html).toContain("bg-[#ebe8e2]");
+    expect(html).toContain("Cancelled Patient");
+    expect(html).toContain("Former time");
+    expect(html).toContain("Moved Patient");
+    expect(html).toContain("Confirmed Patient");
+    expect(html.match(/Moved Patient/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(html).toContain(">rescheduled<");
+    expect(html).not.toContain("bg-emerald-100");
+  });
+
+  it("hides cancelled visits when the filter is on", () => {
+    const html = text(
+      <AppointmentCalendar
+        mode="day"
+        anchor="2026-10-28"
+        appointments={[
+          { ...visit, status: "cancelled" },
+          { ...visit, id: "kept", patient_name: "Active Patient", status: "confirmed" },
+        ]}
+        blocks={[]}
+        hideCancelled
+        onMode={() => {}}
+        onAnchor={() => {}}
+        onToday={() => {}}
+        onSelect={() => {}}
+      />,
+    );
+    expect(html).not.toContain("Meera Shah");
+    expect(html).not.toContain("CANCELLED");
+    expect(html).toContain("Active Patient");
+  });
 });
 
 describe("appointment details", () => {

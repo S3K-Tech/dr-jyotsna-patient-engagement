@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AppointmentCalendar } from "../components/AppointmentCalendar";
+import { CancelledLabel, cancelledSurface, cancelledText } from "../components/CancelledAppointment";
 import { AppointmentPanel } from "../components/AppointmentPanel";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { AppointmentForm } from "../components/AppointmentForm";
 import { LoadingRow, PageHeader } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
+import { sortVisitEntries, visitEntries } from "../lib/appointmentCalendarEntries";
 import { appointmentEditNotice } from "../lib/appointmentStatus";
 import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
 import { shiftAnchor, visibleRange, type CalendarMode } from "../lib/calendarView";
@@ -50,6 +52,7 @@ export function AppointmentsPage() {
   const [blocks, setBlocks] = useState<ScheduleBlock[]>([]);
   const [settings, setSettings] = useState<AppointmentTypeSetting[]>([]);
   const [filter, setFilter] = useState<AppointmentView>("upcoming");
+  const [hideCancelled, setHideCancelled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -68,6 +71,11 @@ export function AppointmentsPage() {
 
   const range = visibleRange(anchor, mode);
   const duration = settings.find((item) => item.appointment_type === "ent_consultation");
+  const showCancelled = filter === "cancelled" || !hideCancelled;
+  const listEntries = sortVisitEntries(
+    visitEntries(items, showCancelled).filter((entry) => filter !== "cancelled" || entry.cancelled),
+    filter === "completed" || filter === "cancelled" ? "desc" : "asc",
+  );
 
   useEffect(() => {
     const id = ++requestSeq.current;
@@ -227,9 +235,18 @@ export function AppointmentsPage() {
           <button className="underline" type="button" onClick={refresh}>Try again</button>
         </p>
       )}
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <button type="button" className={layout === "calendar" ? "primary" : "secondary"} aria-pressed={layout === "calendar"} onClick={() => setLayout("calendar")}>Calendar</button>
         <button type="button" className={layout === "list" ? "primary" : "secondary"} aria-pressed={layout === "list"} onClick={() => setLayout("list")}>List</button>
+        <label className="inline-flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1.5 text-sm text-ink/80">
+          <input
+            type="checkbox"
+            checked={hideCancelled}
+            disabled={layout === "list" && filter === "cancelled"}
+            onChange={(event) => setHideCancelled(event.target.checked)}
+          />
+          Hide cancelled
+        </label>
       </div>
       {layout === "list" && (
         <div className="mb-5 flex flex-wrap gap-2">
@@ -258,6 +275,7 @@ export function AppointmentsPage() {
           onToday={() => setAnchor(todayClinicDate())}
           onSelect={(appointment) => { setSelected(appointment); setPanelError(""); void refreshAppointment(appointment.id); }}
           onRemoveBlock={can(admin, "settings.access") ? removeBlock : undefined}
+          hideCancelled={hideCancelled}
         />
       ) : (
         <div className={`panel overflow-x-auto ${loading && items.length > 0 ? "opacity-70" : ""}`} aria-busy={loading}>
@@ -275,21 +293,35 @@ export function AppointmentsPage() {
             </thead>
             <tbody>
               {loading && items.length === 0 && <LoadingRow cols={7} label="Loading appointments…" />}
-              {items.map((item) => (
-                <tr key={item.id} className="border-t border-line">
-                  <td className="px-4 py-3">{item.patient_name}</td>
-                  <td className="px-4 py-3">{appointmentTypeLabel(item.appointment_type)}</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{formatVisitDate(item.start_time)}</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{formatVisitTime(item.start_time)}</td>
-                  <td className="px-4 py-3"><AppointmentStatus value={item.status} /></td>
-                  <td className="px-4 py-3">{whatsappConfirmationSummary(whatsappConfirmation(item))}</td>
-                  <td className="px-4 py-3">
-                    <button type="button" className="underline" onClick={() => { setSelected(item); setPanelError(""); void refreshAppointment(item.id); }}>View</button>
+              {listEntries.map((entry) => {
+                const item = entry.appointment;
+                return (
+                  <tr key={entry.key} className={`border-t border-line ${entry.cancelled ? cancelledSurface : ""}`}>
+                    <td className={`px-4 py-3 ${entry.cancelled ? cancelledText : ""}`}>{item.patient_name}</td>
+                    <td className="px-4 py-3">
+                      <span className={entry.cancelled ? cancelledText : ""}>{appointmentTypeLabel(item.appointment_type)}</span>
+                      {entry.formerSlot && <span className="mt-1 block text-[10px] font-semibold uppercase tracking-wider text-ink/50">Former time</span>}
+                    </td>
+                    <td className={`px-4 py-3 whitespace-nowrap ${entry.cancelled ? cancelledText : ""}`}>{formatVisitDate(entry.startTime)}</td>
+                    <td className={`px-4 py-3 whitespace-nowrap ${entry.cancelled ? cancelledText : ""}`}>{formatVisitTime(entry.startTime)}</td>
+                    <td className="px-4 py-3">
+                      {entry.cancelled ? <CancelledLabel /> : <AppointmentStatus value={item.status} />}
+                    </td>
+                    <td className="px-4 py-3">{whatsappConfirmationSummary(whatsappConfirmation(item))}</td>
+                    <td className="px-4 py-3">
+                      <button type="button" className="underline" onClick={() => { setSelected(item); setPanelError(""); void refreshAppointment(item.id); }}>View</button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!loading && !error && listEntries.length === 0 && (
+                <tr>
+                  <td className="px-4 py-6 text-ink/60" colSpan={7}>
+                    {items.length > 0 && hideCancelled && filter !== "cancelled"
+                      ? "Cancelled appointments are hidden."
+                      : EMPTY[filter]}
                   </td>
                 </tr>
-              ))}
-              {!loading && !error && items.length === 0 && (
-                <tr><td className="px-4 py-6 text-ink/60" colSpan={7}>{EMPTY[filter]}</td></tr>
               )}
             </tbody>
           </table>

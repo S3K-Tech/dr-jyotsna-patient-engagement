@@ -82,6 +82,8 @@ def _notification_read(row) -> AppointmentNotificationRead:
         sent_at=_utc(row.sent_at) if row.sent_at is not None else None,
         error_message=error,
         whatsapp_message_id=message.whatsapp_message_id if message is not None else None,
+        previous_start=_utc(row.previous_start) if row.previous_start is not None else None,
+        new_start=_utc(row.new_start) if row.new_start is not None else None,
     )
 
 

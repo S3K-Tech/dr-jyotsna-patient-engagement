@@ -126,6 +126,20 @@ def _reload(feedback_id: str) -> AppointmentFeedback:
         db.close()
 
 
+def _make_feedback_due(appointment_id: str) -> None:
+    """Pull a future end-time request into the past so a test can send it now."""
+    db = SessionLocal()
+    try:
+        row = db.query(AppointmentFeedback).filter(AppointmentFeedback.appointment_id == appointment_id).one()
+        row.scheduled_for = datetime.now(UTC) - timedelta(minutes=1)
+        if row.status == "not_applicable":
+            return
+        row.status = "scheduled"
+        db.commit()
+    finally:
+        db.close()
+
+
 def _messages(patient_id: str) -> list[Message]:
     db = SessionLocal()
     try:
@@ -179,8 +193,9 @@ def test_completed_visit_is_eligible_and_waits_for_the_delay(
     assert row.patient_id == patient["id"]
     assert row.status == "scheduled"
     assert row.sent_at is None
-    gap = row.scheduled_for - row.created_at
-    assert abs(gap - timedelta(hours=2)) < timedelta(minutes=1)
+    end = datetime(2027, 6, 1, 10, 30, tzinfo=IST).astimezone(UTC)
+    due = row.scheduled_for if row.scheduled_for.tzinfo is not None else row.scheduled_for.replace(tzinfo=UTC)
+    assert abs(due - end) < timedelta(seconds=2)
     process_due_feedback()
     assert _reload(row.id).status == "scheduled"
     assert _messages(patient["id"]) == []
@@ -215,11 +230,12 @@ def test_cancelled_and_no_show_visits_are_not_asked(client: TestClient, auth_hea
     assert _messages(patient["id"]) == []
 
 
-def test_a_scheduled_visit_keeps_reminders_and_does_not_ask_for_feedback(
+def test_a_scheduled_visit_asks_for_feedback_at_the_end_time(
     client: TestClient, auth_header, feedback_settings
 ):
     patient = _patient(client, auth_header, "Still Booked", "9100000203")
-    created = _book(client, auth_header, patient["id"], datetime(2027, 6, 3, 10, 0, tzinfo=IST))
+    start = datetime(2027, 6, 3, 10, 0, tzinfo=IST)
+    created = _book(client, auth_header, patient["id"], start)
     assert created.status_code == 201, created.text
     db = SessionLocal()
     try:
@@ -227,7 +243,13 @@ def test_a_scheduled_visit_keeps_reminders_and_does_not_ask_for_feedback(
     finally:
         db.close()
     assert reminders >= 1
-    assert _rows() == []
+    rows = _rows()
+    assert len(rows) == 1
+    due = rows[0].scheduled_for if rows[0].scheduled_for.tzinfo else rows[0].scheduled_for.replace(tzinfo=UTC)
+    assert abs(due - (start + timedelta(minutes=30)).astimezone(UTC)) < timedelta(seconds=2)
+    process_due_feedback()
+    assert _reload(rows[0].id).status == "scheduled"
+    assert _messages(patient["id"]) == []
 
 
 def test_completing_twice_does_not_create_a_second_request(client: TestClient, auth_header, feedback_settings):
@@ -278,6 +300,9 @@ def test_changing_the_visit_after_it_is_scheduled_does_not_send(
     assert _reload(row.id).status == "not_applicable"
     assert _messages(patient["id"]) == []
 
+    from app.models.base import utcnow as real_utcnow
+
+    monkeypatch.setattr("app.services.appointments.feedback_service.utcnow", real_utcnow)
     restored = client.patch(f"/api/appointments/{appointment_id}", headers=auth_header, json={"status": "completed"})
     assert restored.status_code == 200, restored.text
     rows = _rows()
@@ -312,6 +337,7 @@ def test_dry_run_records_a_request_without_calling_whatsapp(
         status="completed",
     )
     row = _rows()[0]
+    _make_feedback_due(created.json()["id"])
     with caplog.at_level(logging.INFO, logger="app.services.appointments.feedback_service"):
         process_due_feedback()
     assert calls.calls == []
@@ -339,6 +365,7 @@ def test_a_live_send_uses_the_fake_client_and_only_the_token_plus_first_name(
     patient = _patient(client, auth_header, "Meera Kulkarni", "9100000207")
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 7, 10, 0, tzinfo=IST), status="completed")
     row = _rows()[0]
+    _make_feedback_due(created.json()["id"])
     fake = FakeWhatsApp()
     db = SessionLocal()
     try:
@@ -362,6 +389,7 @@ def test_missing_unapproved_and_invalid_templates_do_not_contact_whatsapp(
     patient = _patient(client, auth_header, "No Template", "9100000208")
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 8, 10, 0, tzinfo=IST), status="completed")
     monkeypatch.setattr(feedback_settings, "whatsapp_appointment_feedback_template_name", "")
+    _make_feedback_due(created.json()["id"])
     process_due_feedback()
     missing = _reload(_rows()[0].id)
     assert missing.status == "failed"
@@ -372,6 +400,7 @@ def test_missing_unapproved_and_invalid_templates_do_not_contact_whatsapp(
     _seed_template(status=TemplateStatus.pending.value)
     second = _book(client, auth_header, patient["id"], datetime(2027, 6, 9, 12, 0, tzinfo=IST), status="completed")
     assert second.status_code == 201, second.text
+    _make_feedback_due(second.json()["id"])
     process_due_feedback()
     pending = next(row for row in _rows() if row.appointment_id == second.json()["id"])
     assert pending.status == "failed"
@@ -379,17 +408,19 @@ def test_missing_unapproved_and_invalid_templates_do_not_contact_whatsapp(
 
     _seed_template(body="Hello {{name}}")
     named = _book(client, auth_header, patient["id"], datetime(2027, 6, 10, 14, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(named.json()["id"])
     process_due_feedback()
     named_row = next(row for row in _rows() if row.appointment_id == named.json()["id"])
     assert named_row.status == "failed"
     assert "named variables" in named_row.error_message
 
-    _seed_template(url=None)
+    _seed_template(url="https://clinic.example/feedback/{{1}}/{{2}}")
     plain = _book(client, auth_header, patient["id"], datetime(2027, 6, 11, 16, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(plain.json()["id"])
     process_due_feedback()
     plain_row = next(row for row in _rows() if row.appointment_id == plain.json()["id"])
     assert plain_row.status == "failed"
-    assert "URL button" in plain_row.error_message
+    assert "only {{1}}" in plain_row.error_message
     assert created.status_code == 201
     assert _messages(patient["id"]) == []
 
@@ -398,7 +429,8 @@ def test_failed_delivery_is_not_retried(client: TestClient, auth_header, feedbac
     _seed_template()
     monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delivery", "live")
     patient = _patient(client, auth_header, "Rejected Send", "9100000209")
-    _book(client, auth_header, patient["id"], datetime(2027, 6, 9, 10, 0, tzinfo=IST), status="completed")
+    booked = _book(client, auth_header, patient["id"], datetime(2027, 6, 9, 10, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(booked.json()["id"])
     row = _rows()[0]
     fake = FakeWhatsApp(MetaAPIError("Template rejected", error_code=132001))
     db = SessionLocal()
@@ -454,6 +486,7 @@ def test_public_submission_links_the_visit_and_rejects_duplicates_and_bad_rating
     patient = _patient(client, auth_header, "Zebediah Quillfox", "9100000211")
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 11, 10, 0, tzinfo=IST), status="completed")
     appointment_id = created.json()["id"]
+    _make_feedback_due(appointment_id)
     process_due_feedback()
     row = _reload(_rows()[0].id)
     page = client.get(f"/feedback/{row.token}")
@@ -488,7 +521,8 @@ def test_public_submission_links_the_visit_and_rejects_duplicates_and_bad_rating
     assert _reload(row.id).rating == 5
 
     other = _patient(client, auth_header, "Rating Check", "9100000291")
-    _book(client, auth_header, other["id"], datetime(2027, 6, 11, 15, 0, tzinfo=IST), status="completed")
+    other_visit = _book(client, auth_header, other["id"], datetime(2027, 6, 11, 15, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(other_visit.json()["id"])
     process_due_feedback()
     open_row = next(item for item in _rows() if item.patient_id == other["id"])
     for rating in (0, 6, "five", True):
@@ -515,6 +549,7 @@ def test_invalid_and_expired_tokens_and_a_visit_that_changes_after_send(
 
     patient = _patient(client, auth_header, "Expired Link", "9100000212")
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 12, 10, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(created.json()["id"])
     process_due_feedback()
     row = _rows()[0]
     db = SessionLocal()
@@ -535,6 +570,7 @@ def test_invalid_and_expired_tokens_and_a_visit_that_changes_after_send(
 
     other = _patient(client, auth_header, "Withdrawn Link", "9100000213")
     other_visit = _book(client, auth_header, other["id"], datetime(2027, 6, 13, 12, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(other_visit.json()["id"])
     process_due_feedback()
     open_row = next(item for item in _rows() if item.appointment_id == other_visit.json()["id"])
     changed = client.patch(
@@ -561,6 +597,7 @@ def test_opted_out_patients_are_not_contacted(client: TestClient, auth_header, f
         db.close()
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 13, 10, 0, tzinfo=IST), status="completed")
     assert created.status_code == 201, created.text
+    _make_feedback_due(created.json()["id"])
     process_due_feedback()
     row = _reload(_rows()[0].id)
     assert row.status == "suppressed"
@@ -579,6 +616,7 @@ def test_whatsapp_rating_comment_and_skip_are_stored_without_calling_meta(
     monkeypatch.setattr(MetaWhatsAppService, "send_interactive", refuse)
     patient = _patient(client, auth_header, "Reply Patient", "9100000215")
     created = _book(client, auth_header, patient["id"], datetime(2027, 6, 14, 10, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(created.json()["id"])
     process_due_feedback()
     question = _payload("919100000215", "wamid.feedback.question", "What is rhinoplasty?")
 
@@ -615,6 +653,7 @@ def test_whatsapp_rating_comment_and_skip_are_stored_without_calling_meta(
     other = _patient(client, auth_header, "Skip Patient", "9100000216")
     skipped_visit = _book(client, auth_header, other["id"], datetime(2027, 6, 18, 12, 0, tzinfo=IST), status="completed")
     assert skipped_visit.status_code == 201, skipped_visit.text
+    _make_feedback_due(skipped_visit.json()["id"])
     process_due_feedback()
     other_row = next(item for item in _rows() if item.patient_id == other["id"])
     four = _payload("919100000216", "wamid.feedback.four", "4 stars")
@@ -637,7 +676,8 @@ def test_a_live_follow_up_uses_the_existing_interactive_button(
 ):
     _seed_template()
     patient = _patient(client, auth_header, "Button Patient", "9100000217")
-    _book(client, auth_header, patient["id"], datetime(2027, 6, 15, 10, 0, tzinfo=IST), status="completed")
+    booked = _book(client, auth_header, patient["id"], datetime(2027, 6, 15, 10, 0, tzinfo=IST), status="completed")
+    _make_feedback_due(booked.json()["id"])
     process_due_feedback()
     calls: list[tuple[str, dict]] = []
 
@@ -675,6 +715,8 @@ def test_staff_can_review_feedback_summary_and_filters(client: TestClient, auth_
     waiting = _book(client, auth_header, first_patient["id"], datetime(2027, 6, 18, 15, 0, tzinfo=IST), status="completed")
     assert second.status_code == 201, second.text
     assert waiting.status_code == 201, waiting.text
+    for visit in (first, second, waiting):
+        _make_feedback_due(visit.json()["id"])
     process_due_feedback()
     rows = {row.appointment_id: row for row in _rows()}
     high = client.post(
@@ -729,3 +771,69 @@ def test_staff_can_review_feedback_summary_and_filters(client: TestClient, auth_
     assert "Thank you" in form.text
     assert "Summary One" not in form.text
     assert waiting.json()["id"] not in form.text
+
+
+def test_missing_duration_uses_the_appointment_type_default(client: TestClient):
+    del client
+    from types import SimpleNamespace
+
+    from app.services.appointments.feedback_service import feedback_moment
+
+    start = datetime(2027, 6, 1, 10, 0, tzinfo=IST)
+    visit = SimpleNamespace(start_time=start, end_time=None, appointment_type="follow_up")
+    with SessionLocal() as db:
+        due = feedback_moment(db, visit)
+    assert due == (start + timedelta(minutes=20)).astimezone(UTC)
+
+
+def test_cancel_and_reschedule_move_the_unsent_feedback_request(
+    client: TestClient, auth_header, feedback_settings
+):
+    patient = _patient(client, auth_header, "Move Feedback", "9100000220")
+    start = datetime(2027, 7, 1, 15, 0, tzinfo=IST)
+    created = _book(client, auth_header, patient["id"], start)
+    appointment_id = created.json()["id"]
+    original = _rows()[0]
+    assert original.status == "scheduled"
+
+    new_start = start + timedelta(days=2, hours=1)
+    moved = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={
+            "start_time": new_start.isoformat(),
+            "end_time": (new_start + timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    shifted = _reload(original.id)
+    due = shifted.scheduled_for if shifted.scheduled_for.tzinfo else shifted.scheduled_for.replace(tzinfo=UTC)
+    assert abs(due - (new_start + timedelta(minutes=30)).astimezone(UTC)) < timedelta(seconds=2)
+    assert shifted.status == "scheduled"
+    assert len(_rows()) == 1
+
+    cancelled = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
+    assert cancelled.status_code == 200, cancelled.text
+    assert _reload(original.id).status == "not_applicable"
+    process_due_feedback()
+    assert _messages(patient["id"]) == []
+
+
+def test_static_feedback_button_sends_the_first_name_only(
+    client: TestClient, auth_header, feedback_settings, monkeypatch
+):
+    _seed_template(url="https://drjyotsna-enthospital.com/")
+    monkeypatch.setattr(feedback_settings, "whatsapp_appointment_feedback_template_name", "appointment_feedback")
+    monkeypatch.setattr(feedback_settings, "whatsapp_feedback_delivery", "live")
+    patient = _patient(client, auth_header, "Rachel Fernandes", "9100000221")
+    created = _book(client, auth_header, patient["id"], datetime(2027, 7, 2, 12, 55, tzinfo=IST))
+    _make_feedback_due(created.json()["id"])
+    fake = FakeWhatsApp()
+    row = _rows()[0]
+    with SessionLocal() as db:
+        send_feedback(db, row.id, settings=get_settings(), whatsapp=fake)
+    assert len(fake.calls) == 1
+    assert fake.calls[0]["template_name"] == "appointment_feedback"
+    components = fake.calls[0]["components"]
+    assert [item["type"] for item in components] == ["body"]
+    assert components[0]["parameters"][0]["text"] == "Rachel"

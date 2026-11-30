@@ -229,7 +229,8 @@ def test_window_specific_reminder_template_overrides_the_shared_name(
         send_reminder(db, _reminder_id(appointment_id, "1h"), force=True)
         send_reminder(db, _reminder_id(appointment_id, "24h"), force=True)
     assert [payload["template"]["name"] for payload in mocked_meta] == ["appointment_reminder_1h", "appointment_reminder"]
-    assert _body_params(mocked_meta[0]) == ["Window", CLINIC]
+    visit_time = start.strftime("%I:%M %p").lstrip("0")
+    assert _body_params(mocked_meta[0]) == ["Window", visit_time]
 
 
 @pytest.mark.parametrize(

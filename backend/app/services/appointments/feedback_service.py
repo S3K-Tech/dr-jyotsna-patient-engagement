@@ -1,11 +1,13 @@
 """Schedule and collect post-appointment feedback.
 
-A completed visit becomes eligible for one request. The request waits for the
-configured delay, then sends only an approved template. Dry-run is the default,
-including in production, until WHATSAPP_FEEDBACK_DELIVERY=live.
+One request is reserved when a visit is booked. It sends at the visit's end
+time, using the appointment duration. When that duration is missing, the
+appointment type's default duration is used. Times are absolute instants;
+message text is formatted in Asia/Kolkata.
 
-Cancelled and no-show visits are not asked. Marking the same visit completed
-again does not create a second request. The public link is a random token.
+Dry-run is the default, including in production, until
+WHATSAPP_FEEDBACK_DELIVERY=live. Cancelled and no-show visits are not asked.
+A second save does not create a second request. The public link is a random token.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from app.models.enums import (
 )
 from app.models.message import Message
 from app.models.patient import Patient
+from app.services.appointments.availability import type_timing
 from app.services.appointments.feedback_template import (
     build_feedback_components,
     render_feedback_body,
@@ -46,6 +49,7 @@ from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason, reply_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
 from app.services.whatsapp.template_registry import TemplateLookup, resolve_template
+from app.services.whatsapp.test_recipients import test_recipient_block
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +70,16 @@ _OPEN_REPLY = {
     FeedbackRequestStatus.sent.value,
     FeedbackRequestStatus.awaiting_comment.value,
 }
+_ASKABLE_STATUSES = {
+    AppointmentStatus.scheduled.value,
+    AppointmentStatus.confirmed.value,
+    AppointmentStatus.rescheduled.value,
+    AppointmentStatus.completed.value,
+}
+_SILENT_STATUSES = {
+    AppointmentStatus.cancelled.value,
+    AppointmentStatus.no_show.value,
+}
 _MAX_COMMENT = 2000
 
 NOT_VALID = "This feedback link is not valid."
@@ -80,6 +94,101 @@ class FeedbackError(Exception):
     def __init__(self, message: str, status_code: int = 400) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+def feedback_moment(db: Session, appointment: Appointment) -> datetime:
+    """When the feedback message is due, as an absolute instant.
+
+    The appointment end is that instant. Scheduling compares instants, so the
+    clinic timezone does not shift the moment. Asia/Kolkata is used only when
+    a message prints the visit time. A missing or empty duration uses the
+    appointment type's saved duration, or the built-in default.
+    """
+    start = _as_utc(appointment.start_time)
+    end = _as_utc(appointment.end_time) if appointment.end_time is not None else None
+    if end is not None and end > start:
+        return end
+    minutes, _, _ = type_timing(db, appointment.appointment_type)
+    return start + timedelta(minutes=minutes)
+
+
+def ensure_visit_feedback(db: Session, appointment: Appointment) -> AppointmentFeedback | None:
+    """Keep one unsent feedback row aimed at the current end time.
+
+    A cancelled or missed visit is not asked. A request that already went out
+    is left in place so a later edit cannot send a second message.
+    """
+    if appointment.status in _SILENT_STATUSES:
+        return withdraw_feedback(db, appointment)
+    if appointment.status not in _ASKABLE_STATUSES:
+        return None
+    due = feedback_moment(db, appointment)
+    existing = _for_appointment(db, appointment.id)
+    if existing is None:
+        return _insert_feedback(db, appointment, due)
+    if _feedback_already_sent(existing):
+        return existing
+    existing.patient_id = appointment.patient_id
+    existing.scheduled_for = due
+    existing.status = FeedbackRequestStatus.scheduled.value
+    existing.error_message = None
+    existing.token_expires_at = None
+    return existing
+
+
+def send_due_feedback_for_appointment(db: Session, appointment_id: str) -> None:
+    """Send feedback whose end time has already arrived. Future rows wait for the worker."""
+    now = utcnow()
+    feedback_ids = [
+        row[0]
+        for row in (
+            db.query(AppointmentFeedback.id)
+            .filter(
+                AppointmentFeedback.appointment_id == appointment_id,
+                AppointmentFeedback.status == FeedbackRequestStatus.scheduled.value,
+                AppointmentFeedback.scheduled_for <= now,
+            )
+            .all()
+        )
+    ]
+    for feedback_id in feedback_ids:
+        try:
+            send_feedback(db, feedback_id)
+        except Exception:
+            logger.exception("Immediate feedback request failed for %s", feedback_id)
+            db.rollback()
+
+
+def _feedback_already_sent(row: AppointmentFeedback) -> bool:
+    if row.sent_at is not None or row.submitted_at is not None or row.message_id is not None:
+        return True
+    return row.status in {
+        FeedbackRequestStatus.sent.value,
+        FeedbackRequestStatus.awaiting_comment.value,
+        FeedbackRequestStatus.submitted.value,
+        FeedbackRequestStatus.sending.value,
+    }
+
+
+def _insert_feedback(db: Session, appointment: Appointment, due: datetime) -> AppointmentFeedback:
+    row = AppointmentFeedback(
+        appointment_id=appointment.id,
+        patient_id=appointment.patient_id,
+        status=FeedbackRequestStatus.scheduled.value,
+        idempotency_key=idempotency_key(appointment.id),
+        token=_new_token(),
+        scheduled_for=due,
+    )
+    try:
+        with db.begin_nested():
+            db.add(row)
+            db.flush()
+    except IntegrityError:
+        existing = _for_appointment(db, appointment.id)
+        if existing is None:
+            raise
+        return existing
+    return row
 
 
 def schedule_feedback(db: Session, appointment: Appointment) -> AppointmentFeedback | None:
@@ -134,6 +243,22 @@ def process_due_feedback() -> None:
     db = SessionLocal()
     try:
         now = utcnow()
+        # Visits booked before this scheduling existed still need one request.
+        # Older history is left alone so a deploy does not message past patients.
+        recent = (
+            db.query(Appointment)
+            .filter(
+                Appointment.status.in_(tuple(_ASKABLE_STATUSES)),
+                Appointment.end_time >= now - timedelta(hours=2),
+            )
+            .limit(200)
+            .all()
+        )
+        for appointment in recent:
+            if _for_appointment(db, appointment.id) is None:
+                ensure_visit_feedback(db, appointment)
+        db.commit()
+
         due_ids = [
             row[0]
             for row in (
@@ -208,8 +333,8 @@ def send_feedback(
             .filter(Appointment.id == row.appointment_id)
             .one_or_none()
         )
-        if appointment is None or appointment.status != AppointmentStatus.completed.value:
-            _close(db, row, FeedbackRequestStatus.not_applicable.value, "The appointment is not completed.")
+        if appointment is None or appointment.status not in _ASKABLE_STATUSES:
+            _close(db, row, FeedbackRequestStatus.not_applicable.value, "The appointment is not eligible for feedback.")
             return row
 
         patient = appointment.patient or db.get(Patient, appointment.patient_id)
@@ -228,6 +353,23 @@ def send_feedback(
                 entity_type="appointment",
                 entity_id=appointment.id,
                 details={"reason": blocked},
+            )
+            logger.info(
+                "Appointment %s feedback request suppressed. WhatsApp was not contacted.",
+                appointment.id,
+            )
+            db.commit()
+            return row
+        limited = test_recipient_block(settings, patient.phone_number)
+        if limited:
+            row.status = FeedbackRequestStatus.suppressed.value
+            row.error_message = limited[:500]
+            write_audit(
+                db,
+                action="appointment.feedback_suppressed",
+                entity_type="appointment",
+                entity_id=appointment.id,
+                details={"reason": limited},
             )
             logger.info(
                 "Appointment %s feedback request suppressed. WhatsApp was not contacted.",
@@ -282,7 +424,7 @@ def send_feedback(
 
         db.refresh(appointment)
         db.refresh(row)
-        if row.status != FeedbackRequestStatus.sending.value or appointment.status != AppointmentStatus.completed.value:
+        if row.status != FeedbackRequestStatus.sending.value or appointment.status not in _ASKABLE_STATUSES:
             if row.status == FeedbackRequestStatus.sending.value:
                 existing.status = DeliveryStatus.failed.value
                 existing.failed_at = utcnow()
@@ -338,7 +480,7 @@ def send_feedback(
         row.sent_at = now
         row.token_expires_at = now + timedelta(hours=settings.feedback_link_valid_hours)
         row.error_message = None
-        if appointment.status != AppointmentStatus.completed.value:
+        if appointment.status not in _ASKABLE_STATUSES:
             row.status = FeedbackRequestStatus.not_applicable.value
             row.error_message = (
                 "The appointment changed after the feedback request was sent. The link can no longer be used."
@@ -731,7 +873,7 @@ def _open_reply_row(db: Session, patient_id: str) -> AppointmentFeedback | None:
         .filter(
             AppointmentFeedback.patient_id == patient_id,
             AppointmentFeedback.status.in_(tuple(_OPEN_REPLY)),
-            Appointment.status == AppointmentStatus.completed.value,
+            Appointment.status.in_(tuple(_ASKABLE_STATUSES)),
         )
         .order_by(AppointmentFeedback.sent_at.desc(), AppointmentFeedback.created_at.desc())
         .all()
@@ -767,7 +909,7 @@ def _ensure_submittable(row: AppointmentFeedback) -> None:
     if row.status not in _OPEN_REPLY:
         raise FeedbackError(NOT_VALID, 404)
     appointment = row.appointment
-    if appointment is None or appointment.status != AppointmentStatus.completed.value:
+    if appointment is None or appointment.status not in _ASKABLE_STATUSES:
         raise FeedbackError(UNAVAILABLE, 410)
     if row.token_expires_at is not None and _as_utc(row.token_expires_at) <= utcnow():
         raise FeedbackError(EXPIRED, 410)

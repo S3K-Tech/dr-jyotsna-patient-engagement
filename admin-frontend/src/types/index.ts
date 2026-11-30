@@ -333,6 +333,8 @@ export type AppointmentNotification = {
   sent_at: string | null;
   error_message: string | null;
   whatsapp_message_id: string | null;
+  previous_start?: string | null;
+  new_start?: string | null;
 };
 
 export const APPOINTMENT_NOTIFICATION_LABELS: Record<string, string> = {

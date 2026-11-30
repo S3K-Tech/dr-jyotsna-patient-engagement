@@ -1,6 +1,8 @@
-import { blockCoversDay, onClinicDay, periodLabel, type CalendarMode, visibleDays } from "../lib/calendarView";
+import { entriesOnDay, visitEntries, type VisitEntry } from "../lib/appointmentCalendarEntries";
+import { blockCoversDay, periodLabel, type CalendarMode, visibleDays } from "../lib/calendarView";
 import { formatClinicDay } from "../lib/clinicTime";
 import { appointmentTypeLabel, formatVisitTime, type Appointment, type ScheduleBlock } from "../types";
+import { CancelledLabel, cancelledSurface, cancelledText } from "./CancelledAppointment";
 
 const MODES: Array<[CalendarMode, string]> = [
   ["day", "Day"],
@@ -18,6 +20,7 @@ export function AppointmentCalendar({
   onToday,
   onSelect,
   onRemoveBlock,
+  hideCancelled = false,
 }: {
   mode: CalendarMode;
   anchor: string;
@@ -28,9 +31,11 @@ export function AppointmentCalendar({
   onToday: () => void;
   onSelect: (appointment: Appointment) => void;
   onRemoveBlock?: (block: ScheduleBlock) => void;
+  hideCancelled?: boolean;
 }) {
   const days = visibleDays(anchor, mode);
   const month = anchor.slice(0, 7);
+  const entries = visitEntries(appointments, !hideCancelled);
   return (
     <section className="panel p-4" aria-label="Appointment calendar">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -68,7 +73,7 @@ export function AppointmentCalendar({
           ))}
           {days.map((day) => {
             const inMonth = day.startsWith(month);
-            const visits = onClinicDay(appointments, day);
+            const visits = entriesOnDay(entries, day);
             const closed = blocks.filter((block) => blockCoversDay(block, day));
             return (
               <div key={day} className={`min-h-24 rounded-lg border border-line p-1 ${inMonth ? "bg-white" : "bg-paper text-ink/40"}`}>
@@ -77,8 +82,29 @@ export function AppointmentCalendar({
                   <p key={block.id} className="truncate text-clay">{block.kind === "closure" ? "Closed" : "Unavailable"}</p>
                 ))}
                 {visits.slice(0, 2).map((visit) => (
-                  <button key={visit.id} type="button" className="block w-full truncate text-left hover:underline" onClick={() => onSelect(visit)}>
-                    {formatVisitTime(visit.start_time)} {visit.patient_name}
+                  <button
+                    key={visit.key}
+                    type="button"
+                    className={
+                      visit.cancelled
+                        ? `mb-0.5 block w-full rounded px-1 py-0.5 text-left ${cancelledSurface}`
+                        : "block w-full truncate text-left hover:underline"
+                    }
+                    aria-label={visitLabel(visit)}
+                    onClick={() => onSelect(visit.appointment)}
+                  >
+                    {visit.cancelled ? (
+                      <>
+                        <span className={`block truncate ${cancelledText}`}>
+                          {formatVisitTime(visit.startTime)} {visit.appointment.patient_name}
+                        </span>
+                        <CancelledLabel compact />
+                      </>
+                    ) : (
+                      <>
+                        {formatVisitTime(visit.startTime)} {visit.appointment.patient_name}
+                      </>
+                    )}
                   </button>
                 ))}
                 {visits.length > 2 && <p className="text-ink/50">+{visits.length - 2} more</p>}
@@ -89,7 +115,7 @@ export function AppointmentCalendar({
       ) : (
         <div className={`grid gap-2 ${mode === "week" ? "grid-cols-7" : "grid-cols-1"}`}>
           {days.map((day) => {
-            const visits = onClinicDay(appointments, day);
+            const visits = entriesOnDay(entries, day);
             const closed = blocks.filter((block) => blockCoversDay(block, day));
             return (
               <div key={day} className="min-h-48 rounded-xl border border-line bg-white p-2">
@@ -105,15 +131,30 @@ export function AppointmentCalendar({
                   ))}
                   {visits.map((visit) => (
                     <button
-                      key={visit.id}
+                      key={visit.key}
                       type="button"
-                      className="block w-full rounded-lg border border-line px-2 py-1.5 text-left text-xs hover:bg-paper"
-                      onClick={() => onSelect(visit)}
+                      aria-label={visitLabel(visit)}
+                      className={
+                        visit.cancelled
+                          ? `block w-full rounded-lg border px-2 py-1.5 text-left text-xs ${cancelledSurface}`
+                          : "block w-full rounded-lg border border-line bg-white px-2 py-1.5 text-left text-xs hover:bg-paper"
+                      }
+                      onClick={() => onSelect(visit.appointment)}
                     >
-                      <span className="block font-medium">{visit.patient_name}</span>
-                      <span className="block text-ink/70">{formatVisitTime(visit.start_time)}</span>
-                      <span className="block truncate text-ink/60">{appointmentTypeLabel(visit.appointment_type)}</span>
-                      <span className="block capitalize text-ink/60">{visit.status.replace("_", " ")}</span>
+                      {visit.cancelled && (
+                        <span className="mb-1 block">
+                          <CancelledLabel />
+                        </span>
+                      )}
+                      <span className={`block font-medium ${visit.cancelled ? cancelledText : ""}`}>{visit.appointment.patient_name}</span>
+                      <span className={`block ${visit.cancelled ? cancelledText : "text-ink/70"}`}>{formatVisitTime(visit.startTime)}</span>
+                      <span className={`block truncate ${visit.cancelled ? cancelledText : "text-ink/60"}`}>
+                        {appointmentTypeLabel(visit.appointment.appointment_type)}
+                      </span>
+                      {!visit.cancelled && (
+                        <span className="block capitalize text-ink/60">{visit.appointment.status.replace("_", " ")}</span>
+                      )}
+                      {visit.formerSlot && <span className="mt-1 block text-[10px] uppercase tracking-wide text-ink/50">Former time</span>}
                     </button>
                   ))}
                   {visits.length === 0 && closed.length === 0 && <p className="text-xs text-ink/40">No visits</p>}
@@ -125,4 +166,12 @@ export function AppointmentCalendar({
       )}
     </section>
   );
+}
+
+function visitLabel(visit: VisitEntry) {
+  const name = visit.appointment.patient_name;
+  const when = formatVisitTime(visit.startTime);
+  if (visit.formerSlot) return `${name}, cancelled former time, ${when}. Opens the rescheduled appointment.`;
+  if (visit.cancelled) return `${name}, cancelled, ${when}`;
+  return `${name}, ${visit.appointment.status.replace("_", " ")}, ${when}`;
 }

@@ -448,9 +448,10 @@ def test_reschedule_after_1h_sent_does_not_reuse_that_send(
     assert client.post(f"/api/appointments/{soon_id}/reminders/1h/send", headers=auth_header).status_code == 200
     pulled = _move(client, auth_header, soon_id, datetime.now(IST) + timedelta(minutes=30))
     assert pulled.status_code == 200, pulled.text
-    assert _status_map(pulled.json()) == {"24h": "Not applicable", "1h": "Not applicable"}
+    assert _status_map(pulled.json())["24h"] == "Not applicable"
+    assert _status_map(pulled.json())["1h"] == "Sent"
     process_due_reminders()
-    assert len(reminder_meta) == 2
+    assert len(reminder_meta) == 3
 
 
 def test_repeated_reschedules_do_not_create_duplicate_reminders(
@@ -656,15 +657,7 @@ def test_failed_reminder_send_is_recorded(
     patient_id = _patient(client, auth_header, "Send Failed", "9000000314")
     created = _book(client, auth_header, patient_id, datetime.now(IST) + timedelta(minutes=40))
     appointment_id = created.json()["id"]
-    with SessionLocal() as db:
-        row = (
-            db.query(AppointmentReminder)
-            .filter(AppointmentReminder.appointment_id == appointment_id, AppointmentReminder.window == "1h")
-            .one()
-        )
-        row.status = ReminderStatus.scheduled.value
-        db.commit()
-
+    assert calls["count"] == 1
     process_due_reminders()
     process_due_reminders()
     detail = client.get(f"/api/appointments/{appointment_id}", headers=auth_header).json()
@@ -745,3 +738,91 @@ def test_sent_2h_row_is_kept_and_a_new_1h_reminder_is_armed(client: TestClient, 
     assert stored["2h"] == "sent"
     assert stored["1h"] == "scheduled"
     assert abs((start.astimezone(UTC) - _due(detail.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+
+
+def _seed_named(name: str, body: str) -> None:
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(WhatsAppTemplate)
+            .filter(WhatsAppTemplate.name == name, WhatsAppTemplate.language == "en")
+            .one_or_none()
+        )
+        if row is None:
+            row = WhatsAppTemplate(name=name, language="en")
+            db.add(row)
+        row.category = "UTILITY"
+        row.status = TemplateStatus.approved.value
+        row.meta_template_id = f"meta-{name}"
+        row.components = [{"type": "BODY", "text": body}]
+        row.body_preview = body
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_one_hour_reminder_is_sent_immediately_when_booked_inside_the_hour(
+    client: TestClient, auth_header: dict[str, str], reminder_meta, monkeypatch
+):
+    _seed_named("appointment_reminder_1h", "Hello {{1}}, your visit is at {{2}}.")
+    settings = get_settings()
+    monkeypatch.setattr(settings, "whatsapp_appointment_reminder_1h_template_name", "appointment_reminder_1h")
+    monkeypatch.setattr(settings, "whatsapp_test_recipients", "")
+    patient_id = _patient(client, auth_header, "Soon Visit", "9000000317")
+    start = datetime.now(IST) + timedelta(minutes=40)
+    created = _book(client, auth_header, patient_id, start)
+    assert created.status_code == 201, created.text
+    statuses = _status_map(created.json())
+    assert statuses["24h"] == "Not applicable"
+    assert statuses["1h"] == "Sent"
+    assert len(reminder_meta) == 1
+    assert reminder_meta[0]["template"]["name"] == "appointment_reminder_1h"
+    params = [item["text"] for item in reminder_meta[0]["template"]["components"][0]["parameters"]]
+    assert params[0] == "Soon"
+    assert params[1].endswith("PM") or params[1].endswith("AM")
+    assert "Hospital" not in params[1]
+    due = _due(created.json(), "1h")
+    assert abs((start.astimezone(UTC) - due) - timedelta(hours=1)) < timedelta(seconds=2)
+    process_due_reminders()
+    assert len(reminder_meta) == 1
+
+    cancelled = client.post(f"/api/appointments/{created.json()['id']}/cancel", headers=auth_header)
+    assert cancelled.status_code == 200, cancelled.text
+    assert _status_map(cancelled.json())["1h"] == "Sent"
+    process_due_reminders()
+    assert len(reminder_meta) == 1
+
+
+def test_a_normal_one_hour_reminder_stays_scheduled_until_it_is_due(
+    client: TestClient, auth_header: dict[str, str], reminder_meta
+):
+    _seed_template()
+    patient_id = _patient(client, auth_header, "Later Visit", "9000000318")
+    start = datetime.now(IST) + timedelta(hours=5)
+    created = _book(client, auth_header, patient_id, start)
+    assert created.status_code == 201, created.text
+    assert _status_map(created.json())["1h"] == "Scheduled"
+    assert abs((start.astimezone(UTC) - _due(created.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+    process_due_reminders()
+    assert reminder_meta == []
+    assert _status_map(client.get(f"/api/appointments/{created.json()['id']}", headers=auth_header).json())["1h"] == "Scheduled"
+
+
+def test_reminder_outside_the_test_list_is_not_sent(
+    client: TestClient, auth_header: dict[str, str], reminder_meta, monkeypatch
+):
+    _seed_template()
+    monkeypatch.setattr(get_settings(), "whatsapp_test_recipients", "9000000319")
+    allowed = _patient(client, auth_header, "Allowed", "9000000319")
+    blocked = _patient(client, auth_header, "Blocked", "9000000320")
+    start = datetime.now(IST) + timedelta(minutes=30)
+    blocked_visit = _book(client, auth_header, blocked, start)
+    assert blocked_visit.status_code == 201, blocked_visit.text
+    assert _status_map(blocked_visit.json())["1h"] == "Suppressed"
+    assert reminder_meta == []
+    assert _message_count(blocked) == 0
+    assert client.post(f"/api/appointments/{blocked_visit.json()['id']}/cancel", headers=auth_header).status_code == 200
+    allowed_visit = _book(client, auth_header, allowed, start + timedelta(minutes=5))
+    assert allowed_visit.status_code == 201, allowed_visit.text
+    assert _status_map(allowed_visit.json())["1h"] == "Sent"
+    assert len(reminder_meta) == 1

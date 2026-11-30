@@ -30,7 +30,7 @@ _MEDIA_HEADERS = {"IMAGE", "VIDEO", "DOCUMENT"}
 @dataclass(frozen=True)
 class FeedbackTemplatePlan:
     body_parameters: list[str]
-    button_index: int
+    button_index: int | None
     token_parameter: str
 
 
@@ -64,14 +64,15 @@ def build_feedback_components(
                 "parameters": [{"type": "text", "text": value} for value in plan.body_parameters],
             }
         )
-    components.append(
-        {
-            "type": "button",
-            "sub_type": "url",
-            "index": str(plan.button_index),
-            "parameters": [{"type": "text", "text": plan.token_parameter}],
-        }
-    )
+    if plan.button_index is not None:
+        components.append(
+            {
+                "type": "button",
+                "sub_type": "url",
+                "index": str(plan.button_index),
+                "parameters": [{"type": "text", "text": plan.token_parameter}],
+            }
+        )
     return components
 
 
@@ -116,7 +117,13 @@ def _body_values(text: str, patient_name: str) -> list[str]:
     return []
 
 
-def _url_button_index(template: WhatsAppTemplate) -> int:
+def _url_button_index(template: WhatsAppTemplate) -> int | None:
+    """Index of a URL button that needs the private token.
+
+    The approved appointment_feedback_request template uses a static URL, so it
+    is sent with body variables only. A template whose URL is ``{{1}}`` still
+    receives the token. Anything else is refused.
+    """
     found: list[tuple[int, str]] = []
     for component in _components(template):
         if str(component.get("type") or "").upper() != "BUTTONS":
@@ -127,13 +134,16 @@ def _url_button_index(template: WhatsAppTemplate) -> int:
                 continue
             if str(button.get("type") or "").upper() == "URL":
                 found.append((index, str(button.get("url") or "")))
+    if not found:
+        return None
     if len(found) != 1:
         raise MetaAPIError(
-            "The feedback template needs one URL button with a single {{1}} variable for the private link. "
-            "No WhatsApp message was sent."
+            "The feedback template needs one URL button. No WhatsApp message was sent."
         )
     index, url = found[0]
     names = _VARIABLE.findall(url)
+    if not names:
+        return None
     if names != ["1"]:
         raise MetaAPIError(
             "The feedback template URL button must use only {{1}} for the private link. "

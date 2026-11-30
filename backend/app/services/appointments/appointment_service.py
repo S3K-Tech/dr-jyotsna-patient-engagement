@@ -9,9 +9,11 @@ is supplied by a later integration.
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.appointment import Appointment
+from app.models.appointment_notification import AppointmentNotification
 from app.models.base import utcnow
 from app.models.enums import AppointmentStatus, AppointmentType, ConsultationStatus
 from app.models.patient import Patient
@@ -115,6 +117,23 @@ def create_appointment(
     return _reload(db, appointment.id)
 
 
+def _former_slot_ids(db: Session, start: datetime, end: datetime):
+    """Visits whose previous time still falls in this window after a reschedule.
+
+    The live row keeps the new time. The old time stays available so the calendar
+    can show it as cancelled history without deleting or copying the appointment.
+    """
+    return (
+        db.query(AppointmentNotification.appointment_id)
+        .filter(
+            AppointmentNotification.event == "rescheduled",
+            AppointmentNotification.previous_start.is_not(None),
+            AppointmentNotification.previous_start >= start,
+            AppointmentNotification.previous_start < end,
+        )
+    )
+
+
 def list_appointments(
     db: Session,
     *,
@@ -135,13 +154,28 @@ def list_appointments(
     if range_start is not None and range_end is not None:
         start = _require_aware(range_start, "range start")
         end = _require_aware(range_end, "range end")
-        query = query.filter(Appointment.start_time < end, Appointment.end_time > start)
+        query = query.filter(
+            or_(
+                and_(Appointment.start_time < end, Appointment.end_time > start),
+                Appointment.id.in_(_former_slot_ids(db, start, end)),
+            )
+        )
     elif on_date is not None:
         start, end = _day_bounds(on_date)
-        query = query.filter(Appointment.start_time >= start, Appointment.start_time < end)
+        query = query.filter(
+            or_(
+                and_(Appointment.start_time >= start, Appointment.start_time < end),
+                Appointment.id.in_(_former_slot_ids(db, start, end)),
+            )
+        )
     elif view == "today":
         start, end = _day_bounds(utcnow().astimezone(CLINIC_TZ).date())
-        query = query.filter(Appointment.start_time >= start, Appointment.start_time < end)
+        query = query.filter(
+            or_(
+                and_(Appointment.start_time >= start, Appointment.start_time < end),
+                Appointment.id.in_(_former_slot_ids(db, start, end)),
+            )
+        )
     if view == "upcoming":
         query = query.filter(
             Appointment.start_time >= utcnow(),
@@ -316,19 +350,20 @@ def _commit_and_notify(db: Session, appointment_id: str) -> None:
     """Commit the visit first. WhatsApp runs only after that commit succeeds."""
     db.commit()
     from app.services.appointments.lifecycle_service import deliver_scheduled_notifications
+    from app.services.appointments.reminder_service import send_due_one_hour_reminders
+    from app.services.appointments.feedback_service import send_due_feedback_for_appointment
 
     deliver_scheduled_notifications(db, appointment_id)
+    send_due_one_hour_reminders(db, appointment_id)
+    send_due_feedback_for_appointment(db, appointment_id)
 
 
 def _sync_feedback(db: Session, appointment: Appointment, *, previous_status: str | None) -> None:
-    """One feedback request when a visit becomes completed. No send in this transaction."""
-    from app.services.appointments.feedback_service import schedule_feedback, withdraw_feedback
+    """Aim one feedback request at the visit end. No send in this transaction."""
+    del previous_status
+    from app.services.appointments.feedback_service import ensure_visit_feedback
 
-    if appointment.status == AppointmentStatus.completed.value and previous_status != AppointmentStatus.completed.value:
-        schedule_feedback(db, appointment)
-        return
-    if previous_status == AppointmentStatus.completed.value and appointment.status != AppointmentStatus.completed.value:
-        withdraw_feedback(db, appointment)
+    ensure_visit_feedback(db, appointment)
 
 
 def _queue_booked(db: Session, appointment: Appointment) -> None:

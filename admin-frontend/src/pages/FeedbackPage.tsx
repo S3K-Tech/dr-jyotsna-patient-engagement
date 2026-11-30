@@ -46,8 +46,7 @@ export function FeedbackPage() {
     <div>
       <PageHeader title="Feedback" />
       <p className="mb-4 text-sm text-ink/70">
-        Requests go out after a completed visit, once the waiting period has passed. Cancelled and missed visits are
-        not included.
+        Requests go out at the appointment's end time. Cancelled and missed visits are not included.
       </p>
       <FeedbackFiltersBar filters={filters} onChange={setFilters} />
       {error && (

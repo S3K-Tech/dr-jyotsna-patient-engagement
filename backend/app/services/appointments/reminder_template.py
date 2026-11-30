@@ -42,16 +42,24 @@ def reminder_body_values(
     appointment: Appointment,
     clinic_name: str,
     clinic_tz: ZoneInfo = CLINIC_TZ,
+    window: str | None = None,
 ) -> list[str]:
     count = _body_variable_count(template_body_text(template))
     start = _as_clinic_local(appointment.start_time, clinic_tz)
-    values = [
-        first_name(patient.name),
-        parameter_text(clinic_name),
-        start.strftime("%d %b %Y"),
-        start.strftime("%I:%M %p").lstrip("0"),
-        parameter_text(TYPE_LABELS.get(appointment.appointment_type, appointment.appointment_type)),
-    ]
+    name = first_name(patient.name)
+    clinic = parameter_text(clinic_name)
+    visit_date = start.strftime("%d %b %Y")
+    visit_time = start.strftime("%I:%M %p").lstrip("0")
+    kind = parameter_text(TYPE_LABELS.get(appointment.appointment_type, appointment.appointment_type))
+    # Approved window templates are shorter than the generic five-variable reminder.
+    # appointment_reminder_1h: {{1}} name, {{2}} time.
+    # appointment_reminder_24h: {{1}} name, {{2}} date, {{3}} time.
+    if window == "1h" and count <= 2:
+        values = [name, visit_time]
+    elif window == "24h" and count <= 3:
+        values = [name, visit_date, visit_time]
+    else:
+        values = [name, clinic, visit_date, visit_time, kind]
     return [parameter_text(value) for value in values[:count]]
 
 
@@ -62,6 +70,7 @@ def build_reminder_components(
     appointment: Appointment,
     clinic_name: str,
     clinic_tz: ZoneInfo = CLINIC_TZ,
+    window: str | None = None,
 ) -> list[dict[str, Any]]:
     values = reminder_body_values(
         template,
@@ -69,6 +78,7 @@ def build_reminder_components(
         appointment=appointment,
         clinic_name=clinic_name,
         clinic_tz=clinic_tz,
+        window=window,
     )
     if not values:
         return []
@@ -87,6 +97,7 @@ def render_reminder_body(
     appointment: Appointment,
     clinic_name: str,
     clinic_tz: ZoneInfo = CLINIC_TZ,
+    window: str | None = None,
 ) -> str:
     text = template_body_text(template)
     values = reminder_body_values(
@@ -95,6 +106,7 @@ def render_reminder_body(
         appointment=appointment,
         clinic_name=clinic_name,
         clinic_tz=clinic_tz,
+        window=window,
     )
 
     def substitute(match: re.Match[str]) -> str:

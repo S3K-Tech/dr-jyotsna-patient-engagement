@@ -402,3 +402,59 @@ def test_calendar_gateway_stores_returned_event_id(client: TestClient, auth_head
     plain = client.get("/api/appointments?patient_id=" + patient_id, headers=auth_header)
     without_calendar = [item for item in plain.json()["items"] if item["id"] != appointment_id]
     assert without_calendar[0]["calendar_event_id"] is None
+
+
+def test_reschedule_keeps_the_old_time_on_the_calendar_range(client: TestClient, auth_header: dict[str, str]):
+    patient_id = _patient(client, auth_header, "Moved Visit", "9876543299")
+    start = datetime(2027, 12, 3, 15, 30, tzinfo=IST)
+    created = _book(client, auth_header, patient_id, start, minutes=30)
+    assert created.status_code == 201, created.text
+    appointment_id = created.json()["id"]
+    new_start = datetime(2027, 12, 10, 10, 5, tzinfo=IST)
+    moved = client.patch(
+        f"/api/appointments/{appointment_id}",
+        headers=auth_header,
+        json={
+            "start_time": new_start.isoformat(),
+            "end_time": (new_start + timedelta(minutes=30)).isoformat(),
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    body = moved.json()
+    assert body["id"] == appointment_id
+    assert body["status"] == "rescheduled"
+    events = [item["event"] for item in body["notifications"]]
+    assert events.count("booked") == 1
+    assert events.count("rescheduled") == 1
+    assert "cancelled" not in events
+    notice = next(item for item in body["notifications"] if item["event"] == "rescheduled")
+    assert notice["previous_start"] is not None
+    assert notice["new_start"] is not None
+    assert sorted(item["window"] for item in body["reminders"]) == ["1h", "24h"]
+
+    kept_rows = client.get(f"/api/appointments?patient_id={patient_id}", headers=auth_header)
+    assert kept_rows.status_code == 200, kept_rows.text
+    assert kept_rows.json()["total"] == 1
+    assert kept_rows.json()["items"][0]["id"] == appointment_id
+
+    old_day = client.get(
+        "/api/appointments",
+        headers=auth_header,
+        params={"range_start": "2027-12-02T18:30:00+00:00", "range_end": "2027-12-03T18:30:00+00:00"},
+    )
+    assert old_day.status_code == 200, old_day.text
+    assert appointment_id in {item["id"] for item in old_day.json()["items"]}
+
+    new_day = client.get(
+        "/api/appointments",
+        headers=auth_header,
+        params={"range_start": "2027-12-09T18:30:00+00:00", "range_end": "2027-12-10T18:30:00+00:00"},
+    )
+    assert new_day.status_code == 200, new_day.text
+    assert appointment_id in {item["id"] for item in new_day.json()["items"]}
+
+    cancelled = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
+    assert cancelled.status_code == 200, cancelled.text
+    kept = client.get(f"/api/appointments/{appointment_id}", headers=auth_header)
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["status"] == "cancelled"

@@ -33,6 +33,7 @@ from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
 from app.services.whatsapp.template_registry import UTILITY, TemplateLookup, resolve_template
+from app.services.whatsapp.test_recipients import test_recipient_block
 
 logger = logging.getLogger(__name__)
 
@@ -126,8 +127,13 @@ def ensure_reminders(
         if _already_sent(db, row) and not start_changed:
             continue
 
+        visit_open = _visit_still_open(appointment, start, now)
+        # The 1-hour reminder still goes out when the visit is booked inside that hour.
+        # The 24-hour reminder does not: that window has already closed.
+        send_even_if_due = window == ReminderWindow.hours_1.value and visit_open
+
         if _already_sent(db, row) and start_changed:
-            if _visit_still_open(appointment, start, now) and new_due > now:
+            if visit_open and (new_due > now or send_even_if_due):
                 _rearm(row, new_due)
             else:
                 row.scheduled_for = new_due
@@ -138,12 +144,19 @@ def ensure_reminders(
         row.scheduled_for = new_due
         due = _as_utc(row.scheduled_for)
 
-        if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now:
+        if not visit_open:
             row.status = ReminderStatus.not_applicable.value
             row.error_message = None
             continue
 
-        if due > now:
+        if due > now or send_even_if_due:
+            # A failed or suppressed row stays that way until the visit time changes.
+            # Otherwise every worker poll would send the 1-hour reminder again.
+            if not start_changed and row.status in {
+                ReminderStatus.failed.value,
+                ReminderStatus.suppressed.value,
+            }:
+                continue
             row.status = ReminderStatus.scheduled.value
             row.error_message = None
             continue
@@ -217,7 +230,7 @@ def _adopt_legacy_short_window(db: Session, appointment: Appointment) -> None:
     due = start - REMINDER_OFFSETS[ReminderWindow.hours_1.value]
     legacy.window = ReminderWindow.hours_1.value
     legacy.scheduled_for = due
-    if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now or due <= now:
+    if appointment.status in TERMINAL_APPOINTMENT_STATUSES or start <= now:
         legacy.status = ReminderStatus.not_applicable.value
     else:
         legacy.status = ReminderStatus.scheduled.value
@@ -421,6 +434,10 @@ def send_reminder(
         if blocked:
             _suppress_reminder(db, reminder, appointment, blocked)
             return reminder
+        limited = test_recipient_block(settings, patient.phone_number)
+        if limited:
+            _suppress_reminder(db, reminder, appointment, limited)
+            return reminder
 
         lookup = _resolve_template(db, settings, reminder.window)
         template = lookup.template
@@ -462,6 +479,7 @@ def send_reminder(
                 patient=patient,
                 appointment=appointment,
                 clinic_name=settings.clinic_display_name,
+                window=reminder.window,
             )
         except MetaAPIError as exc:
             _fail_reminder(db, reminder, f"{exc} No WhatsApp message was sent.")
@@ -501,6 +519,7 @@ def send_reminder(
                     patient=patient,
                     appointment=appointment,
                     clinic_name=settings.clinic_display_name,
+                    window=reminder.window,
                 )
                 sent = client.send_template(
                     to_e164=patient.phone_number,
@@ -537,6 +556,35 @@ def send_reminder(
     finally:
         _unlock(db, lock_key)
         local_lock.release()
+
+
+def send_due_one_hour_reminders(db: Session, appointment_id: str) -> None:
+    """Send a 1-hour reminder that is already due and still before the visit.
+
+    Booking inside the hour leaves the row scheduled with a due time in the past.
+    This runs after the appointment commit so the patient is not waiting on the
+    worker poll. The worker still sends any row this call does not finish.
+    """
+    now = utcnow()
+    reminder_ids = [
+        row[0]
+        for row in (
+            db.query(AppointmentReminder.id)
+            .filter(
+                AppointmentReminder.appointment_id == appointment_id,
+                AppointmentReminder.window == ReminderWindow.hours_1.value,
+                AppointmentReminder.status == ReminderStatus.scheduled.value,
+                AppointmentReminder.scheduled_for <= now,
+            )
+            .all()
+        )
+    ]
+    for reminder_id in reminder_ids:
+        try:
+            send_reminder(db, reminder_id)
+        except Exception:
+            logger.exception("Immediate 1-hour reminder failed for %s", reminder_id)
+            db.rollback()
 
 
 def send_reminder_now(
