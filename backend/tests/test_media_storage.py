@@ -65,6 +65,23 @@ def test_upload_recreates_storage_directory_removed_at_runtime(client: TestClien
     assert (root / key).is_file()
 
 
+def test_uploaded_media_can_be_deleted_from_library(client: TestClient, auth_header, monkeypatch, tmp_path):
+    root = tmp_path / "library"
+    monkeypatch.setattr(get_settings(), "storage_local_path", str(root))
+    preview = _upload(client, auth_header)
+    key = preview
+    listed = client.get("/api/content", headers=auth_header)
+    assert listed.status_code == 200
+    item_id = listed.json()[0]["id"]
+    assert (root / key).is_file()
+
+    removed = client.delete(f"/api/content/{item_id}", headers=auth_header)
+    assert removed.status_code == 204, removed.text
+    assert client.get("/api/content", headers=auth_header).json() == []
+    assert not (root / key).exists()
+    assert client.get(f"/media/{key}").status_code == 404
+
+
 def test_media_route_does_not_serve_hidden_or_outside_files(client: TestClient):
     root = Path(get_settings().storage_local_path)
     root.mkdir(parents=True, exist_ok=True)

@@ -29,16 +29,15 @@ from app.models.enums import (
     MessageDirection,
     MessageType,
     ReminderStatus,
-    TemplateStatus,
 )
 from app.models.message import Message
 from app.models.patient import Patient
-from app.models.whatsapp import WhatsAppTemplate
 from app.services.appointments.appointment_service import UPCOMING_STATUSES, _as_utc
 from app.services.appointments.lifecycle_template import build_lifecycle_components, render_lifecycle_body
 from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
+from app.services.whatsapp.template_registry import UTILITY, TemplateLookup, resolve_template
 
 logger = logging.getLogger(__name__)
 
@@ -177,16 +176,10 @@ def deliver_notification(
             _suppress(db, notice, appointment, blocked)
             return notice
 
-        template = _resolve_template(db, settings, notice.event)
+        lookup = _resolve_template(db, settings, notice.event)
+        template = lookup.template
         if template is None:
-            env_name = _TEMPLATE_ENV.get(notice.event, "the lifecycle template setting")
-            _close(
-                db,
-                notice,
-                ReminderStatus.failed.value,
-                f"The appointment {notice.event} template is not configured or not approved. "
-                f"Set {env_name} to an approved Meta UTILITY template. No WhatsApp message was sent.",
-            )
+            _close(db, notice, ReminderStatus.failed.value, lookup.problem)
             return notice
 
         existing = db.query(Message).filter(Message.idempotency_key == notice.idempotency_key).one_or_none()
@@ -364,22 +357,22 @@ def _stamp(value: datetime | None) -> str:
     return due.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _resolve_template(db: Session, settings: Settings, event: str) -> WhatsAppTemplate | None:
+def _resolve_template(db: Session, settings: Settings, event: str) -> TemplateLookup:
     field = _TEMPLATE_FIELDS.get(event)
     if field is None:
-        return None
-    name = str(getattr(settings, field, "") or "").strip()
-    language = settings.whatsapp_appointment_lifecycle_template_language.strip() or "en"
-    if not name:
-        return None
-    return (
-        db.query(WhatsAppTemplate)
-        .filter(
-            WhatsAppTemplate.name == name,
-            WhatsAppTemplate.language == language,
-            WhatsAppTemplate.status == TemplateStatus.approved.value,
+        return TemplateLookup(
+            template=None,
+            problem=f"The appointment {event} notice has no template mapping. No WhatsApp message was sent.",
         )
-        .one_or_none()
+    return resolve_template(
+        db,
+        purpose=f"appointment {event} notice",
+        name=str(getattr(settings, field, "") or ""),
+        language=settings.whatsapp_appointment_lifecycle_template_language,
+        name_env=_TEMPLATE_ENV[event],
+        language_env="WHATSAPP_APPOINTMENT_LIFECYCLE_TEMPLATE_LANGUAGE",
+        category=UTILITY,
+        body_only=True,
     )
 
 

@@ -9,6 +9,17 @@ from app.models.patient import Patient, PatientOptIn
 _SENT = {DeliveryStatus.sent.value, DeliveryStatus.delivered.value, DeliveryStatus.read.value}
 _DELIVERED = {DeliveryStatus.delivered.value, DeliveryStatus.read.value}
 
+DELIVERY_LABELS = {
+    DeliveryStatus.pending.value: "Queued",
+    DeliveryStatus.sending.value: "Sending",
+    DeliveryStatus.sent.value: "Sent · awaiting delivery confirmation",
+    DeliveryStatus.delivered.value: "Delivered",
+    DeliveryStatus.read.value: "Read",
+    DeliveryStatus.failed.value: "Failed",
+    DeliveryStatus.uncertain.value: "Unknown · awaiting delivery confirmation",
+    DeliveryStatus.skipped.value: "Excluded",
+}
+
 
 def overview(db: Session) -> dict:
     total_patients = (
@@ -75,14 +86,12 @@ def campaign_stats(db: Session, campaign_id: str) -> dict:
     delivered = sum(counts.get(status, 0) for status in _DELIVERED)
     read = counts.get(DeliveryStatus.read.value, 0)
     failed = counts.get(DeliveryStatus.failed.value, 0)
-    pending = sum(
-        counts.get(status, 0)
-        for status in (
-            DeliveryStatus.pending.value,
-            DeliveryStatus.sending.value,
-            DeliveryStatus.uncertain.value,
-        )
-    )
+    queued = counts.get(DeliveryStatus.pending.value, 0)
+    sending = counts.get(DeliveryStatus.sending.value, 0)
+    # Accepted by Meta and still waiting for a delivered or read webhook.
+    awaiting_delivery = counts.get(DeliveryStatus.sent.value, 0)
+    unknown = counts.get(DeliveryStatus.uncertain.value, 0)
+    pending = queued
     excluded = counts.get(DeliveryStatus.skipped.value, 0)
     replies = (
         db.query(func.count(Message.id))
@@ -90,17 +99,44 @@ def campaign_stats(db: Session, campaign_id: str) -> dict:
         .scalar()
         or 0
     )
+    recipients = (
+        db.query(CampaignRecipient, Patient.name, Message.whatsapp_message_id)
+        .join(Patient, Patient.id == CampaignRecipient.patient_id)
+        .outerjoin(Message, Message.id == CampaignRecipient.message_id)
+        .filter(CampaignRecipient.campaign_id == campaign_id)
+        .order_by(Patient.name.asc(), CampaignRecipient.id.asc())
+        .all()
+    )
     return {
         "total_recipients": total,
         "sent": sent,
+        "queued": queued,
+        "sending": sending,
+        "awaiting_delivery": awaiting_delivery,
         "delivered": delivered,
         "read": read,
         "failed": failed,
+        "unknown": unknown,
         "pending": pending,
         "excluded": excluded,
         "replies": replies,
         "delivery_rate": _rate(delivered, sent),
         "read_rate": _rate(read, sent),
+        "recipients": [
+            {
+                "patient_id": recipient.patient_id,
+                "patient_name": name or "Patient",
+                "status": recipient.status,
+                "status_label": DELIVERY_LABELS.get(recipient.status, recipient.status),
+                "has_whatsapp_message_id": bool(wamid),
+                "error_message": recipient.error_message,
+                "sent_at": recipient.sent_at,
+                "delivered_at": recipient.delivered_at,
+                "read_at": recipient.read_at,
+                "failed_at": recipient.failed_at,
+            }
+            for recipient, name, wamid in recipients
+        ],
     }
 
 

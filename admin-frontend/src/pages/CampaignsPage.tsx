@@ -51,7 +51,10 @@ export function CampaignsPage() {
         title="Campaigns"
         action={
           can(admin, "campaigns.create") ? (
-            <Link className="primary inline-block" to="/campaigns/new">{draft ? "New campaign" : "Create campaign"}</Link>
+            <span className="flex flex-wrap items-center gap-2">
+              <Link className="secondary inline-block" to="/content">Media library</Link>
+              <Link className="primary inline-block" to="/campaigns/new">{draft ? "New campaign" : "Create campaign"}</Link>
+            </span>
           ) : undefined
         }
       />

@@ -51,6 +51,11 @@ from app.services.whatsapp.template_payload import (
     template_body_text,
     template_header_format,
 )
+from app.services.whatsapp.template_registry import (
+    MARKETING,
+    automated_workflow_template,
+    campaign_unfillable_component,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -240,16 +245,30 @@ def send_campaign(db: Session, campaign_id: str) -> None:
             return
 
         template = db.get(WhatsAppTemplate, campaign.whatsapp_template_id) if campaign.whatsapp_template_id else None
+        problem = None
         if template is None or template.status != TemplateStatus.approved.value:
+            problem = "The selected WhatsApp template is not approved."
+        else:
+            problem = _campaign_category_problem(template)
+        if problem:
             db.refresh(campaign)
             if campaign.status != CampaignStatus.cancelled.value:
-                _fail_campaign(db, campaign, "The selected WhatsApp template is not approved.")
+                logger.warning("Campaign %s was not sent: %s", campaign.id, problem)
+                _fail_campaign(db, campaign, problem)
             return
 
         ensure_recipient_snapshot(db, campaign)
         db.commit()
 
         content = db.get(Content, campaign.content_id) if campaign.content_id else None
+        try:
+            _validate_template_fit(template, content, campaign.message_text)
+        except CampaignError as exc:
+            db.refresh(campaign)
+            if campaign.status != CampaignStatus.cancelled.value:
+                logger.warning("Campaign %s was not sent: %s", campaign.id, exc)
+                _fail_campaign(db, campaign, str(exc))
+            return
         recipients = (
             db.query(CampaignRecipient)
             .filter(CampaignRecipient.campaign_id == campaign.id)
@@ -484,13 +503,19 @@ def _send_to_patient(
         db.commit()
         return
 
-    if existing and existing.status == DeliveryStatus.pending.value and not existing.whatsapp_message_id:
-        recipient.status = DeliveryStatus.pending.value
-        recipient.message_id = existing.id
-        recipient.error_message = (
+    if existing and not existing.whatsapp_message_id and existing.status in {
+        DeliveryStatus.pending.value,
+        DeliveryStatus.sending.value,
+    }:
+        note = (
             "A previous attempt did not confirm a WhatsApp message id. "
-            "It was not retried automatically."
+            "It was not retried automatically, and it was not marked delivered."
         )
+        existing.status = DeliveryStatus.uncertain.value
+        existing.error_message = note
+        recipient.status = DeliveryStatus.uncertain.value
+        recipient.message_id = existing.id
+        recipient.error_message = note
         db.commit()
         return
 
@@ -525,6 +550,11 @@ def _send_to_patient(
         recipient.message_id = existing.id
         db.commit()
 
+    existing.status = DeliveryStatus.sending.value
+    recipient.status = DeliveryStatus.sending.value
+    recipient.message_id = existing.id
+    db.commit()
+
     try:
         components = build_template_components(template, patient, content, storage, campaign.message_text)
         sent = whatsapp.send_template(
@@ -539,8 +569,8 @@ def _send_to_patient(
         recipient.error_message = str(exc)[:500]
         recipient.message_id = existing.id
         if exc.ambiguous:
-            existing.status = DeliveryStatus.pending.value
-            recipient.status = DeliveryStatus.pending.value
+            existing.status = DeliveryStatus.uncertain.value
+            recipient.status = DeliveryStatus.uncertain.value
         else:
             existing.status = DeliveryStatus.failed.value
             existing.failed_at = now
@@ -551,13 +581,27 @@ def _send_to_patient(
 
     now = utcnow()
     existing.whatsapp_message_id = sent.whatsapp_message_id
-    existing.status = DeliveryStatus.sent.value
-    existing.sent_at = now
-    recipient.status = DeliveryStatus.sent.value
-    recipient.sent_at = now
     recipient.message_id = existing.id
-    recipient.error_message = None
+    if sent.message_status == "held_for_quality_assessment":
+        note = (
+            "WhatsApp accepted the request but is holding it for a quality review. "
+            "It has not been delivered."
+        )
+        existing.status = DeliveryStatus.uncertain.value
+        existing.error_message = note
+        recipient.status = DeliveryStatus.uncertain.value
+        recipient.error_message = note
+    else:
+        # The send API returned a message id. That is acceptance, not handset delivery.
+        existing.status = DeliveryStatus.sent.value
+        existing.sent_at = now
+        existing.error_message = None
+        recipient.status = DeliveryStatus.sent.value
+        recipient.sent_at = now
+        recipient.error_message = None
+    db.commit()
     _record_campaign_thread(db, patient, existing, template)
+    _apply_buffered_delivery(db, existing)
     db.commit()
 
 
@@ -617,6 +661,11 @@ def refresh_campaign_outcome(db: Session, campaign: Campaign) -> None:
                 problems.append(f"{len(failed)} of {len(attempted)} recipients failed.")
             if pending:
                 problems.append("Some recipients were not confirmed as sent.")
+            unconfirmed = [row for row in attempted if row.status == DeliveryStatus.uncertain.value]
+            if unconfirmed:
+                problems.append(
+                    f"{len(unconfirmed)} of {len(attempted)} recipients have no delivery confirmation."
+                )
             campaign.failure_reason = " ".join(problems) or None
     campaign.updated_at = utcnow()
 
@@ -626,6 +675,12 @@ def _fail_campaign(db: Session, campaign: Campaign, reason: str) -> None:
     campaign.failure_reason = reason
     campaign.completed_at = utcnow()
     db.commit()
+
+
+def _apply_buffered_delivery(db: Session, message: Message) -> None:
+    from app.webhooks.whatsapp_webhook_service import apply_recorded_status
+
+    apply_recorded_status(db, message)
 
 
 def _mirror_message(recipient: CampaignRecipient, message: Message) -> None:
@@ -655,13 +710,19 @@ def _validate_template_fit(template: WhatsAppTemplate, content: Content | None, 
     header = template_header_format(template)
     if header is None:
         return
+    if header == "DOCUMENT":
+        raise CampaignError(
+            "This WhatsApp message format needs a document. Campaigns can attach a JPG, PNG, or MP4 only."
+        )
     if content is None or not content.storage_key:
         raise CampaignError(f"This WhatsApp message format needs an attached {header.lower()}.")
     mime = (content.mime_type or "").lower()
-    if header == "IMAGE" and not mime.startswith("image/"):
-        raise CampaignError("This WhatsApp message format needs an image. Attach an image instead.")
-    if header == "VIDEO" and not mime.startswith("video/"):
-        raise CampaignError("This WhatsApp message format needs a video. Attach a video instead.")
+    if header == "IMAGE" and mime not in {"image/jpeg", "image/png"}:
+        raise CampaignError("This WhatsApp message format needs a JPG or PNG image.")
+    if header == "VIDEO" and mime != "video/mp4":
+        raise CampaignError(
+            "This WhatsApp message format needs an MP4 video. Other video types are not sent."
+        )
 
 
 def _validate_selected_patients(db: Session, patient_ids: list[str]) -> list[str]:
@@ -704,6 +765,9 @@ def _require_sendable_template(db: Session, campaign: Campaign) -> WhatsAppTempl
         raise CampaignError("Template was not found.", 404)
     if template.status != TemplateStatus.approved.value:
         raise CampaignError("Only a Meta-approved WhatsApp template can be sent.")
+    problem = _campaign_category_problem(template)
+    if problem:
+        raise CampaignError(problem)
     return template
 
 
@@ -711,7 +775,35 @@ def _approved_or_known_template(db: Session, template_id: str) -> WhatsAppTempla
     template = db.get(WhatsAppTemplate, template_id)
     if template is None:
         raise CampaignError("Template was not found.", 404)
+    problem = _campaign_category_problem(template)
+    if problem:
+        raise CampaignError(problem)
     return template
+
+
+def _campaign_category_problem(template: WhatsAppTemplate) -> str | None:
+    """Broadcasts are promotional in Meta's terms, so only MARKETING templates may carry them.
+
+    UTILITY templates such as appointment notices must stay tied to one patient's visit.
+    Catalog, authentication, and other formats this product cannot fill are refused too.
+    """
+    category = (template.category or "").strip().upper()
+    if category != MARKETING:
+        return (
+            f"The WhatsApp template '{template.name}' is a {category or 'uncategorised'} template. "
+            "Campaigns can only use a MARKETING template."
+        )
+    if automated_workflow_template(template.name):
+        return (
+            f"The WhatsApp template '{template.name}' is reserved for automated appointment or feedback "
+            "messages and cannot be used for a campaign."
+        )
+    extra = campaign_unfillable_component(template)
+    if extra:
+        return (
+            f"The WhatsApp template '{template.name}' has {extra}, which campaigns cannot fill."
+        )
+    return None
 
 
 def _validate_audience(audience_type: str) -> None:

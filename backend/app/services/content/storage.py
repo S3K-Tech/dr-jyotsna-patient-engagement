@@ -40,6 +40,9 @@ class MediaStorage:
     def public_url(self, key: str) -> str | None:
         raise NotImplementedError
 
+    def delete(self, key: str) -> None:
+        raise NotImplementedError
+
 
 class LocalMediaStorage(MediaStorage):
     def __init__(self, root: Path, public_base_url: str, max_bytes: int) -> None:
@@ -94,6 +97,16 @@ class LocalMediaStorage(MediaStorage):
         if not self.public_base_url:
             return None
         return f"{self.public_base_url}/media/{Path(key).name}"
+
+    def delete(self, key: str) -> None:
+        try:
+            path = self.path_for(key)
+        except StorageError:
+            return
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise StorageError(f"Could not remove media file {key}.") from exc
 
 
 def get_storage(settings: Settings | None = None) -> MediaStorage:

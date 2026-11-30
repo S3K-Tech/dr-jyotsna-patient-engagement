@@ -32,12 +32,131 @@ REMOTE_TEMPLATES = [
         "components": [{"type": "HEADER", "format": "IMAGE"}, {"type": "BODY", "text": "Hello {{1}}, {{2}}"}],
     },
     {
+        "id": "meta-video",
+        "name": "clinic_update_with_video",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "APPROVED",
+        "components": [{"type": "HEADER", "format": "VIDEO"}, {"type": "BODY", "text": "Hello {{1}}, {{2}}"}],
+    },
+    {
+        "id": "meta-doc",
+        "name": "clinic_update_with_document",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "APPROVED",
+        "components": [{"type": "HEADER", "format": "DOCUMENT"}, {"type": "BODY", "text": "Hello {{1}}"}],
+    },
+    {
         "id": "meta-promo",
         "name": "clinic_promotion",
         "language": "en",
         "category": "MARKETING",
         "status": "APPROVED",
         "components": [{"type": "BODY", "text": "Hi {{1}}, our ENT awareness week starts soon."}],
+    },
+    {
+        "id": "meta-campaign",
+        "name": "campaign",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "APPROVED",
+        "components": [
+            {"type": "HEADER", "format": "IMAGE"},
+            {"type": "BODY", "text": "Hi {{1}}, {{2}}"},
+        ],
+    },
+    {
+        "id": "meta-reminder",
+        "name": "appointment_reminder",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hello {{1}}, reminder for {{2}}."}],
+    },
+    {
+        "id": "meta-booked",
+        "name": "appointment_booked",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hello {{1}}, your appointment is booked."}],
+    },
+    {
+        "id": "meta-confirmed",
+        "name": "appointment_confirmed",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hello {{1}}, your appointment is confirmed."}],
+    },
+    {
+        "id": "meta-rescheduled",
+        "name": "appointment_rescheduled",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hello {{1}}, your appointment was rescheduled."}],
+    },
+    {
+        "id": "meta-cancelled",
+        "name": "appointment_cancelled",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hello {{1}}, your appointment was cancelled."}],
+    },
+    {
+        "id": "meta-feedback",
+        "name": "appointment_feedback",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hi {{1}}, how was your visit?"}],
+    },
+    {
+        "id": "meta-feedback-mislabeled",
+        "name": "appointment_feedback_request",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hi {{1}}, how was your visit?"}],
+    },
+    {
+        "id": "meta-utility-offer",
+        "name": "seasonal_utility_offer",
+        "language": "en",
+        "category": "UTILITY",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "Hi {{1}}, a utility notice."}],
+    },
+    {
+        "id": "meta-pending",
+        "name": "clinic_pending_promo",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "PENDING",
+        "components": [{"type": "BODY", "text": "Pending copy {{1}}"}],
+    },
+    {
+        "id": "meta-rejected",
+        "name": "clinic_rejected_promo",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "REJECTED",
+        "components": [{"type": "BODY", "text": "Rejected copy {{1}}"}],
+    },
+    {
+        "id": "meta-catalog",
+        "name": "sample_catalog_offer",
+        "language": "en",
+        "category": "MARKETING",
+        "status": "APPROVED",
+        "components": [
+            {"type": "HEADER", "format": "IMAGE"},
+            {"type": "BODY", "text": "Browse this week's offers."},
+            {"type": "BUTTONS", "buttons": [{"type": "CATALOG", "text": "View catalog"}]},
+        ],
     },
 ]
 
@@ -136,6 +255,16 @@ def test_educational_template_variables_reach_meta_payload(client: TestClient, a
     detail = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
     assert detail["total_recipients"] == 1
     assert detail["sent"] == 1
+    assert detail["delivered"] == 0
+    assert detail["awaiting_delivery"] == 1
+    assert detail["read"] == 0
+    assert detail["failed"] == 0
+    assert detail["unknown"] == 0
+    recipient = detail["recipients"][0]
+    assert recipient["status"] == "sent"
+    assert recipient["status_label"] == "Sent · awaiting delivery confirmation"
+    assert recipient["has_whatsapp_message_id"] is True
+    assert recipient["delivered_at"] is None
 
     conversations = client.get("/api/conversations", headers=auth_header).json()["items"]
     thread = client.get(f"/api/conversations/{conversations[0]['id']}", headers=auth_header).json()
@@ -240,6 +369,66 @@ def test_scheduled_marketing_campaign_is_sent_by_worker_to_selected_patients_onl
     detail = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
     assert detail["status"] == "sent"
     assert detail["total_recipients"] == 1
+
+
+def test_campaign_template_list_hides_unusable_formats(client: TestClient, auth_header, meta):
+    synced = client.get("/api/templates", headers=auth_header)
+    assert synced.status_code == 200
+    all_names = {item["name"] for item in synced.json()}
+    assert "appointment_reminder" not in all_names
+
+    client.post("/api/templates/sync", headers=auth_header)
+    stored = {item["name"] for item in client.get("/api/templates", headers=auth_header).json()}
+    assert "appointment_reminder" in stored
+    assert "clinic_pending_promo" in stored
+    assert "sample_catalog_offer" in stored
+
+    campaign = {item["name"] for item in client.get("/api/templates?purpose=campaign", headers=auth_header).json()}
+    assert "campaign" in campaign
+    campaign_row = next(item for item in client.get("/api/templates?purpose=campaign", headers=auth_header).json() if item["name"] == "campaign")
+    assert campaign_row["category"] == "MARKETING"
+    assert campaign_row["status"] == "approved"
+    assert campaign_row["header_type"] == "image"
+    assert campaign == {
+        "clinic_educational_update",
+        "clinic_update_with_image",
+        "clinic_update_with_video",
+        "clinic_promotion",
+        "campaign",
+    }
+    assert "clinic_update_with_document" in stored
+    assert "clinic_update_with_document" not in campaign
+    for workflow_name in (
+        "appointment_booked",
+        "appointment_confirmed",
+        "appointment_rescheduled",
+        "appointment_cancelled",
+        "appointment_reminder",
+        "appointment_feedback",
+        "appointment_feedback_request",
+    ):
+        assert workflow_name in stored
+        assert workflow_name not in campaign
+    patient = _patient(client, auth_header, "Feedback Patient", "+14155550301")
+    mislabeled = next(item for item in client.get("/api/templates", headers=auth_header).json() if item["name"] == "appointment_feedback_request")
+    refused = client.post(
+        "/api/campaigns",
+        headers=auth_header,
+        json={
+            "name": "Should not send",
+            "campaign_type": "marketing",
+            "message_text": "Hello",
+            "whatsapp_template_id": mislabeled["id"],
+            "patient_ids": [patient],
+        },
+    )
+    assert refused.status_code == 400
+    assert "reserved" in refused.json()["detail"]
+    assert "seasonal_utility_offer" in stored
+    assert "seasonal_utility_offer" not in campaign
+    assert "clinic_pending_promo" not in campaign
+    assert "clinic_rejected_promo" not in campaign
+    assert "sample_catalog_offer" not in campaign
 
 
 def test_campaign_validation(client: TestClient, auth_header, meta):
@@ -388,3 +577,100 @@ def test_partial_webhook_failure_keeps_campaign_sent_with_failed_count(client: T
     assert detail["delivered"] == 1
     assert detail["failed"] == 1
     assert detail["failure_reason"] == "1 of 2 recipients failed."
+    assert detail["awaiting_delivery"] == 0
+    assert detail["sent"] == 1
+
+
+def test_delivery_webhook_before_message_id_is_stored_still_updates_the_recipient(
+    client: TestClient, auth_header, meta
+):
+    _status_webhook(client, "wamid.campaign.1", "delivered")
+    patient = _patient(client, auth_header, "Early", "+14155550261")
+    campaign_id = _send_promotion(client, auth_header, [patient])
+    detail = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
+    assert detail["delivered"] == 1
+    assert detail["awaiting_delivery"] == 0
+    assert detail["recipients"][0]["status"] == "delivered"
+    assert detail["recipients"][0]["delivered_at"] is not None
+    assert detail["recipients"][0]["has_whatsapp_message_id"] is True
+    assert meta[0]["to"] == "14155550261"
+
+
+def test_quality_hold_is_not_shown_as_sent_or_delivered(client: TestClient, auth_header, meta, monkeypatch):
+    def hold(self, payload):
+        meta.append(payload)
+        return SentMessage(whatsapp_message_id="wamid.held.1", message_status="held_for_quality_assessment")
+
+    monkeypatch.setattr("app.services.whatsapp.meta_whatsapp_service.MetaWhatsAppService._send", hold)
+    patient = _patient(client, auth_header, "Held", "+14155550271")
+    campaign_id = _send_promotion(client, auth_header, [patient])
+    detail = client.get(f"/api/campaigns/{campaign_id}", headers=auth_header).json()
+    assert detail["sent"] == 0
+    assert detail["delivered"] == 0
+    assert detail["awaiting_delivery"] == 0
+    assert detail["unknown"] == 1
+    assert detail["failed"] == 0
+    recipient = detail["recipients"][0]
+    assert recipient["status"] == "uncertain"
+    assert recipient["has_whatsapp_message_id"] is True
+    assert recipient["delivered_at"] is None
+    assert "quality review" in recipient["error_message"]
+
+
+def test_video_header_sends_mp4_and_rejects_other_video_types(client: TestClient, auth_header, meta, monkeypatch):
+    monkeypatch.setattr(get_settings(), "storage_public_base_url", "https://media.example.com")
+    templates = _templates(client, auth_header)
+    patient = _patient(client, auth_header, "Video Patient", "+14155550281")
+    uploaded = client.post(
+        "/api/content",
+        headers=auth_header,
+        data={"title": "Clip", "category": "clinic_updates", "media_type": "video"},
+        files={"file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42", "video/mp4")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    content_id = uploaded.json()["id"]
+    created = client.post(
+        "/api/campaigns",
+        headers=auth_header,
+        json={
+            "name": "Video tips",
+            "campaign_type": "educational",
+            "message_text": "Watch this short clip.",
+            "content_id": content_id,
+            "whatsapp_template_id": templates["clinic_update_with_video"]["id"],
+            "patient_ids": [patient],
+        },
+    )
+    assert created.status_code == 201, created.text
+    sent = client.post(f"/api/campaigns/{created.json()['id']}/send", headers=auth_header)
+    assert sent.status_code == 200, sent.text
+    header = meta[0]["template"]["components"][0]
+    assert header["parameters"][0]["type"] == "video"
+    assert header["parameters"][0]["video"]["link"].startswith("https://media.example.com/media/")
+    assert header["parameters"][0]["video"]["link"].endswith(".mp4")
+
+    from app.core.database import SessionLocal
+    from app.models.content import Content
+
+    db = SessionLocal()
+    try:
+        row = db.get(Content, content_id)
+        row.mime_type = "video/webm"
+        db.commit()
+    finally:
+        db.close()
+    refused = client.post(
+        "/api/campaigns",
+        headers=auth_header,
+        json={
+            "name": "Wrong video",
+            "campaign_type": "educational",
+            "message_text": "This should not send.",
+            "content_id": content_id,
+            "whatsapp_template_id": templates["clinic_update_with_video"]["id"],
+            "patient_ids": [patient],
+        },
+    )
+    assert refused.status_code == 400
+    assert "MP4" in refused.json()["detail"]
+    assert len(meta) == 1

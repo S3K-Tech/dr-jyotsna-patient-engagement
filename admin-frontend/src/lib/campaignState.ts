@@ -114,6 +114,7 @@ export type CampaignDraft = {
   campaignType: string;
   messageText: string;
   contentMode: "none" | "library" | "upload";
+  mediaKind: "none" | "image" | "video";
   selectedContentId: string;
   selectedTemplateId: string;
   selectedPatientIds: string[];
@@ -133,6 +134,7 @@ export const EMPTY_DRAFT: CampaignDraft = {
   campaignType: "",
   messageText: "",
   contentMode: "none",
+  mediaKind: "none",
   selectedContentId: "",
   selectedTemplateId: "",
   selectedPatientIds: [],
@@ -166,12 +168,19 @@ export function sanitizeDraft(value: unknown): CampaignDraft {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const step = Number(raw.step);
   const mode = raw.contentMode === "library" || raw.contentMode === "upload" ? raw.contentMode : "none";
+  const mediaKind =
+    raw.mediaKind === "image" || raw.mediaKind === "video"
+      ? raw.mediaKind
+      : mode === "none"
+        ? "none"
+        : "image";
   return {
     step: Number.isInteger(step) ? Math.max(0, Math.min(step, SEND_STEP)) : 0,
     campaignName: text(raw.campaignName, 255),
     campaignType: text(raw.campaignType, 64),
     messageText: text(raw.messageText, 600),
     contentMode: mode,
+    mediaKind,
     selectedContentId: text(raw.selectedContentId, 64),
     selectedTemplateId: text(raw.selectedTemplateId, 64),
     selectedPatientIds: Array.isArray(raw.selectedPatientIds)
@@ -203,6 +212,7 @@ export function isDraftEmpty(draft: CampaignDraft): boolean {
     filtersAreDefault(draft.audienceFilters) &&
     !draft.whenAt.trim() &&
     draft.contentMode === "none" &&
+    draft.mediaKind === "none" &&
     !draft.createdCampaignId
   );
 }

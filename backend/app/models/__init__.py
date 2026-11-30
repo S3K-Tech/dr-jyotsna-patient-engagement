@@ -26,6 +26,7 @@ from app.models.patient import (
 from app.models.patient_import import PatientImportBatch, PatientImportRow
 from app.models.webhook_event import WebhookEvent
 from app.models.whatsapp import WhatsAppTemplate
+from app.models.whatsapp_status_update import WhatsAppStatusUpdate
 
 __all__ = [
     "AdminUser",
@@ -56,5 +57,6 @@ __all__ = [
     "PatientSegment",
     "PatientSegmentMembership",
     "WebhookEvent",
+    "WhatsAppStatusUpdate",
     "WhatsAppTemplate",
 ]

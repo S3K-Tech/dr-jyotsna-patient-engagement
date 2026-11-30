@@ -1,13 +1,13 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_any, require_permission
+from app.api.deps import require_any
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
 from app.models.content import Content
 from app.schemas.dto import ContentRead, ContentUpdate
-from app.services.content.content_service import ContentError, create_content, update_content
+from app.services.content.content_service import ContentError, create_content, delete_content, update_content
 from app.services.content.storage import StorageError, get_storage
 
 router = APIRouter()
@@ -34,10 +34,16 @@ def _read(row: Content) -> ContentRead:
 
 @router.get("", response_model=list[ContentRead])
 def get_content(
+    media: str | None = Query(default=None),
     db: Session = Depends(get_db),
     _: AdminUser = Depends(require_any("chatbot.configure", "campaigns.view", "campaigns.create")),
 ) -> list[ContentRead]:
-    rows = db.query(Content).order_by(Content.created_at.desc()).all()
+    query = db.query(Content).order_by(Content.created_at.desc())
+    if media == "image":
+        query = query.filter(Content.mime_type.ilike("image/%"))
+    elif media == "video":
+        query = query.filter(Content.mime_type.ilike("video/%"))
+    rows = query.all()
     return [_read(row) for row in rows]
 
 
@@ -50,7 +56,7 @@ async def post_content(
     media_type: str = Form("text"),
     file: UploadFile | None = File(None),
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(require_permission("chatbot.configure")),
+    user: AdminUser = Depends(require_any("chatbot.configure", "campaigns.create")),
 ) -> ContentRead:
     data = await file.read() if file is not None else None
     mime_type = file.content_type if file else None
@@ -94,7 +100,7 @@ def patch_content(
     content_id: str,
     body: ContentUpdate,
     db: Session = Depends(get_db),
-    user: AdminUser = Depends(require_permission("chatbot.configure")),
+    user: AdminUser = Depends(require_any("chatbot.configure", "campaigns.create")),
 ) -> ContentRead:
     row = db.get(Content, content_id)
     if row is None:
@@ -112,6 +118,22 @@ def patch_content(
     except ContentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return _read(row)
+
+
+@router.delete("/{content_id}", status_code=204)
+def remove_content(
+    content_id: str,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_any("chatbot.configure", "campaigns.create")),
+) -> Response:
+    row = db.get(Content, content_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Content was not found")
+    try:
+        delete_content(db, get_storage(), row, actor_id=user.id)
+    except ContentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return Response(status_code=204)
 
 
 def media_response(key: str) -> FileResponse:

@@ -18,6 +18,7 @@ from app.models.campaign import Campaign, CampaignRecipient
 from app.models.enums import STATUS_RANK, CampaignStatus, DeliveryStatus
 from app.models.message import Message
 from app.models.webhook_event import WebhookEvent
+from app.models.whatsapp_status_update import WhatsAppStatusUpdate
 from app.services.campaigns.campaign_service import refresh_campaign_outcome
 from app.services.conversations.conversation_service import ConversationService
 from app.services.whatsapp.signatures import verify_meta_signature
@@ -122,50 +123,11 @@ class WhatsAppWebhookService:
         mapped = _STATUS_MAP.get(raw_status)
         if not wamid or not mapped:
             return
+        remember_status(db, wamid, mapped, status)
         message = db.query(Message).filter(Message.whatsapp_message_id == wamid).one_or_none()
         if message is None:
             return
-        when = _from_unix(status.get("timestamp")) or utcnow()
-        error_code, error_message = _status_error(status)
-        advance_delivery(
-            message,
-            mapped,
-            when=when,
-            error_code=error_code,
-            error_message=error_message,
-        )
-        recipient = (
-            db.query(CampaignRecipient).filter(CampaignRecipient.message_id == message.id).one_or_none()
-        )
-        if recipient is None and message.campaign_id:
-            recipient = (
-                db.query(CampaignRecipient)
-                .filter(
-                    CampaignRecipient.campaign_id == message.campaign_id,
-                    CampaignRecipient.patient_id == message.patient_id,
-                )
-                .one_or_none()
-            )
-        if recipient is not None:
-            advance_delivery(
-                recipient,
-                mapped,
-                when=when,
-                error_code=error_code,
-                error_message=error_message,
-            )
-            if recipient.message_id is None:
-                recipient.message_id = message.id
-            self._refresh_campaign(db, recipient.campaign_id)
-
-    @staticmethod
-    def _refresh_campaign(db: Session, campaign_id: str) -> None:
-        campaign = db.get(Campaign, campaign_id)
-        # A campaign still sending is finalised by the send loop once every recipient is attempted.
-        if campaign is None or campaign.status not in {CampaignStatus.sent.value, CampaignStatus.failed.value}:
-            return
-        db.flush()
-        refresh_campaign_outcome(db, campaign)
+        apply_recorded_status(db, message)
 
     def _store(
         self,
@@ -189,6 +151,90 @@ class WhatsAppWebhookService:
         return event
 
 
+def remember_status(db: Session, wamid: str, mapped: str, status: dict[str, Any]) -> None:
+    """Keep the strongest webhook status for this message id."""
+    when = _from_unix(status.get("timestamp")) or utcnow()
+    error_code, error_message = _status_error(status)
+    row = (
+        db.query(WhatsAppStatusUpdate)
+        .filter(WhatsAppStatusUpdate.whatsapp_message_id == wamid)
+        .one_or_none()
+    )
+    if row is None:
+        db.add(
+            WhatsAppStatusUpdate(
+                whatsapp_message_id=wamid,
+                status=mapped,
+                occurred_at=when,
+                error_code=error_code,
+                error_message=error_message,
+            )
+        )
+        db.flush()
+        return
+    if not _should_advance(row.status, mapped):
+        return
+    row.status = mapped
+    row.occurred_at = when
+    row.error_code = error_code
+    row.error_message = error_message
+
+
+def apply_recorded_status(db: Session, message: Message) -> None:
+    """Copy a stored webhook onto the message and its campaign recipient.
+
+    Acceptance by the send API is not delivery. Only this path, fed by a webhook,
+    may mark a message delivered, read, or failed after acceptance.
+    """
+    if not message.whatsapp_message_id:
+        return
+    row = (
+        db.query(WhatsAppStatusUpdate)
+        .filter(WhatsAppStatusUpdate.whatsapp_message_id == message.whatsapp_message_id)
+        .one_or_none()
+    )
+    if row is None:
+        return
+    when = row.occurred_at or utcnow()
+    advance_delivery(
+        message,
+        row.status,
+        when=when,
+        error_code=row.error_code,
+        error_message=row.error_message,
+    )
+    recipient = db.query(CampaignRecipient).filter(CampaignRecipient.message_id == message.id).one_or_none()
+    if recipient is None and message.campaign_id:
+        recipient = (
+            db.query(CampaignRecipient)
+            .filter(
+                CampaignRecipient.campaign_id == message.campaign_id,
+                CampaignRecipient.patient_id == message.patient_id,
+            )
+            .one_or_none()
+        )
+    if recipient is None:
+        return
+    advance_delivery(
+        recipient,
+        row.status,
+        when=when,
+        error_code=row.error_code,
+        error_message=row.error_message,
+    )
+    if recipient.message_id is None:
+        recipient.message_id = message.id
+    _refresh_campaign_if_finished(db, recipient.campaign_id)
+
+
+def _refresh_campaign_if_finished(db: Session, campaign_id: str) -> None:
+    campaign = db.get(Campaign, campaign_id)
+    if campaign is None or campaign.status not in {CampaignStatus.sent.value, CampaignStatus.failed.value}:
+        return
+    db.flush()
+    refresh_campaign_outcome(db, campaign)
+
+
 def advance_delivery(
     row: Any,
     new_status: str,
@@ -208,6 +254,10 @@ def advance_delivery(
         if error_message is not None and hasattr(row, "error_message"):
             row.error_message = error_message
         return
+    if hasattr(row, "error_code"):
+        row.error_code = None
+    if hasattr(row, "error_message"):
+        row.error_message = None
     if row.sent_at is None and new_status in {
         DeliveryStatus.sent.value,
         DeliveryStatus.delivered.value,

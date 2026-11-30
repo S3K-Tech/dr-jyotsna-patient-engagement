@@ -24,22 +24,31 @@ from app.models.enums import (
     MessageType,
     ReminderStatus,
     ReminderWindow,
-    TemplateStatus,
 )
 from app.models.message import Message
 from app.models.patient import Patient
-from app.models.whatsapp import WhatsAppTemplate
 from app.services.appointments.appointment_service import UPCOMING_STATUSES, _as_utc
 from app.services.appointments.reminder_template import build_reminder_components, render_reminder_body
 from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
+from app.services.whatsapp.template_registry import UTILITY, TemplateLookup, resolve_template
 
 logger = logging.getLogger(__name__)
 
 REMINDER_OFFSETS = {
     ReminderWindow.hours_24.value: timedelta(hours=24),
     ReminderWindow.hours_1.value: timedelta(hours=1),
+}
+_WINDOW_TEMPLATE_FIELDS = {
+    ReminderWindow.hours_24.value: (
+        "whatsapp_appointment_reminder_24h_template_name",
+        "WHATSAPP_APPOINTMENT_REMINDER_24H_TEMPLATE_NAME",
+    ),
+    ReminderWindow.hours_1.value: (
+        "whatsapp_appointment_reminder_1h_template_name",
+        "WHATSAPP_APPOINTMENT_REMINDER_1H_TEMPLATE_NAME",
+    ),
 }
 # Unsent rows from the previous short window are moved onto the 1-hour reminder.
 LEGACY_SHORT_WINDOW = "2h"
@@ -413,14 +422,10 @@ def send_reminder(
             _suppress_reminder(db, reminder, appointment, blocked)
             return reminder
 
-        template = _resolve_template(db, settings)
+        lookup = _resolve_template(db, settings, reminder.window)
+        template = lookup.template
         if template is None:
-            _fail_reminder(
-                db,
-                reminder,
-                "Appointment reminder template is not configured or not approved. "
-                "Set WHATSAPP_APPOINTMENT_REMINDER_TEMPLATE_NAME to an approved Meta UTILITY template.",
-            )
+            _fail_reminder(db, reminder, lookup.problem or "Appointment reminder template is not available.")
             return reminder
 
         if _reminder_no_longer_due(db, reminder, appointment, force=force):
@@ -451,12 +456,16 @@ def send_reminder(
             db.commit()
             return reminder
 
-        body_text = render_reminder_body(
-            template,
-            patient=patient,
-            appointment=appointment,
-            clinic_name=settings.clinic_display_name,
-        )
+        try:
+            body_text = render_reminder_body(
+                template,
+                patient=patient,
+                appointment=appointment,
+                clinic_name=settings.clinic_display_name,
+            )
+        except MetaAPIError as exc:
+            _fail_reminder(db, reminder, f"{exc} No WhatsApp message was sent.")
+            return reminder
         if existing is None:
             existing = Message(
                 patient_id=patient.id,
@@ -615,26 +624,40 @@ def _local_lock_for(reminder_id: str) -> threading.Lock:
         return lock
 
 
-def _resolve_template(db: Session, settings: Settings) -> WhatsAppTemplate | None:
-    name = settings.whatsapp_appointment_reminder_template_name.strip()
-    language = settings.whatsapp_appointment_reminder_template_language.strip() or "en"
-    if not name:
-        return None
-    row = (
-        db.query(WhatsAppTemplate)
-        .filter(
-            WhatsAppTemplate.name == name,
-            WhatsAppTemplate.language == language,
-            WhatsAppTemplate.status == TemplateStatus.approved.value,
-        )
-        .one_or_none()
+def reminder_template_setting(settings: Settings, window: str) -> tuple[str, str]:
+    """Return the template name and the env var it came from for a reminder window."""
+    override = _WINDOW_TEMPLATE_FIELDS.get(window)
+    if override is not None:
+        field, env_name = override
+        name = str(getattr(settings, field, "") or "").strip()
+        if name:
+            return name, env_name
+    return settings.whatsapp_appointment_reminder_template_name, "WHATSAPP_APPOINTMENT_REMINDER_TEMPLATE_NAME"
+
+
+def _resolve_template(db: Session, settings: Settings, window: str) -> TemplateLookup:
+    name, env_name = reminder_template_setting(settings, window)
+    return resolve_template(
+        db,
+        purpose=f"appointment {window} reminder",
+        name=name,
+        language=settings.whatsapp_appointment_reminder_template_language,
+        name_env=env_name,
+        language_env="WHATSAPP_APPOINTMENT_REMINDER_TEMPLATE_LANGUAGE",
+        category=UTILITY,
+        body_only=True,
     )
-    return row
 
 
 def _fail_reminder(db: Session, reminder: AppointmentReminder, message: str) -> None:
     reminder.status = ReminderStatus.failed.value
     reminder.error_message = message[:500]
+    logger.warning(
+        "Appointment reminder %s (%s) was not sent: %s",
+        reminder.id,
+        reminder.window,
+        reminder.error_message,
+    )
     db.commit()
 
 

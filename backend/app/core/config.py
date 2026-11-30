@@ -70,25 +70,29 @@ class Settings(BaseSettings):
     patient_import_consent_enabled: bool = False
 
     # Approved Meta UTILITY template for appointment reminders (not campaigns).
-    whatsapp_appointment_reminder_template_name: str = ""
+    # Both windows use it unless a window-specific name below is set.
+    # An explicit empty value disables reminders: they are recorded as failed.
+    whatsapp_appointment_reminder_template_name: str = "appointment_reminder"
+    whatsapp_appointment_reminder_24h_template_name: str = ""
+    whatsapp_appointment_reminder_1h_template_name: str = ""
     whatsapp_appointment_reminder_template_language: str = "en"
-    # live contacts Meta. dry_run records the reminder and does not. Empty follows
-    # the environment: production sends, every other environment is a dry run.
+    # live contacts Meta. Any other value, including empty, records a dry run.
     whatsapp_reminder_delivery: str = ""
     # Approved Meta UTILITY templates for appointment lifecycle notices.
-    # Empty means the notice is recorded as failed and WhatsApp is not contacted.
-    # This app does not create or submit these templates.
-    whatsapp_appointment_booked_template_name: str = ""
-    whatsapp_appointment_confirmed_template_name: str = ""
-    whatsapp_appointment_rescheduled_template_name: str = ""
-    whatsapp_appointment_cancelled_template_name: str = ""
+    # An explicit empty value means the notice is recorded as failed and WhatsApp
+    # is not contacted. This app does not create or submit these templates.
+    whatsapp_appointment_booked_template_name: str = "appointment_booked"
+    whatsapp_appointment_confirmed_template_name: str = "appointment_confirmed"
+    whatsapp_appointment_rescheduled_template_name: str = "appointment_rescheduled"
+    whatsapp_appointment_cancelled_template_name: str = "appointment_cancelled"
     whatsapp_appointment_lifecycle_template_language: str = "en"
     # live contacts Meta. Any other value, including empty, records a dry run.
     # Unlike reminders, production does not send these until this is set to live.
     whatsapp_lifecycle_delivery: str = ""
-    # Approved Meta UTILITY template for a post-visit feedback request.
+    # Approved Meta template for a post-visit feedback request.
     # Empty, missing, or unapproved means the request is recorded as failed
     # and WhatsApp is not contacted. This app does not create or submit templates.
+    # Stays empty until appointment_feedback is approved in Meta.
     # Body: {{1}} patient first name, or no variables.
     # Buttons: one URL button whose only variable is {{1}}, the private feedback token.
     whatsapp_appointment_feedback_template_name: str = ""
@@ -145,11 +149,7 @@ class Settings(BaseSettings):
     @property
     def reminder_dry_run(self) -> bool:
         mode = self.whatsapp_reminder_delivery.strip().lower().replace("-", "_")
-        if mode in {"live", "send"}:
-            return False
-        if mode in {"dry_run", "mock"}:
-            return True
-        return self.environment.strip().lower() not in {"production", "prod"}
+        return mode not in {"live", "send"}
 
     @property
     def lifecycle_dry_run(self) -> bool:

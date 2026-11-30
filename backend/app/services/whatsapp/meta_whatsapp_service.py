@@ -43,6 +43,9 @@ class MetaConfigurationError(MetaAPIError):
 @dataclass(frozen=True)
 class SentMessage:
     whatsapp_message_id: str
+    # Meta's send response. "accepted" means the request was taken, not that a phone received it.
+    # "held_for_quality_assessment" means WhatsApp has not released the message.
+    message_status: str = "accepted"
 
 
 class MetaWhatsAppService:
@@ -164,7 +167,8 @@ class MetaWhatsAppService:
         messages = body.get("messages") or []
         if not messages or not messages[0].get("id"):
             raise MetaAPIError("WhatsApp Cloud API did not return a message id.")
-        return SentMessage(whatsapp_message_id=messages[0]["id"])
+        message_status = str(messages[0].get("message_status") or "accepted").strip().lower() or "accepted"
+        return SentMessage(whatsapp_message_id=messages[0]["id"], message_status=message_status)
 
     @property
     def _base(self) -> str:

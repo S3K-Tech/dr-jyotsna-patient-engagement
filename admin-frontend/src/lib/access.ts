@@ -90,6 +90,7 @@ export type NavItem = {
   label: string;
   icon: string;
   permission?: string;
+  anyOf?: string[];
   doctorOnly?: boolean;
   children?: NavChild[];
 };
@@ -114,7 +115,7 @@ export const PRIMARY_NAV: NavItem[] = [
 
 export const SETTINGS_NAV: NavItem[] = [
   { to: "/faqs", label: "FAQ management", icon: "help", permission: "faqs.view" },
-  { to: "/content", label: "Media library", icon: "image", permission: "chatbot.configure" },
+  { to: "/content", label: "Media library", icon: "image", anyOf: ["chatbot.configure", "campaigns.create"] },
   { to: "/templates", label: "WhatsApp templates", icon: "file", permission: "settings.access" },
 ];
 
@@ -148,8 +149,9 @@ export function can(user: AccessUser, permission: string): boolean {
   return list.includes(permission);
 }
 
-export function allowed(user: AccessUser, item: { permission?: string; doctorOnly?: boolean }): boolean {
+export function allowed(user: AccessUser, item: { permission?: string; anyOf?: string[]; doctorOnly?: boolean }): boolean {
   if (item.doctorOnly) return isDoctor(user);
+  if (item.anyOf?.length) return item.anyOf.some((permission) => can(user, permission));
   if (!item.permission) return true;
   return can(user, item.permission);
 }

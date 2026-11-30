@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { PageHeader } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
@@ -16,6 +16,17 @@ import {
   type RecipientSelection,
 } from "../lib/audienceSelection";
 import { clearDraft, EMPTY_DRAFT, loadDraft, persistDraftResult, saveDraft, type CampaignDraft } from "../lib/campaignState";
+import {
+  friendlyHeaderLabel,
+  friendlyTemplateName,
+  isCampaignTemplate,
+  isLibraryMedia,
+  mediaKindFromContent,
+  renderTemplatePreview,
+  templateCompatibility,
+  templateVariableCount,
+  type MediaKind,
+} from "../lib/campaignTemplates";
 import { api, mediaUrl } from "../services/api";
 import { AUDIENCES, type AudiencePreview, type ContentItem, type TemplateItem } from "../types";
 
@@ -61,14 +72,6 @@ const MAX_MESSAGE_CHARS = 600;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const TEMPLATE_VARIABLE = /\{\{\s*(\d+)\s*\}\}/g;
-
-/** {{1}} is the patient's first name and {{2}} is the campaign message. */
-function templateVariableCount(body: string): number {
-  const indexes = Array.from(body.matchAll(TEMPLATE_VARIABLE), (match) => Number(match[1]));
-  return indexes.length ? Math.max(...indexes) : 0;
-}
-
 /** WhatsApp template values cannot contain line breaks, so they are sent as a single line. */
 function oneLine(text: string): string {
   return text.split(/\s+/).filter(Boolean).join(" ");
@@ -79,13 +82,7 @@ function firstName(name: string | undefined): string {
 }
 
 function renderTemplate(body: string, name: string, message: string): string {
-  const values = [name, oneLine(message)];
-  return body.replace(TEMPLATE_VARIABLE, (raw, index: string) => values[Number(index) - 1] || raw);
-}
-
-function friendlyTemplateName(name: string): string {
-  const spaced = name.replace(/_/g, " ").trim();
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  return renderTemplatePreview(body, name, oneLine(message));
 }
 
 function validateFile(file: File): string | null {
@@ -96,14 +93,6 @@ function validateFile(file: File): string | null {
   if (isImage && file.size > MAX_IMAGE_BYTES) return "Image must be under 5 MB.";
   if (isVideo && file.size > MAX_VIDEO_BYTES) return "Video must be under 16 MB.";
   return null;
-}
-
-function isTemplateCompatible(template: TemplateItem, mediaType: "image" | "video" | "none"): boolean {
-  const ht = template.header_type;
-  if (mediaType === "none") return ht === "none";
-  if (mediaType === "image") return ht === "image" || ht === "document";
-  if (mediaType === "video") return ht === "video" || ht === "document";
-  return false;
 }
 
 function AudienceBreakdown({ preview }: { preview: AudiencePreview | null }) {
@@ -140,13 +129,6 @@ function AudienceBreakdown({ preview }: { preview: AudiencePreview | null }) {
       </p>
     </div>
   );
-}
-
-function friendlyHeaderLabel(ht: string): string {
-  if (ht === "image") return "Image";
-  if (ht === "video") return "Video";
-  if (ht === "document") return "Image or Video";
-  return "Text only";
 }
 
 // ─── Sub-components ────────────────────────────────────────────────────────────
@@ -193,7 +175,7 @@ function StepIndicator({ step }: { step: number }) {
 
 
 
-function WhatsAppPreview({
+export function WhatsAppPreview({
   campaignName,
   bodyText,
   selectedContent,
@@ -287,9 +269,11 @@ export function CampaignCreatePage() {
   // Step 2 — Content
   const [messageText, setMessageText] = useState(initial.messageText);
   const [contentMode, setContentMode] = useState<"none" | "library" | "upload">(initial.contentMode);
+  const [mediaKind, setMediaKind] = useState<MediaKind>(initial.mediaKind);
   const [selectedContentId, setSelectedContentId] = useState(initial.selectedContentId);
   const [libraryItems, setLibraryItems] = useState<ContentItem[]>([]);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadPreviewUrl, setUploadPreviewUrl] = useState<string | null>(null);
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -330,6 +314,7 @@ export function CampaignCreatePage() {
       campaignType,
       messageText,
       contentMode,
+      mediaKind,
       selectedContentId,
       selectedTemplateId,
       selectedPatientIds: selection.mode === "manual" ? selection.ids : [],
@@ -345,7 +330,7 @@ export function CampaignCreatePage() {
 
   useEffect(() => {
     if (!finished.current) saveDraft(sessionStorage, currentDraft());
-  }, [step, campaignName, campaignType, messageText, contentMode, selectedContentId, selectedTemplateId, selection, filters, whenAt]);
+  }, [step, campaignName, campaignType, messageText, contentMode, mediaKind, selectedContentId, selectedTemplateId, selection, filters, whenAt]);
 
   function discardDraft() {
     clearDraft(sessionStorage);
@@ -355,6 +340,7 @@ export function CampaignCreatePage() {
     setCampaignType(EMPTY_DRAFT.campaignType);
     setMessageText(EMPTY_DRAFT.messageText);
     setContentMode(EMPTY_DRAFT.contentMode);
+    setMediaKind(EMPTY_DRAFT.mediaKind);
     setSelectedContentId(EMPTY_DRAFT.selectedContentId);
     setSelectedTemplateId(EMPTY_DRAFT.selectedTemplateId);
     setSelection(deselectAll());
@@ -375,11 +361,21 @@ export function CampaignCreatePage() {
       .then(setLibraryItems)
       .catch((err: Error) => setError(err.message))
       .finally(() => setLibraryReady(true));
-    api<TemplateItem[]>("/api/templates")
-      .then(setTemplates)
+    api<TemplateItem[]>("/api/templates?purpose=campaign")
+      .then((rows) => setTemplates(rows.filter(isCampaignTemplate)))
       .catch((err: Error) => setError(err.message))
       .finally(() => setTemplatesReady(true));
   }, []);
+
+  useEffect(() => {
+    if (!uploadFile) {
+      setUploadPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(uploadFile);
+    setUploadPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [uploadFile]);
 
   useEffect(() => {
     if (step < 3) return;
@@ -414,26 +410,22 @@ export function CampaignCreatePage() {
   // ── Derived state ─────────────────────────────────────────────────────────
 
   const selectedContent = libraryItems.find((item) => item.id === selectedContentId) ?? null;
-  const uploadedMediaType: "image" | "video" | "none" =
-    uploadFile?.type.startsWith("video/") ? "video" : uploadFile?.type.startsWith("image/") ? "image" : "none";
-  const attachedMediaType: "image" | "video" | "none" =
-    selectedContent
-      ? selectedContent.mime_type?.startsWith("video/")
-        ? "video"
-        : selectedContent.mime_type?.startsWith("image/")
-        ? "image"
-        : "none"
-      : contentMode === "upload" && uploadFile
-      ? uploadedMediaType
-      : "none";
+  const attachedMediaType: MediaKind =
+    selectedContent ? mediaKindFromContent(selectedContent) : mediaKind === "none" ? "none" : mediaKind;
 
-  const approvedTemplates = templates.filter((t) => t.status === "approved");
-  const compatibleTemplates = approvedTemplates.filter((t) => isTemplateCompatible(t, attachedMediaType));
-  const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) ?? null;
+  const campaignTemplates = templates.filter(isCampaignTemplate);
+  const selectedTemplate = campaignTemplates.find((t) => t.id === selectedTemplateId) ?? null;
+  const selectedFitsMedia = selectedTemplate ? templateCompatibility(selectedTemplate, attachedMediaType).compatible : false;
   const selectedType = CAMPAIGN_TYPES.find((ct) => ct.value === campaignType) ?? null;
   const templateNeedsMessage = selectedTemplate ? templateVariableCount(selectedTemplate.body_preview) >= 2 : false;
   const messageMissing = templateNeedsMessage && oneLine(messageText) === "";
   const messageUnused = selectedTemplate !== null && !templateNeedsMessage && oneLine(messageText) !== "";
+
+  useEffect(() => {
+    if (selectedTemplateId && selectedTemplate && !selectedFitsMedia) {
+      setSelectedTemplateId("");
+    }
+  }, [attachedMediaType, selectedTemplateId, selectedTemplate, selectedFitsMedia]);
 
   const patients = preview?.items ?? [];
   const selectedCount = preview?.eligible ?? 0;
@@ -480,9 +472,8 @@ export function CampaignCreatePage() {
       const updated = await api<ContentItem[]>("/api/content");
       setLibraryItems(updated);
       setSelectedContentId(newItem.id);
+      setMediaKind(uploadFile.type.startsWith("video/") ? "video" : "image");
       setContentMode("library");
-      // Save preview URL for display
-
       setUploadFile(null);
       setUploadTitle("");
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -542,10 +533,28 @@ export function CampaignCreatePage() {
 
   // ── Navigation ────────────────────────────────────────────────────────────
 
+  function chooseMediaKind(kind: MediaKind) {
+    setMediaKind(kind);
+    setUploadError("");
+    if (kind === "none") {
+      setContentMode("none");
+      setSelectedContentId("");
+      setUploadFile(null);
+      return;
+    }
+    if (contentMode === "none") setContentMode("library");
+    if (selectedContent && mediaKindFromContent(selectedContent) !== kind) {
+      setSelectedContentId("");
+    }
+  }
+
   function canContinue(): boolean {
     if (step === 0) return campaignName.trim().length > 0 && campaignType !== "";
-    if (step === 1) return true; // content is optional
-    if (step === 2) return selectedTemplateId !== "" && !messageMissing;
+    if (step === 1) {
+      if (mediaKind === "none") return true;
+      return Boolean(selectedContentId);
+    }
+    if (step === 2) return selectedTemplateId !== "" && selectedFitsMedia && !messageMissing;
     if (step === 3) return selectedCount > 0 && !previewError;
     if (step === 4) return true;
     return true;
@@ -564,9 +573,14 @@ export function CampaignCreatePage() {
       if (!campaignName.trim()) return "Add a campaign name to continue.";
       return "Choose what kind of message this is.";
     }
+    if (step === 1) {
+      if (mediaKind === "image") return "Select or upload an image to continue.";
+      if (mediaKind === "video") return "Select or upload a video to continue.";
+    }
     if (step === 2) {
       if (!templatesReady) return "Message formats are still loading.";
       if (!selectedTemplateId) return "Choose a WhatsApp message format to continue.";
+      if (!selectedFitsMedia) return "That format does not match the media you selected.";
       if (messageMissing) return "This format needs the message you write.";
     }
     if (step === 3) {
@@ -628,7 +642,7 @@ export function CampaignCreatePage() {
             </label>
             <div>
               <p className="text-sm font-medium text-stone-700 mb-3">What kind of message is this?</p>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 {CAMPAIGN_TYPES.map((ct) => (
                   <button
                     key={ct.value}
@@ -664,8 +678,9 @@ export function CampaignCreatePage() {
             <div>
               <h2 className="font-display text-2xl text-stone-800 mb-1">Write your message</h2>
               <p className="text-sm text-stone-500">
-                Write the topic or message for this {selectedType?.label.toLowerCase() ?? "campaign"}, and attach an image or
-                video if you have one. Each patient's first name is added automatically.
+                Write the topic or message for this {selectedType?.label.toLowerCase() ?? "campaign"}. Media is optional:
+                leave it off for a text-only campaign, or attach a JPG, PNG, or MP4 from the media library. Each patient's
+                first name is added automatically.
               </p>
             </div>
 
@@ -687,32 +702,60 @@ export function CampaignCreatePage() {
 
             {/* Media section */}
             <div>
-              <p className="text-sm font-medium text-stone-700 mb-3">Attach media (optional)</p>
-              {/* Mode toggle pills */}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium text-stone-700">Media</p>
+                <Link className="text-xs text-[#0f6e68] underline" to="/content">
+                  Open media library
+                </Link>
+              </div>
               <div className="flex gap-2 flex-wrap mb-5">
-                {(["none", "library", "upload"] as const).map((mode) => (
+                {([
+                  { id: "none", label: "No media" },
+                  { id: "image", label: "Image" },
+                  { id: "video", label: "Video" },
+                ] as const).map((option) => (
                   <button
-                    key={mode}
+                    key={option.id}
                     type="button"
-                    onClick={() => {
-                      setContentMode(mode);
-                      if (mode !== "library") setSelectedContentId("");
-                      setUploadError("");
-                    }}
-                    aria-pressed={contentMode === mode}
+                    onClick={() => chooseMediaKind(option.id)}
+                    aria-pressed={mediaKind === option.id}
                     className={`rounded-full px-4 py-2 text-sm font-medium border transition-all ${
-                      contentMode === mode
+                      mediaKind === option.id
                         ? "bg-[#0f6e68] text-white border-[#0f6e68] shadow-sm"
                         : "bg-white text-stone-600 border-stone-200 hover:border-[#0f6e68]/50 hover:bg-stone-50"
                     }`}
                   >
-                    {mode === "none" ? "No media" : mode === "library" ? "Choose from library" : "Upload new"}
+                    {option.label}
                   </button>
                 ))}
               </div>
 
+              {mediaKind !== "none" && (
+                <div className="flex gap-2 flex-wrap mb-5">
+                  {(["library", "upload"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        setContentMode(mode);
+                        if (mode !== "library") setSelectedContentId("");
+                        setUploadError("");
+                      }}
+                      aria-pressed={contentMode === mode}
+                      className={`rounded-full px-4 py-2 text-sm font-medium border transition-all ${
+                        contentMode === mode
+                          ? "bg-[#0f6e68] text-white border-[#0f6e68] shadow-sm"
+                          : "bg-white text-stone-600 border-stone-200 hover:border-[#0f6e68]/50 hover:bg-stone-50"
+                      }`}
+                    >
+                      {mode === "library" ? "Choose from library" : "Upload new"}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* ── Library picker ── */}
-              {contentMode === "library" && (
+              {mediaKind !== "none" && contentMode === "library" && (
                 <div className="space-y-3">
                   {!libraryReady ? (
                     <div className="space-y-2 py-2" role="status">
@@ -720,20 +763,16 @@ export function CampaignCreatePage() {
                       <div className="h-24 animate-pulse rounded-xl bg-stone-100" />
                       <div className="h-24 animate-pulse rounded-xl bg-stone-100" />
                     </div>
-                  ) : libraryItems.length === 0 ? (
+                  ) : libraryItems.filter((item) => isLibraryMedia(item, mediaKind)).length === 0 ? (
                     <div className="rounded-xl border-2 border-dashed border-stone-200 p-8 text-center">
                       <div className="text-3xl mb-2">📂</div>
-                      <p className="text-sm font-medium text-stone-500">No media in your library yet.</p>
-                      <p className="text-xs text-stone-400 mt-1">Switch to "Upload new" to add your first image or video.</p>
+                      <p className="text-sm font-medium text-stone-500">No {mediaKind}s in your library yet.</p>
+                      <p className="text-xs text-stone-400 mt-1">Switch to “Upload new” to add one, or open the media library.</p>
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-96 overflow-y-auto pr-1">
                       {libraryItems
-                        .filter(
-                          (item) =>
-                            item.mime_type?.startsWith("image/") ||
-                            item.mime_type?.startsWith("video/")
-                        )
+                        .filter((item) => isLibraryMedia(item, mediaKind))
                         .map((item) => {
                           const selected = selectedContentId === item.id;
                           return (
@@ -782,30 +821,47 @@ export function CampaignCreatePage() {
                     </div>
                   )}
 
-                  {selectedContent && (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 flex items-center gap-2 text-sm text-emerald-700">
-                      <span>✓</span>
-                      <span>
+                  {selectedContent && isLibraryMedia(selectedContent, mediaKind) && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
+                      <p className="text-sm text-emerald-800">
                         Selected: <strong>{selectedContent.title}</strong>
-                      </span>
-                      <button
-                        type="button"
-                        className="ml-auto text-xs underline text-stone-500 hover:text-stone-700"
-                        onClick={() => setSelectedContentId("")}
-                      >
-                        Remove
-                      </button>
+                      </p>
+                      {mediaUrl(selectedContent.preview_url) && (
+                        selectedContent.mime_type?.startsWith("video/") ? (
+                          <video className="w-full max-h-48 rounded-lg object-cover" src={mediaUrl(selectedContent.preview_url) ?? undefined} controls preload="metadata" />
+                        ) : (
+                          <img className="w-full max-h-48 rounded-lg object-cover" src={mediaUrl(selectedContent.preview_url) ?? undefined} alt={selectedContent.title} />
+                        )
+                      )}
+                      <div className="flex gap-3">
+                        <button
+                          type="button"
+                          className="text-xs underline text-stone-500 hover:text-stone-700"
+                          onClick={() => setSelectedContentId("")}
+                        >
+                          Remove
+                        </button>
+                        <button
+                          type="button"
+                          className="text-xs underline text-[#0f6e68] hover:text-stone-700"
+                          onClick={() => setSelectedContentId("")}
+                        >
+                          Change
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
               )}
 
               {/* ── Upload new ── */}
-              {contentMode === "upload" && (
+              {mediaKind !== "none" && contentMode === "upload" && (
                 <div className="rounded-xl border-2 border-dashed border-stone-200 bg-stone-50 p-5 space-y-4">
                   <div className="flex items-center gap-2">
                     <span className="text-xl">📁</span>
-                    <h3 className="font-semibold text-sm text-stone-700">Upload a photo or video</h3>
+                    <h3 className="font-semibold text-sm text-stone-700">
+                      Upload {mediaKind === "video" ? "a video" : "an image"}
+                    </h3>
                   </div>
 
                   <label className="block text-sm">
@@ -825,12 +881,14 @@ export function CampaignCreatePage() {
                   >
                     {uploadFile ? (
                       <div className="flex flex-col items-center">
-                        {uploadFile.type.startsWith("image/") ? (
+                        {uploadFile.type.startsWith("image/") && uploadPreviewUrl ? (
                           <img
-                            src={URL.createObjectURL(uploadFile)}
+                            src={uploadPreviewUrl}
                             alt="Preview"
                             className="w-full h-48 object-cover"
                           />
+                        ) : uploadFile.type.startsWith("video/") && uploadPreviewUrl ? (
+                          <video src={uploadPreviewUrl} className="w-full h-48 object-cover" controls preload="metadata" />
                         ) : (
                           <div className="h-48 w-full flex flex-col items-center justify-center gap-2 bg-stone-50">
                             <div className="text-4xl">🎬</div>
@@ -848,20 +906,24 @@ export function CampaignCreatePage() {
                       <div className="h-36 flex flex-col items-center justify-center gap-2">
                         <div className="text-4xl">⬆️</div>
                         <p className="text-sm font-medium text-stone-600">Click to choose a file</p>
-                        <p className="text-xs text-stone-400">JPG, PNG up to 5 MB · MP4 up to 16 MB</p>
+                        <p className="text-xs text-stone-400">
+                          {mediaKind === "video" ? "MP4 up to 16 MB" : "JPG or PNG up to 5 MB"}
+                        </p>
                       </div>
                     )}
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/jpeg,image/png,video/mp4"
+                      accept={mediaKind === "video" ? "video/mp4" : "image/jpeg,image/png"}
                       className="hidden"
                       onChange={(e) => {
                         const file = e.target.files?.[0] ?? null;
                         setUploadFile(file);
                         if (file) {
-                          const err = validateFile(file);
-                          setUploadError(err ?? "");
+                          const kindMismatch =
+                            (mediaKind === "image" && !file.type.startsWith("image/")) ||
+                            (mediaKind === "video" && !file.type.startsWith("video/"));
+                          setUploadError(kindMismatch ? `Please choose a ${mediaKind} file.` : (validateFile(file) ?? ""));
                         }
                       }}
                     />
@@ -896,14 +958,10 @@ export function CampaignCreatePage() {
         {step === 2 && (
           <div className="space-y-6">
             <div>
-              <h2 className="font-display text-2xl text-stone-800 mb-1">Choose your message type</h2>
+              <h2 className="font-display text-2xl text-stone-800 mb-1">Choose a WhatsApp template</h2>
               <p className="text-sm text-stone-500">
-                Select the approved message format to use for this campaign.
-                {attachedMediaType !== "none" && (
-                  <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600">
-                    Showing only {attachedMediaType} compatible formats
-                  </span>
-                )}
+                Only approved marketing templates that this campaign can fill are listed. Formats that do not match your
+                media stay visible but cannot be selected.
               </p>
             </div>
 
@@ -913,66 +971,62 @@ export function CampaignCreatePage() {
                 <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
                 <div className="h-16 animate-pulse rounded-xl bg-stone-100" />
               </div>
-            ) : compatibleTemplates.length === 0 && (
+            ) : campaignTemplates.length === 0 && (
               <div className="rounded-xl border-2 border-amber-200 bg-amber-50 p-5">
                 <div className="flex items-start gap-3">
                   <span className="text-2xl leading-none">⚠️</span>
                   <div>
                     <p className="font-semibold text-amber-800 text-sm">No compatible message format available</p>
                     <p className="mt-1 text-sm text-amber-700 leading-relaxed">
-                      {attachedMediaType !== "none"
-                        ? `This type of message needs an approved WhatsApp template that supports ${attachedMediaType}. Ask your administrator to set one up in Meta.`
-                        : "No approved WhatsApp message formats found. Ask your administrator to set one up in Meta."}
+                      No approved marketing WhatsApp templates were found. Sync templates from Meta, then return here.
                     </p>
-                    {attachedMediaType !== "none" && (
-                      <button
-                        type="button"
-                        className="mt-3 text-xs underline text-amber-700 hover:text-amber-900"
-                        onClick={() => { setContentMode("none"); setSelectedContentId(""); setStep(1); }}
-                      >
-                        ← Go back and remove media to see text-only formats
-                      </button>
-                    )}
                   </div>
                 </div>
               </div>
             )}
 
             <div className="space-y-2.5">
-              {compatibleTemplates.map((t) => {
+              {campaignTemplates.map((t) => {
+                const fit = templateCompatibility(t, attachedMediaType);
                 const isSelected = selectedTemplateId === t.id;
                 return (
                   <label
                     key={t.id}
-                    className={`relative flex cursor-pointer rounded-xl border-2 p-4 transition-all duration-150 overflow-hidden ${
-                      isSelected
-                        ? "border-[#0f6e68] bg-[#0f6e68]/5 shadow-sm"
-                        : "border-stone-200 bg-white hover:border-[#0f6e68]/50 hover:bg-stone-50"
+                    className={`relative flex rounded-xl border-2 p-4 transition-all duration-150 overflow-hidden ${
+                      !fit.compatible
+                        ? "cursor-not-allowed border-stone-200 bg-stone-50 opacity-70"
+                        : isSelected
+                        ? "cursor-pointer border-[#0f6e68] bg-[#0f6e68]/5 shadow-sm"
+                        : "cursor-pointer border-stone-200 bg-white hover:border-[#0f6e68]/50 hover:bg-stone-50"
                     }`}
                   >
-                    {/* Hidden radio */}
                     <input
                       type="radio"
                       className="sr-only"
                       checked={isSelected}
-                      onChange={() => setSelectedTemplateId(t.id)}
+                      disabled={!fit.compatible}
+                      onChange={() => {
+                        if (fit.compatible) setSelectedTemplateId(t.id);
+                      }}
                     />
-                    {/* Left accent bar when selected */}
-                    {isSelected && (
+                    {isSelected && fit.compatible && (
                       <div className="absolute left-0 top-0 bottom-0 w-1 rounded-l-xl bg-[#0f6e68]" />
                     )}
-                    {/* Content */}
                     <div className="flex-1 min-w-0 pl-1">
                       <div className="flex items-start gap-2 flex-wrap">
                         <span className="font-semibold text-sm text-stone-800 break-words">
                           {friendlyTemplateName(t.name)}
                         </span>
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {t.header_type !== "none" && (
-                            <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600 whitespace-nowrap">
-                              Needs {friendlyHeaderLabel(t.header_type).toLowerCase()}
-                            </span>
-                          )}
+                          <span className="inline-flex items-center rounded-full bg-stone-100 px-2 py-0.5 text-xs font-medium text-stone-600 whitespace-nowrap">
+                            {t.category || "Uncategorised"}
+                          </span>
+                          <span className="inline-flex items-center rounded-full bg-stone-100 px-2 py-0.5 text-xs font-medium text-stone-600 whitespace-nowrap uppercase">
+                            {t.language}
+                          </span>
+                          <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-100 px-2 py-0.5 text-xs font-medium text-blue-600 whitespace-nowrap">
+                            {friendlyHeaderLabel(t.header_type)}
+                          </span>
                           {templateVariableCount(t.body_preview) >= 2 ? (
                             <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
                               Includes your message
@@ -982,7 +1036,15 @@ export function CampaignCreatePage() {
                               Fixed wording
                             </span>
                           )}
-                          <span className="text-xs text-stone-400 uppercase">{t.language}</span>
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${
+                              fit.compatible
+                                ? "bg-emerald-50 border border-emerald-100 text-emerald-700"
+                                : "bg-amber-50 border border-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {fit.compatible ? "Matches this campaign" : "Does not match media"}
+                          </span>
                         </div>
                       </div>
                       {t.body_preview && (
@@ -990,15 +1052,15 @@ export function CampaignCreatePage() {
                           {renderTemplate(t.body_preview, "[First name]", messageText || "[Your message]")}
                         </p>
                       )}
+                      <p className="mt-2 text-xs text-stone-500">{fit.reason}</p>
                     </div>
-                    {/* Check badge */}
                     <div className="flex-shrink-0 ml-3 self-start">
-                      {isSelected ? (
+                      {isSelected && fit.compatible ? (
                         <span className="w-5 h-5 rounded-full bg-[#0f6e68] flex items-center justify-center text-white text-xs font-bold">
                           ✓
                         </span>
                       ) : (
-                        <span className="w-5 h-5 rounded-full border-2 border-stone-300" />
+                        <span className={`w-5 h-5 rounded-full border-2 ${fit.compatible ? "border-stone-300" : "border-stone-200"}`} />
                       )}
                     </div>
                   </label>
@@ -1029,7 +1091,7 @@ export function CampaignCreatePage() {
             <div>
               <h2 className="font-display text-2xl text-stone-800 mb-1">Choose recipients</h2>
               <p className="text-sm text-stone-500">
-                Filters apply to the whole patient list. Select all chooses everyone who matches, not only this page.
+                Tick individual patients below, or use select all for everyone who matches these filters — not only this page.
                 Opted-out patients are never sent a campaign.
               </p>
             </div>
@@ -1112,13 +1174,16 @@ export function CampaignCreatePage() {
               </span>
             </div>
 
-            <input
-              placeholder="Search by name or phone…"
-              aria-label="Search patients by name or phone"
-              value={filters.search}
-              onChange={(event) => updateFilters({ search: event.target.value })}
-              className={filters.search ? "is-set" : ""}
-            />
+            <div>
+              <p className="mb-2 text-sm font-medium text-stone-700">Select individual patients</p>
+              <input
+                placeholder="Search by name or phone…"
+                aria-label="Search patients by name or phone"
+                value={filters.search}
+                onChange={(event) => updateFilters({ search: event.target.value })}
+                className={filters.search ? "is-set" : ""}
+              />
+            </div>
 
             {previewError && (
               <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{previewError}</p>
@@ -1155,10 +1220,11 @@ export function CampaignCreatePage() {
                       }`}
                     >
                       <input
-                        className="w-auto flex-shrink-0"
+                        className="h-5 w-5 flex-shrink-0 accent-[#0f6e68]"
                         type="checkbox"
                         checked={checked}
                         disabled={!patient.eligible}
+                        aria-label={`Select ${patient.name}`}
                         onChange={() => setSelection((current) => togglePatient(current, patient.id))}
                       />
                       <div className="w-9 h-9 rounded-full bg-[#0f6e68]/10 flex items-center justify-center text-[#0f6e68] font-bold text-sm flex-shrink-0">

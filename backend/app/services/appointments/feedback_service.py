@@ -35,11 +35,9 @@ from app.models.enums import (
     MessageDirection,
     MessageSender,
     MessageType,
-    TemplateStatus,
 )
 from app.models.message import Message
 from app.models.patient import Patient
-from app.models.whatsapp import WhatsAppTemplate
 from app.services.appointments.feedback_template import (
     build_feedback_components,
     render_feedback_body,
@@ -47,6 +45,7 @@ from app.services.appointments.feedback_template import (
 from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason, reply_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
+from app.services.whatsapp.template_registry import TemplateLookup, resolve_template
 
 logger = logging.getLogger(__name__)
 
@@ -237,16 +236,10 @@ def send_feedback(
             db.commit()
             return row
 
-        template = _resolve_template(db, settings)
+        lookup = _resolve_template(db, settings)
+        template = lookup.template
         if template is None:
-            _close(
-                db,
-                row,
-                FeedbackRequestStatus.failed.value,
-                "The feedback template is not configured or not approved. "
-                "Set WHATSAPP_APPOINTMENT_FEEDBACK_TEMPLATE_NAME to an approved Meta UTILITY template. "
-                "No WhatsApp message was sent.",
-            )
+            _close(db, row, FeedbackRequestStatus.failed.value, lookup.problem)
             return row
 
         existing = db.query(Message).filter(Message.idempotency_key == row.idempotency_key).one_or_none()
@@ -804,19 +797,16 @@ def _rearm_if_withdrawn(row: AppointmentFeedback, appointment: Appointment) -> A
     return row
 
 
-def _resolve_template(db: Session, settings: Settings) -> WhatsAppTemplate | None:
-    name = settings.whatsapp_appointment_feedback_template_name.strip()
-    language = settings.whatsapp_appointment_feedback_template_language.strip() or "en"
-    if not name:
-        return None
-    return (
-        db.query(WhatsAppTemplate)
-        .filter(
-            WhatsAppTemplate.name == name,
-            WhatsAppTemplate.language == language,
-            WhatsAppTemplate.status == TemplateStatus.approved.value,
-        )
-        .one_or_none()
+def _resolve_template(db: Session, settings: Settings) -> TemplateLookup:
+    return resolve_template(
+        db,
+        purpose="feedback request",
+        name=settings.whatsapp_appointment_feedback_template_name,
+        language=settings.whatsapp_appointment_feedback_template_language,
+        name_env="WHATSAPP_APPOINTMENT_FEEDBACK_TEMPLATE_NAME",
+        language_env="WHATSAPP_APPOINTMENT_FEEDBACK_TEMPLATE_LANGUAGE",
+        category=None,
+        body_only=False,
     )
 
 

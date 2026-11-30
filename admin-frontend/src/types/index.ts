@@ -125,14 +125,32 @@ export type Campaign = {
   failure_reason: string | null;
   total_recipients?: number;
   sent?: number;
+  queued?: number;
+  sending?: number;
+  awaiting_delivery?: number;
   delivered?: number;
   read?: number;
   failed?: number;
+  unknown?: number;
   pending?: number;
   excluded?: number;
   replies?: number;
   delivery_rate?: number | null;
   read_rate?: number | null;
+  recipients?: CampaignRecipientStatus[];
+};
+
+export type CampaignRecipientStatus = {
+  patient_id: string;
+  patient_name: string;
+  status: string;
+  status_label: string;
+  has_whatsapp_message_id: boolean;
+  error_message: string | null;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  failed_at: string | null;
 };
 
 export type Conversation = {

@@ -545,17 +545,35 @@ class CampaignRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CampaignRecipientStatus(BaseModel):
+    patient_id: str
+    patient_name: str
+    status: str
+    status_label: str
+    has_whatsapp_message_id: bool
+    error_message: str | None = None
+    sent_at: datetime | None = None
+    delivered_at: datetime | None = None
+    read_at: datetime | None = None
+    failed_at: datetime | None = None
+
+
 class CampaignDetail(CampaignRead):
     total_recipients: int = 0
     sent: int = 0
+    queued: int = 0
+    sending: int = 0
+    awaiting_delivery: int = 0
     delivered: int = 0
     read: int = 0
     failed: int = 0
+    unknown: int = 0
     pending: int = 0
     excluded: int = 0
     replies: int = 0
     delivery_rate: float | None = None
     read_rate: float | None = None
+    recipients: list[CampaignRecipientStatus] = Field(default_factory=list)
 
 
 class ReplyRequest(BaseModel):

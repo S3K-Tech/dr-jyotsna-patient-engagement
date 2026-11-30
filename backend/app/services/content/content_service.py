@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
+from app.models.campaign import Campaign
 from app.models.content import Content
 from app.models.enums import ContentCategory, MediaType
 from app.services.audit import write_audit
@@ -91,6 +92,21 @@ def update_content(
     db.commit()
     db.refresh(row)
     return row
+
+
+def delete_content(db: Session, storage: MediaStorage, row: Content, *, actor_id: str) -> None:
+    in_use = db.query(Campaign.id).filter(Campaign.content_id == row.id).count()
+    if in_use:
+        raise ContentError("This media is used by a campaign and cannot be deleted.", 409)
+    key = row.storage_key
+    write_audit(db, action="content.deleted", entity_type="content", entity_id=row.id, actor_id=actor_id)
+    db.delete(row)
+    db.commit()
+    if key:
+        try:
+            storage.delete(key)
+        except StorageError:
+            pass
 
 
 def _validate_category(category: str) -> None:

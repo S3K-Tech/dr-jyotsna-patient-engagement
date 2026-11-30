@@ -35,9 +35,23 @@ function Private() {
   return <Layout />;
 }
 
-function Permit({ permission, doctorOnly = false }: { permission?: string; doctorOnly?: boolean }) {
+function Permit({
+  permission,
+  anyOf,
+  doctorOnly = false,
+}: {
+  permission?: string;
+  anyOf?: string[];
+  doctorOnly?: boolean;
+}) {
   const { admin } = useAuth();
-  const allowed = doctorOnly ? isDoctor(admin) : permission ? can(admin, permission) : false;
+  const allowed = doctorOnly
+    ? isDoctor(admin)
+    : anyOf?.length
+      ? anyOf.some((key) => can(admin, key))
+      : permission
+        ? can(admin, permission)
+        : false;
   if (!allowed) return <AccessDenied />;
   return <Outlet />;
 }
@@ -80,7 +94,7 @@ export default function App() {
           <Route path="/conversations" element={<ConversationsPage />} />
           <Route path="/conversations/:id" element={<ConversationDetailPage />} />
         </Route>
-        <Route element={<Permit permission="chatbot.configure" />}>
+        <Route element={<Permit anyOf={["chatbot.configure", "campaigns.create"]} />}>
           <Route path="/content" element={<ContentPage />} />
         </Route>
         <Route element={<Permit permission="settings.access" />}>
