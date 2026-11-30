@@ -3,7 +3,8 @@
 Meta template names in use by this clinic:
 
   appointment booked       appointment_booked        UTILITY
-  appointment confirmed    appointment_confirmed     UTILITY
+  appointment confirmation appointment_confirm       UTILITY
+                           or appointment_confirmed  UTILITY
   appointment rescheduled  appointment_rescheduled   UTILITY
   appointment cancelled    appointment_cancelled     UTILITY
   24h and 1h reminders     appointment_reminder      UTILITY
@@ -40,6 +41,7 @@ _CAMPAIGN_BODY_VARIABLE_LIMIT = 2
 # names such as appointment_reminder_1h.
 _AUTOMATED_TEMPLATE_PREFIXES = (
     "appointment_booked",
+    "appointment_confirm",
     "appointment_confirmed",
     "appointment_rescheduled",
     "appointment_cancelled",

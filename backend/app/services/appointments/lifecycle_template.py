@@ -6,18 +6,20 @@ because a lifecycle notice is not a reply inside the 24-hour service window.
 
 Positional body variables, in order:
 
-booked
+booked (the confirmation sent when a visit is created)
   {{1}} patient name
   {{2}} appointment date (Asia/Kolkata)
   {{3}} appointment time (Asia/Kolkata)
   {{4}} clinic / doctor name
   {{5}} instructions and contact, when configured
+  {{6}} appointment type, when the approved template includes it
 
 confirmed
   {{1}} patient name
   {{2}} appointment date (Asia/Kolkata)
   {{3}} appointment time (Asia/Kolkata)
   {{4}} clinic / doctor name
+  {{5}} appointment type, when the approved template includes it
 
 rescheduled
   {{1}} patient name
@@ -44,7 +46,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.models.enums import LifecycleEvent
+from app.models.enums import AppointmentType, LifecycleEvent
 from app.models.whatsapp import WhatsAppTemplate
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
 from app.services.whatsapp.template_payload import parameter_text, template_body_text
@@ -54,10 +56,16 @@ CLINIC_TZ = ZoneInfo("Asia/Kolkata")
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 _VALUE_COUNTS = {
-    LifecycleEvent.booked.value: 5,
-    LifecycleEvent.confirmed.value: 4,
+    LifecycleEvent.booked.value: 6,
+    LifecycleEvent.confirmed.value: 5,
     LifecycleEvent.rescheduled.value: 6,
     LifecycleEvent.cancelled.value: 4,
+}
+TYPE_LABELS = {
+    AppointmentType.ent_consultation.value: "ENT consultation",
+    AppointmentType.rhinoplasty_consultation.value: "Rhinoplasty consultation",
+    AppointmentType.follow_up.value: "Follow-up",
+    AppointmentType.other.value: "Other",
 }
 
 
@@ -86,6 +94,10 @@ def instructions_text(instructions: str, contact_phone: str) -> str:
     return " ".join(parts)
 
 
+def appointment_type_label(value: str) -> str:
+    return parameter_text(TYPE_LABELS.get(value, value)) or "Appointment"
+
+
 def event_body_values(
     event: str,
     *,
@@ -95,6 +107,7 @@ def event_body_values(
     previous_start: datetime | None = None,
     instructions: str = "",
     contact_phone: str = "",
+    appointment_type: str = "",
     clinic_tz: ZoneInfo = CLINIC_TZ,
 ) -> list[str]:
     name = parameter_text(patient_name) or "Patient"
@@ -120,8 +133,17 @@ def event_body_values(
             format_clinic_time(when, clinic_tz),
             clinic,
             parameter_text(instructions_text(instructions, contact_phone)),
+            appointment_type_label(appointment_type),
         ]
-    elif event in {LifecycleEvent.confirmed.value, LifecycleEvent.cancelled.value}:
+    elif event == LifecycleEvent.confirmed.value:
+        values = [
+            name,
+            format_clinic_date(when, clinic_tz),
+            format_clinic_time(when, clinic_tz),
+            clinic,
+            appointment_type_label(appointment_type),
+        ]
+    elif event == LifecycleEvent.cancelled.value:
         values = [
             name,
             format_clinic_date(when, clinic_tz),
@@ -143,6 +165,7 @@ def build_lifecycle_components(
     previous_start: datetime | None = None,
     instructions: str = "",
     contact_phone: str = "",
+    appointment_type: str = "",
     clinic_tz: ZoneInfo = CLINIC_TZ,
 ) -> list[dict[str, Any]]:
     values = _values_for_template(
@@ -154,6 +177,7 @@ def build_lifecycle_components(
         previous_start=previous_start,
         instructions=instructions,
         contact_phone=contact_phone,
+        appointment_type=appointment_type,
         clinic_tz=clinic_tz,
     )
     if not values:
@@ -176,6 +200,7 @@ def render_lifecycle_body(
     previous_start: datetime | None = None,
     instructions: str = "",
     contact_phone: str = "",
+    appointment_type: str = "",
     clinic_tz: ZoneInfo = CLINIC_TZ,
 ) -> str:
     text = template_body_text(template)
@@ -188,6 +213,7 @@ def render_lifecycle_body(
         previous_start=previous_start,
         instructions=instructions,
         contact_phone=contact_phone,
+        appointment_type=appointment_type,
         clinic_tz=clinic_tz,
     )
 

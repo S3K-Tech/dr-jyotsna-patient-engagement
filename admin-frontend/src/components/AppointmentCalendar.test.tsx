@@ -116,6 +116,8 @@ describe("appointment details", () => {
         />
       </MemoryRouter>,
     );
+    expect(html).toContain("WhatsApp confirmation");
+    expect(html).toContain("Sent (dry run)");
     expect(html).toContain("WhatsApp updates");
     expect(html).toContain("Appointment booked: Sent (dry run)");
     expect(html).toContain("Confirm appointment");

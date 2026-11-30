@@ -329,7 +329,7 @@ export type AppointmentReminder = {
 export type AppointmentNotification = {
   id: string;
   event: "booked" | "confirmed" | "rescheduled" | "cancelled" | string;
-  status: "Scheduled" | "Sent" | "Delivered" | "Failed" | "Not applicable" | "Suppressed" | string;
+  status: "Pending" | "Sent" | "Delivered" | "Failed" | "Not applicable" | "Suppressed" | string;
   sent_at: string | null;
   error_message: string | null;
   whatsapp_message_id: string | null;

@@ -37,6 +37,7 @@ from app.services.appointments.lifecycle_template import build_lifecycle_compone
 from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
+from app.services.whatsapp.phone import PhoneNumberError, normalize_phone
 from app.services.whatsapp.template_registry import UTILITY, TemplateLookup, resolve_template
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ _LOCAL_LOCKS_GUARD = threading.Lock()
 
 TERMINAL_APPOINTMENT_STATUSES = {"cancelled", "completed", "no_show"}
 
-DISPLAY_SCHEDULED = "Scheduled"
+DISPLAY_PENDING = "Pending"
 DISPLAY_SENT = "Sent"
 DISPLAY_DELIVERED = "Delivered"
 DISPLAY_FAILED = "Failed"
@@ -175,6 +176,10 @@ def deliver_notification(
         if blocked:
             _suppress(db, notice, appointment, blocked)
             return notice
+        limited = _test_recipient_block(settings, patient.phone_number)
+        if limited:
+            _suppress(db, notice, appointment, limited)
+            return notice
 
         lookup = _resolve_template(db, settings, notice.event)
         template = lookup.template
@@ -195,16 +200,18 @@ def deliver_notification(
             )
             return notice
 
+        body_event = _body_event(notice.event, template.name, settings)
         try:
             body_text = render_lifecycle_body(
                 template,
-                notice.event,
+                body_event,
                 patient_name=patient.name,
                 clinic_name=settings.clinic_display_name,
                 start=notice.new_start or appointment.start_time,
                 previous_start=notice.previous_start,
                 instructions=settings.clinic_visit_instructions,
                 contact_phone=settings.clinic_contact_phone,
+                appointment_type=appointment.appointment_type,
             )
         except MetaAPIError as exc:
             _close(db, notice, ReminderStatus.failed.value, str(exc)[:500])
@@ -242,13 +249,14 @@ def deliver_notification(
                 client = whatsapp or MetaWhatsAppService(settings)
                 components = build_lifecycle_components(
                     template,
-                    notice.event,
+                    body_event,
                     patient_name=patient.name,
                     clinic_name=settings.clinic_display_name,
                     start=notice.new_start or appointment.start_time,
                     previous_start=notice.previous_start,
                     instructions=settings.clinic_visit_instructions,
                     contact_phone=settings.clinic_contact_phone,
+                    appointment_type=appointment.appointment_type,
                 )
                 sent = client.send_template(
                     to_e164=patient.phone_number,
@@ -306,18 +314,20 @@ def display_status(notice: AppointmentNotification) -> str:
     if notice.status == ReminderStatus.failed.value:
         return DISPLAY_FAILED
     if notice.status == ReminderStatus.scheduled.value:
-        return DISPLAY_SCHEDULED
+        return DISPLAY_PENDING
     message = notice.message
     if message is not None:
         if message.status in {DeliveryStatus.delivered.value, DeliveryStatus.read.value}:
             return DISPLAY_DELIVERED
         if message.status == DeliveryStatus.failed.value:
             return DISPLAY_FAILED
-        if message.status in {DeliveryStatus.sent.value, DeliveryStatus.pending.value}:
+        if message.status == DeliveryStatus.pending.value:
+            return DISPLAY_PENDING
+        if message.status == DeliveryStatus.sent.value:
             return DISPLAY_SENT
     if notice.status == ReminderStatus.sent.value:
         return DISPLAY_SENT
-    return DISPLAY_SCHEDULED
+    return DISPLAY_PENDING
 
 
 def idempotency_key(
@@ -364,16 +374,100 @@ def _resolve_template(db: Session, settings: Settings, event: str) -> TemplateLo
             template=None,
             problem=f"The appointment {event} notice has no template mapping. No WhatsApp message was sent.",
         )
+    configured = str(getattr(settings, field, "") or "").strip()
+    lookup = _lookup_named_template(db, settings, event, configured, _TEMPLATE_ENV[event])
+    if event != LifecycleEvent.booked.value or lookup.template is not None or not configured:
+        return lookup
+    # A blank booked name disables the notice. A name that has never been synced
+    # can still use the approved confirmation template (appointment_confirm,
+    # appointment_confirmed, or the configured confirmed name).
+    if _template_name_exists(db, configured):
+        return lookup
+    seen = {configured}
+    confirmed = str(settings.whatsapp_appointment_confirmed_template_name or "").strip()
+    candidates = [name for name in (confirmed, "appointment_confirm", "appointment_confirmed") if name]
+    for name in candidates:
+        if name in seen:
+            continue
+        seen.add(name)
+        env = (
+            "WHATSAPP_APPOINTMENT_CONFIRMED_TEMPLATE_NAME"
+            if name == confirmed
+            else "WHATSAPP_APPOINTMENT_BOOKED_TEMPLATE_NAME"
+        )
+        alt = _lookup_named_template(db, settings, event, name, env)
+        if alt.template is not None:
+            logger.info("Appointment confirmation is using approved template %s.", name)
+            return alt
+    return lookup
+
+
+_CONFIRMATION_TEMPLATE_NAMES = {"appointment_confirm", "appointment_confirmed"}
+
+
+def _body_event(event: str, template_name: str, settings: Settings) -> str:
+    """Fill appointment_confirm / appointment_confirmed with the confirmation variables.
+
+    The creation notice is stored as booked. Its own template puts instructions in
+    {{5}}. The confirmation template puts the appointment type there instead.
+    """
+    if event != LifecycleEvent.booked.value:
+        return event
+    name = (template_name or "").strip()
+    confirmed = str(settings.whatsapp_appointment_confirmed_template_name or "").strip()
+    if name in _CONFIRMATION_TEMPLATE_NAMES or (confirmed and name == confirmed and name != "appointment_booked"):
+        return LifecycleEvent.confirmed.value
+    return event
+
+
+def _lookup_named_template(db: Session, settings: Settings, event: str, name: str, name_env: str) -> TemplateLookup:
     return resolve_template(
         db,
         purpose=f"appointment {event} notice",
-        name=str(getattr(settings, field, "") or ""),
+        name=name,
         language=settings.whatsapp_appointment_lifecycle_template_language,
-        name_env=_TEMPLATE_ENV[event],
+        name_env=name_env,
         language_env="WHATSAPP_APPOINTMENT_LIFECYCLE_TEMPLATE_LANGUAGE",
         category=UTILITY,
         body_only=True,
     )
+
+
+def _template_name_exists(db: Session, name: str) -> bool:
+    from app.models.whatsapp import WhatsAppTemplate
+
+    return (
+        db.query(WhatsAppTemplate.id).filter(WhatsAppTemplate.name == name).first() is not None
+    )
+
+
+def _test_recipient_block(settings: Settings, phone: str) -> str | None:
+    """None when this number may be messaged. A reason when the test list excludes it."""
+    raw = (settings.whatsapp_test_recipients or "").strip()
+    if not raw:
+        return None
+    allowed: set[str] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            allowed.add(normalize_phone(part))
+        except PhoneNumberError:
+            logger.warning("WHATSAPP_TEST_RECIPIENTS contains a number that could not be read. It was ignored.")
+    try:
+        patient_phone = normalize_phone(phone)
+    except PhoneNumberError:
+        return (
+            "This patient's number could not be checked against the test recipient list. "
+            "No WhatsApp message was sent."
+        )
+    if patient_phone not in allowed:
+        return (
+            "WhatsApp confirmations in this environment are limited to the configured test number. "
+            "This patient was not messaged."
+        )
+    return None
 
 
 def _mark_sent(

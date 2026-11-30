@@ -8,6 +8,7 @@ import { LoadingRow, PageHeader } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
 import { appointmentEditNotice } from "../lib/appointmentStatus";
+import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
 import { shiftAnchor, visibleRange, type CalendarMode } from "../lib/calendarView";
 import { clinicIso, todayClinicDate, visitTimeError } from "../lib/clinicTime";
 import type { ConsultationRequest } from "../lib/consultationRequest";
@@ -121,6 +122,15 @@ export function AppointmentsPage() {
 
   function refresh() {
     setReloadToken((value) => value + 1);
+  }
+
+  function refreshAppointment(id: string) {
+    api<Appointment>(`/api/appointments/${id}`)
+      .then((updated) => {
+        setSelected((current) => (current && current.id === id ? updated : current));
+        setItems((current) => current.map((item) => (item.id === id ? updated : item)));
+      })
+      .catch(() => {});
   }
 
   function applySaved(updated: Appointment) {
@@ -246,7 +256,7 @@ export function AppointmentsPage() {
           onMode={setMode}
           onAnchor={(direction) => setAnchor((current) => shiftAnchor(current, mode, direction))}
           onToday={() => setAnchor(todayClinicDate())}
-          onSelect={(appointment) => { setSelected(appointment); setPanelError(""); }}
+          onSelect={(appointment) => { setSelected(appointment); setPanelError(""); void refreshAppointment(appointment.id); }}
           onRemoveBlock={can(admin, "settings.access") ? removeBlock : undefined}
         />
       ) : (
@@ -259,11 +269,12 @@ export function AppointmentsPage() {
                 <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3">Time</th>
                 <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">WhatsApp</th>
                 <th className="px-4 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {loading && items.length === 0 && <LoadingRow cols={6} label="Loading appointments…" />}
+              {loading && items.length === 0 && <LoadingRow cols={7} label="Loading appointments…" />}
               {items.map((item) => (
                 <tr key={item.id} className="border-t border-line">
                   <td className="px-4 py-3">{item.patient_name}</td>
@@ -271,13 +282,14 @@ export function AppointmentsPage() {
                   <td className="px-4 py-3 whitespace-nowrap">{formatVisitDate(item.start_time)}</td>
                   <td className="px-4 py-3 whitespace-nowrap">{formatVisitTime(item.start_time)}</td>
                   <td className="px-4 py-3"><AppointmentStatus value={item.status} /></td>
+                  <td className="px-4 py-3">{whatsappConfirmationSummary(whatsappConfirmation(item))}</td>
                   <td className="px-4 py-3">
-                    <button type="button" className="underline" onClick={() => { setSelected(item); setPanelError(""); }}>View</button>
+                    <button type="button" className="underline" onClick={() => { setSelected(item); setPanelError(""); void refreshAppointment(item.id); }}>View</button>
                   </td>
                 </tr>
               ))}
               {!loading && !error && items.length === 0 && (
-                <tr><td className="px-4 py-6 text-ink/60" colSpan={6}>{EMPTY[filter]}</td></tr>
+                <tr><td className="px-4 py-6 text-ink/60" colSpan={7}>{EMPTY[filter]}</td></tr>
               )}
             </tbody>
           </table>
@@ -311,12 +323,20 @@ export function AppointmentsPage() {
           onClose={() => { setOpen(false); setEditing(false); }}
           onSaved={(saved) => {
             const before = selected;
-            const notice = editing && before ? appointmentEditNotice(before, saved) : "Appointment created.";
+            const confirmation = whatsappConfirmation(saved);
+            const created = !editing;
+            const failed = created && confirmation?.status === "Failed";
+            const summary = whatsappConfirmationSummary(confirmation);
+            const notice = editing && before
+              ? appointmentEditNotice(before, saved)
+              : `Appointment created. WhatsApp confirmation: ${summary}.`;
             setOpen(false);
             setEditing(false);
-            setSelected(null);
+            setSelected(saved);
             setItems((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-            setNotice(notice);
+            setNotice(failed ? "Appointment created. It stays on the calendar." : notice);
+            setError(failed ? `WhatsApp confirmation was not sent. ${confirmation?.error_message || "Check the appointment for the reason."}` : "");
+            setPanelError("");
             refresh();
           }}
         />

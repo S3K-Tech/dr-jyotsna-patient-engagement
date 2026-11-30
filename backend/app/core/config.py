@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     # live contacts Meta. Any other value, including empty, records a dry run.
     # Unlike reminders, production does not send these until this is set to live.
     whatsapp_lifecycle_delivery: str = ""
+    # When set, appointment WhatsApp notices go only to these numbers.
+    # Comma-separated. Other patients stay booked and the notice is suppressed.
+    whatsapp_test_recipients: str = ""
     # Approved Meta template for a post-visit feedback request.
     # Empty, missing, or unapproved means the request is recorded as failed
     # and WhatsApp is not contacted. This app does not create or submit templates.

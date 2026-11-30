@@ -6,6 +6,7 @@ import { PageHeader } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
 import { appointmentEditNotice, canConfirmAppointment } from "../lib/appointmentStatus";
+import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
 import { api, friendlyError } from "../services/api";
 import {
   APPOINTMENT_NOTIFICATION_LABELS,
@@ -145,6 +146,7 @@ export function AppointmentDetailPage() {
   const dryRun = [reminder24, reminder1].some((item) => item?.whatsapp_message_id?.startsWith("dry-run:"));
   const updates = appointment.notifications || [];
   const updateDryRun = updates.some((item) => item.whatsapp_message_id?.startsWith("dry-run:"));
+  const confirmation = whatsappConfirmation(appointment);
 
   return (
     <div>
@@ -205,6 +207,14 @@ export function AppointmentDetailPage() {
             </button>
           )}
         </div>
+      </section>
+      <section className="panel mt-4 space-y-2 p-5 text-sm">
+        <h2 className="font-medium text-ink">WhatsApp confirmation</h2>
+        <p>Status {whatsappConfirmationSummary(confirmation)}</p>
+        {confirmation?.whatsapp_message_id && !confirmation.whatsapp_message_id.startsWith("dry-run:") && (
+          <p>WhatsApp message id {confirmation.whatsapp_message_id}</p>
+        )}
+        {confirmation?.error_message && <p className="text-clay">{confirmation.error_message}</p>}
       </section>
       <section className="panel mt-4 space-y-2 p-5 text-sm">
         <h2 className="font-medium text-ink">WhatsApp updates</h2>

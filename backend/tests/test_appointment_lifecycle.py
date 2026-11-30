@@ -15,11 +15,12 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.models.appointment import Appointment
 from app.models.appointment_notification import AppointmentNotification
-from app.models.enums import DeliveryStatus, MessageType, TemplateStatus
+from app.models.enums import DeliveryStatus, MessageType, ReminderStatus, TemplateStatus
 from app.models.message import Message
 from app.models.whatsapp import WhatsAppTemplate
+from app.services.appointments.lifecycle_service import deliver_scheduled_notifications
 from app.services.appointments.lifecycle_template import format_clinic_date, format_clinic_time
-from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
+from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -471,3 +472,153 @@ def test_invalid_booking_does_not_notify(
         assert db.query(Message).count() == 0
     finally:
         db.close()
+
+
+def test_creation_uses_appointment_confirm_when_booked_template_is_not_synced(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    body = "Hello {{1}}. Confirmed {{2}} at {{3}} with {{4}}. Visit: {{5}}."
+    _seed_templates("appointment_confirm", body=body)
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+    sent: list[dict] = []
+
+    def capture(self, **kwargs):
+        sent.append(kwargs)
+        return SentMessage(whatsapp_message_id="wamid.confirm.1")
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
+    patient_id = _patient(client, auth_header, "Confirm Template", "9100000114")
+    start = datetime(2027, 12, 14, 15, 30, tzinfo=IST)
+    created = _book(client, auth_header, patient_id, start, appointment_type="follow_up")
+    assert created.status_code == 201, created.text
+    notice = created.json()["notifications"][0]
+    assert notice["event"] == "booked"
+    assert notice["status"] == "Sent"
+    assert notice["whatsapp_message_id"] == "wamid.confirm.1"
+    assert created.json()["status"] == "scheduled"
+    assert sent[0]["template_name"] == "appointment_confirm"
+    assert [item["text"] for item in sent[0]["components"][0]["parameters"]] == [
+        "Confirm Template",
+        "14 Dec 2027",
+        "3:30 PM",
+        "Dr. Jyotsna Jagtap ENT Hospital",
+        "Follow-up",
+    ]
+    assert "Follow-up" in _messages(patient_id)[0]["content"]
+    assert "Arrive 10 minutes early" not in _messages(patient_id)[0]["content"]
+
+    again = _book(client, auth_header, patient_id, start, appointment_type="follow_up")
+    assert again.status_code == 409, again.text
+    assert len(sent) == 1
+
+
+def test_a_retried_delivery_does_not_send_a_second_confirmation(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    _seed_templates("appointment_booked")
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+    calls = {"count": 0}
+
+    def capture(self, **kwargs):
+        calls["count"] += 1
+        return SentMessage(whatsapp_message_id="wamid.once")
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
+    patient_id = _patient(client, auth_header, "Retry Safe", "9100000115")
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 15, 11, 0, tzinfo=IST))
+    assert created.status_code == 201, created.text
+    assert calls["count"] == 1
+    appointment_id = created.json()["id"]
+
+    db = SessionLocal()
+    try:
+        notice = db.query(AppointmentNotification).filter(AppointmentNotification.appointment_id == appointment_id).one()
+        notice.status = ReminderStatus.scheduled.value
+        db.commit()
+        deliver_scheduled_notifications(db, appointment_id)
+    finally:
+        db.close()
+    assert calls["count"] == 1
+    detail = client.get(f"/api/appointments/{appointment_id}", headers=auth_header)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["notifications"][0]["whatsapp_message_id"] == "wamid.once"
+    assert detail.json()["notifications"][0]["status"] == "Sent"
+
+
+def test_live_confirmation_is_limited_to_the_test_number(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    _seed_templates("appointment_booked")
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_test_recipients", "9100000116")
+    calls = {"count": 0}
+
+    def capture(self, **kwargs):
+        calls["count"] += 1
+        return SentMessage(whatsapp_message_id="wamid.test.only")
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
+    allowed = _patient(client, auth_header, "Test Patient", "9100000116")
+    blocked = _patient(client, auth_header, "Other Patient", "9100000117")
+    allowed_visit = _book(client, auth_header, allowed, datetime(2027, 12, 16, 10, 0, tzinfo=IST))
+    blocked_visit = _book(client, auth_header, blocked, datetime(2027, 12, 16, 16, 0, tzinfo=IST))
+    assert allowed_visit.status_code == 201, allowed_visit.text
+    assert blocked_visit.status_code == 201, blocked_visit.text
+    assert allowed_visit.json()["notifications"][0]["status"] == "Sent"
+    assert allowed_visit.json()["notifications"][0]["whatsapp_message_id"] == "wamid.test.only"
+    blocked_notice = blocked_visit.json()["notifications"][0]
+    assert blocked_notice["status"] == "Suppressed"
+    assert "test number" in blocked_notice["error_message"]
+    assert blocked_notice["whatsapp_message_id"] is None
+    assert blocked_visit.json()["status"] == "scheduled"
+    assert calls["count"] == 1
+    assert _messages(blocked) == []
+
+
+def test_webhook_failure_is_shown_on_the_appointment(
+    client: TestClient, auth_header: dict[str, str], lifecycle_settings, monkeypatch
+):
+    import hashlib
+    import hmac
+    import json
+
+    _seed_templates("appointment_booked")
+    monkeypatch.setattr(lifecycle_settings, "whatsapp_lifecycle_delivery", "live")
+
+    def capture(self, **kwargs):
+        return SentMessage(whatsapp_message_id="wamid.fail.later")
+
+    monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
+    patient_id = _patient(client, auth_header, "Later Fail", "9100000118")
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 17, 10, 0, tzinfo=IST))
+    assert created.status_code == 201, created.text
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "changes": [{
+                "field": "messages",
+                "value": {
+                    "statuses": [{
+                        "id": "wamid.fail.later",
+                        "status": "failed",
+                        "timestamp": "1764500000",
+                        "errors": [{"code": 131026, "title": "Message undeliverable"}],
+                    }]
+                },
+            }]
+        }],
+    }
+    raw = json.dumps(payload).encode()
+    digest = hmac.new(b"test-app-secret", raw, hashlib.sha256).hexdigest()
+    webhook = client.post(
+        "/api/webhooks/whatsapp",
+        content=raw,
+        headers={"X-Hub-Signature-256": f"sha256={digest}", "Content-Type": "application/json"},
+    )
+    assert webhook.status_code == 200, webhook.text
+    detail = client.get(f"/api/appointments/{created.json()['id']}", headers=auth_header)
+    notice = detail.json()["notifications"][0]
+    assert notice["status"] == "Failed"
+    assert notice["whatsapp_message_id"] == "wamid.fail.later"
+    assert "undeliverable" in (notice["error_message"] or "").lower()
+    assert detail.json()["status"] == "scheduled"

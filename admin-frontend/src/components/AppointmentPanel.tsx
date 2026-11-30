@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { canConfirmAppointment } from "../lib/appointmentStatus";
+import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
 import { AppointmentStatus } from "./AppointmentStatus";
 import {
   APPOINTMENT_NOTIFICATION_LABELS,
@@ -36,6 +37,7 @@ export function AppointmentPanel({
 }) {
   const canChange = appointment.status !== "cancelled" && appointment.status !== "completed";
   const canConfirm = canConfirmAppointment(appointment.status);
+  const confirmation = whatsappConfirmation(appointment);
   return (
     <aside className="fixed inset-y-0 right-0 z-20 flex w-full max-w-md flex-col border-l border-line bg-white p-5 shadow-xl" aria-label="Appointment details">
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -65,6 +67,13 @@ export function AppointmentPanel({
             <dd>{appointment.notes}</dd>
           </div>
         )}
+        <div>
+          <dt className="text-ink/60">WhatsApp confirmation</dt>
+          <dd>
+            {whatsappConfirmationSummary(confirmation)}
+            {confirmation?.error_message && <p className="text-clay">{confirmation.error_message}</p>}
+          </dd>
+        </div>
         <div>
           <dt className="text-ink/60">WhatsApp updates</dt>
           <dd>

@@ -72,12 +72,15 @@ def _reminder_read(row) -> AppointmentReminderRead:
 
 def _notification_read(row) -> AppointmentNotificationRead:
     message = row.message
+    error = row.error_message
+    if not error and message is not None and message.error_message:
+        error = message.error_message
     return AppointmentNotificationRead(
         id=row.id,
         event=row.event,
         status=lifecycle_display_status(row),
         sent_at=_utc(row.sent_at) if row.sent_at is not None else None,
-        error_message=row.error_message,
+        error_message=error,
         whatsapp_message_id=message.whatsapp_message_id if message is not None else None,
     )
 
