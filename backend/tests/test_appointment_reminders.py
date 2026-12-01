@@ -130,6 +130,26 @@ def _inside_24h_start(minutes: int = 30) -> datetime:
     return start
 
 
+def _open_one_hour_window(monkeypatch, start: datetime | None = None) -> datetime:
+    """Return a clinic start whose 1-hour reminder is already due.
+
+    "Thirty minutes from now" is not a clinic slot after the clinic has closed.
+    The next real slot can be the following morning, which leaves the 1-hour
+    reminder Scheduled instead of sending or suppressing it. The visit stays on
+    that clinic slot. When the slot is more than an hour away, the reminder
+    clock moves to 30 minutes before the visit so this window is due.
+    """
+    slot = next_valid_start(start or (datetime.now(IST) + timedelta(minutes=20)))
+    if slot - datetime.now(IST) >= timedelta(hours=1):
+        frozen = (slot - timedelta(minutes=30)).astimezone(UTC)
+
+        def frozen_now() -> datetime:
+            return frozen
+
+        monkeypatch.setattr("app.services.appointments.reminder_service.utcnow", frozen_now)
+    return slot
+
+
 def test_create_schedules_24h_and_1h_reminders(client: TestClient, auth_header: dict[str, str]):
     patient_id = _patient(client, auth_header, "Reminder Patient", "9000000001")
     start = datetime.now(IST) + timedelta(hours=48)
@@ -300,8 +320,10 @@ def test_completed_and_no_show_skip_reminders(
     _seed_template()
     for index, (status, phone) in enumerate((("completed", "9000000006"), ("no_show", "9000000007"))):
         patient_id = _patient(client, auth_header, f"Status {status}", phone)
-        start = datetime.now(IST) + timedelta(hours=48 + index * 5)
+        # A few hours apart can snap to the same next morning slot once the clinic is closed.
+        start = datetime.now(IST) + timedelta(days=3 + index)
         created = _book(client, auth_header, patient_id, start)
+        assert created.status_code == 201, created.text
         appointment_id = created.json()["id"]
         patched = client.patch(
             f"/api/appointments/{appointment_id}",
@@ -444,7 +466,7 @@ def test_reschedule_after_24h_sent_rearms_only_while_that_window_is_open(
 
 
 def test_reschedule_after_1h_sent_does_not_reuse_that_send(
-    client: TestClient, auth_header: dict[str, str], reminder_meta
+    client: TestClient, auth_header: dict[str, str], reminder_meta, monkeypatch
 ):
     _seed_template()
     patient_id = _patient(client, auth_header, "Sent Hour Before", "9000000305")
@@ -471,7 +493,7 @@ def test_reschedule_after_1h_sent_does_not_reuse_that_send(
     soon = _book(client, auth_header, soon_patient, datetime.now(IST) + timedelta(days=4))
     soon_id = soon.json()["id"]
     assert client.post(f"/api/appointments/{soon_id}/reminders/1h/send", headers=auth_header).status_code == 200
-    pulled = _move(client, auth_header, soon_id, datetime.now(IST) + timedelta(minutes=30))
+    pulled = _move(client, auth_header, soon_id, _open_one_hour_window(monkeypatch))
     assert pulled.status_code == 200, pulled.text
     assert _status_map(pulled.json())["24h"] == "Not applicable"
     assert _status_map(pulled.json())["1h"] == "Sent"
@@ -840,7 +862,7 @@ def test_reminder_outside_the_test_list_is_not_sent(
     monkeypatch.setattr(get_settings(), "whatsapp_test_recipients", "9000000319")
     allowed = _patient(client, auth_header, "Allowed", "9000000319")
     blocked = _patient(client, auth_header, "Blocked", "9000000320")
-    start = datetime.now(IST) + timedelta(minutes=30)
+    start = _open_one_hour_window(monkeypatch)
     blocked_visit = _book(client, auth_header, blocked, start)
     assert blocked_visit.status_code == 201, blocked_visit.text
     assert _status_map(blocked_visit.json())["1h"] == "Suppressed"

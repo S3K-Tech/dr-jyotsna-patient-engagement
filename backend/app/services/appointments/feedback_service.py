@@ -48,7 +48,7 @@ from app.services.audit import write_audit
 from app.services.patients.patient_service import reminder_block_reason, reply_block_reason
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService, SentMessage
 from app.services.whatsapp.template_registry import TemplateLookup, resolve_template
-from app.services.whatsapp.test_recipients import test_recipient_block
+from app.services.whatsapp.recipients import test_recipient_block
 
 logger = logging.getLogger(__name__)
 

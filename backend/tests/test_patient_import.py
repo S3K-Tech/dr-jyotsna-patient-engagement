@@ -21,6 +21,7 @@ from app.models.audit import AuditLog
 from app.models.message import Message
 from app.models.patient import Patient, PatientConsentEvent, PatientOptIn
 from app.models.patient_import import PatientImportBatch
+from app.services.appointments.clinic_hours import next_valid_start
 from app.services.campaigns.analytics import overview
 from app.services.campaigns.campaign_service import audience_count
 from app.services.conversations.conversation_service import ConversationService
@@ -777,7 +778,7 @@ def test_rollback_preserves_records_with_linked_activity(client: TestClient, aut
     _commit(client, auth_header, batch)
     [booked] = _patients("+919000000162")
     [edited] = _patients("+919000000163")
-    start = datetime.now(UTC) + timedelta(days=3)
+    start = next_valid_start(datetime.now(UTC) + timedelta(days=3))
     appointment = client.post(
         "/api/appointments",
         headers=auth_header,

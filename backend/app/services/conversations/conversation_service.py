@@ -49,7 +49,7 @@ from app.services.patients.patient_service import (
 )
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 from app.services.whatsapp.phone import normalize_whatsapp_sender
-from app.services.whatsapp.test_recipients import test_recipient_block
+from app.services.whatsapp.recipients import test_recipient_block
 
 logger = logging.getLogger(__name__)
 
