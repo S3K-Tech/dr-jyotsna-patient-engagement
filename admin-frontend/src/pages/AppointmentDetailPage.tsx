@@ -166,7 +166,7 @@ export function AppointmentDetailPage() {
       )}
       <section className="panel space-y-2 p-5 text-sm">
         <p>Phone {appointment.patient_phone}</p>
-        <p>Appointment {appointmentTypeLabel(appointment.appointment_type)}</p>
+        <p>Appointment {appointmentTypeLabel(appointment.appointment_type, appointment.custom_type_name)}</p>
         <p>Date {formatVisitDate(appointment.start_time)}</p>
         <p>Start time {formatVisitTime(appointment.start_time)}</p>
         <p>End time {formatVisitTime(appointment.end_time)}</p>

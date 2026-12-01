@@ -103,6 +103,18 @@ export function ConversationDetailPage() {
         </ul>
       )}
       {error && <p className="mb-4 text-clay">{error}</p>}
+      {conversation.attention_required && (
+        <div className="mb-4 rounded-xl border border-clay/30 bg-amber-50 px-4 py-3">
+          <p className="font-medium text-clay">Needs attention</p>
+          <p className="mt-1 text-sm text-ink/80">
+            {reason || "A person needs to follow up."} Opening or sending a reply does not clear this.
+            Use Mark resolved when the clinic has finished.
+          </p>
+          {conversation.attention_at && (
+            <p className="mt-1 text-xs text-ink/50">Flagged {when(conversation.attention_at)}</p>
+          )}
+        </div>
+      )}
       <div className="mb-4 flex flex-wrap gap-2">
         {can(admin, "conversations.takeover") && (
           <button className="secondary" type="button" disabled={pending !== null || !conversation.ai_enabled} aria-busy={pending === "takeover"} onClick={() => act("takeover")}>
@@ -115,7 +127,13 @@ export function ConversationDetailPage() {
           </button>
         )}
         {can(admin, "conversations.reply") && (
-          <button className="secondary" type="button" disabled={pending !== null} aria-busy={pending === "resolve"} onClick={() => act("resolve")}>
+          <button
+            className={conversation.attention_required ? "primary" : "secondary"}
+            type="button"
+            disabled={pending !== null}
+            aria-busy={pending === "resolve"}
+            onClick={() => act("resolve")}
+          >
             {pending === "resolve" ? "Saving…" : "Mark resolved"}
           </button>
         )}

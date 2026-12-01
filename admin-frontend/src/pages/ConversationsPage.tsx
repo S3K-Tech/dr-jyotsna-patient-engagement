@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { LoadingBlock, PageHeader, StatusBadge, when } from "../components/Layout";
 import { api } from "../services/api";
-import { ATTENTION_REASONS, type Conversation, type ConversationOverview } from "../types";
+import { ATTENTION_REASONS, type AttentionItem, type Conversation, type ConversationOverview } from "../types";
 
 type Tab = "attention" | "human" | "faq" | "resolved";
 
@@ -93,20 +93,7 @@ export function ConversationsPage() {
           {tab === "attention" ? (
             <>
               {!overview && !error && <LoadingBlock label="Loading conversations…" />}
-              {(overview?.attention_items ?? []).map((item) => (
-                <Row
-                  key={item.id}
-                  id={item.id}
-                  name={item.patient_name}
-                  phone={item.patient_phone}
-                  status={item.status}
-                  message={item.last_message}
-                  reason={item.reason_label}
-                  at={item.last_message_at}
-                  chatbotOn={item.ai_enabled !== false && item.status !== "pending_human"}
-                  unanswered={item.reason === "faq_not_found"}
-                />
-              ))}
+              <NeedsAttentionRows items={overview?.attention_items ?? []} />
               {overview && overview.attention_items.length === 0 && <Empty text={active.empty} />}
             </>
           ) : (
@@ -135,6 +122,29 @@ export function ConversationsPage() {
   );
 }
 
+export function NeedsAttentionRows({ items }: { items: AttentionItem[] }) {
+  return (
+    <>
+      {items.map((item) => (
+        <Row
+          key={item.id}
+          id={item.id}
+          name={item.patient_name}
+          phone={item.patient_phone}
+          status={item.status}
+          message={item.last_message}
+          reason={item.reason_label}
+          at={item.last_message_at}
+          escalatedAt={item.attention_at}
+          highlighted
+          chatbotOn={item.ai_enabled !== false && item.status !== "pending_human"}
+          unanswered={item.reason === "faq_not_found"}
+        />
+      ))}
+    </>
+  );
+}
+
 function Row({
   id,
   name,
@@ -143,6 +153,8 @@ function Row({
   message,
   reason,
   at,
+  escalatedAt,
+  highlighted = false,
   chatbotOn,
   unanswered,
 }: {
@@ -153,13 +165,22 @@ function Row({
   message: string;
   reason: string;
   at: string | null;
+  escalatedAt?: string | null;
+  highlighted?: boolean;
   chatbotOn: boolean;
   unanswered: boolean;
 }) {
   return (
-    <article className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
+    <article
+      className={`flex flex-wrap items-start justify-between gap-4 px-5 py-4 ${
+        highlighted ? "border-l-4 border-clay bg-amber-50" : ""
+      }`}
+    >
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
+          {highlighted && (
+            <span className="inline-block h-2.5 w-2.5 rounded-full bg-clay" aria-label="Needs attention" />
+          )}
           <p className="font-medium">{name}</p>
           <span className="text-sm text-ink/60">{phone}</span>
           <StatusBadge value={status} />
@@ -168,7 +189,10 @@ function Row({
         </div>
         <p className="mt-2 text-sm text-ink/80">“{message || "No message text"}”</p>
         {reason && <p className="mt-1 text-sm text-clay">{reason}</p>}
-        <p className="mt-1 text-xs text-ink/50">{when(at)}</p>
+        <p className="mt-1 text-xs text-ink/50">
+          Latest message {when(at)}
+          {escalatedAt ? ` · Flagged ${when(escalatedAt)}` : ""}
+        </p>
       </div>
       <Link className="secondary" to={`/conversations/${id}`}>
         Open conversation

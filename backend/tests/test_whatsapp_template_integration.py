@@ -166,7 +166,7 @@ def test_lifecycle_events_send_their_template_with_meta_parameter_order(
         assert payload["template"]["language"] == {"code": "en"}
         assert payload["to"] == "919100000201"
     assert _body_params(sent["appointment_booked"]) == [
-        "Meera Kulkarni", "26 Nov 2027", "3:30 PM", CLINIC, "Arrive 10 minutes early. Contact +91 20 0000 0000",
+        "Meera Kulkarni", "26 Nov 2027", "3:30 PM", CLINIC, "Please be on time for your appointment. Contact +91 20 0000 0000",
     ]
     assert _body_params(sent["appointment_confirmed"]) == ["Meera Kulkarni", "26 Nov 2027", "3:30 PM", CLINIC]
     assert _body_params(sent["appointment_rescheduled"]) == [

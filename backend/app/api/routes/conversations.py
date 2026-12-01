@@ -63,6 +63,7 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         ai_enabled=conversation.ai_enabled,
         attention_required=conversation.attention_required,
         attention_reason=conversation.attention_reason,
+        attention_at=conversation.attention_at,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
         last_message_at=conversation.last_message_at,

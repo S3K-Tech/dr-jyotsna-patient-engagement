@@ -13,6 +13,7 @@ from app.services.faq.flow import (
     EMERGENCY_TEXT,
     HANDOFF_TEXT,
     MAX_LIST_ROWS,
+    REPEAT_TEXT,
     UNMATCHED_TEXT,
     plan_turn,
 )
@@ -525,7 +526,7 @@ def test_whatsapp_hi_to_answer_to_handoff_journey(client: TestClient, auth_heade
     assert "Talk to the clinic" in follow_rows
 
     post("wamid.j3", "Tell me about nose surgery")
-    assert sent[-2]["body"].startswith("Rhinoplasty is surgery to change the shape")
+    assert sent[-2]["body"] == REPEAT_TEXT
 
     overview = client.get("/api/conversations/overview", headers=auth_header).json()
     assert overview["needs_attention"] == 0

@@ -788,7 +788,7 @@ def test_missing_duration_uses_the_appointment_type_default(client: TestClient):
     visit = SimpleNamespace(start_time=start, end_time=None, appointment_type="follow_up")
     with SessionLocal() as db:
         due = feedback_moment(db, visit)
-    assert due == (start + timedelta(minutes=20)).astimezone(UTC)
+    assert due == (start + timedelta(minutes=15)).astimezone(UTC)
 
 
 def test_cancel_and_reschedule_do_not_ask_for_feedback(

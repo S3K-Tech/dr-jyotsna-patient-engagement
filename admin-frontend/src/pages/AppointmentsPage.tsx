@@ -12,7 +12,9 @@ import { sortVisitEntries, visitEntries } from "../lib/appointmentCalendarEntrie
 import { appointmentEditNotice } from "../lib/appointmentStatus";
 import { whatsappConfirmation, whatsappConfirmationSummary } from "../lib/appointmentWhatsApp";
 import { shiftAnchor, visibleRange, type CalendarMode } from "../lib/calendarView";
+import { typeSwatchClass } from "../lib/appointmentAppearance";
 import { clinicIso, todayClinicDate, visitTimeError } from "../lib/clinicTime";
+import { QuarterHourSelect } from "../components/QuarterHourSelect";
 import type { ConsultationRequest } from "../lib/consultationRequest";
 import { api, friendlyError } from "../services/api";
 import {
@@ -58,6 +60,7 @@ export function AppointmentsPage() {
   const [notice, setNotice] = useState("");
   const [panelError, setPanelError] = useState("");
   const [open, setOpen] = useState(false);
+  const [slot, setSlot] = useState<{ date: string; start: string } | null>(null);
   const [blocking, setBlocking] = useState(false);
   const [selected, setSelected] = useState<Appointment | null>(null);
   const [editing, setEditing] = useState(false);
@@ -221,7 +224,7 @@ export function AppointmentsPage() {
               <button className="secondary" type="button" onClick={() => { setNotice(""); setBlocking(true); }}>Block time</button>
             )}
             {can(admin, "appointments.create") && (
-              <button className="primary" type="button" onClick={() => { setNotice(""); setRequestPatient(undefined); setRequestLink(undefined); setRequestNotes(""); setOpen(true); }}>
+              <button className="primary" type="button" onClick={() => { setNotice(""); setRequestPatient(undefined); setRequestLink(undefined); setRequestNotes(""); setRequestType(""); setSlot(null); setOpen(true); }}>
                 + New appointment
               </button>
             )}
@@ -274,6 +277,16 @@ export function AppointmentsPage() {
           onAnchor={(direction) => setAnchor((current) => shiftAnchor(current, mode, direction))}
           onToday={() => setAnchor(todayClinicDate())}
           onSelect={(appointment) => { setSelected(appointment); setPanelError(""); void refreshAppointment(appointment.id); }}
+          onSelectTime={can(admin, "appointments.create") ? (day, time) => {
+            setNotice("");
+            setEditing(false);
+            setRequestPatient(undefined);
+            setRequestLink(undefined);
+            setRequestNotes("");
+            setRequestType("");
+            setSlot({ date: day, start: time });
+            setOpen(true);
+          } : undefined}
           onRemoveBlock={can(admin, "settings.access") ? removeBlock : undefined}
           hideCancelled={hideCancelled}
         />
@@ -299,13 +312,21 @@ export function AppointmentsPage() {
                   <tr key={entry.key} className={`border-t border-line ${entry.cancelled ? cancelledSurface : ""}`}>
                     <td className={`px-4 py-3 ${entry.cancelled ? cancelledText : ""}`}>{item.patient_name}</td>
                     <td className="px-4 py-3">
-                      <span className={entry.cancelled ? cancelledText : ""}>{appointmentTypeLabel(item.appointment_type)}</span>
-                      {entry.formerSlot && <span className="mt-1 block text-[10px] font-semibold uppercase tracking-wider text-ink/50">Former time</span>}
+                      <span className={`inline-flex items-center gap-2 ${entry.cancelled ? cancelledText : ""}`}>
+                        <span className={`inline-block h-2.5 w-2.5 rounded-sm border ${typeSwatchClass(item.appointment_type, entry.cancelled)}`} />
+                        {appointmentTypeLabel(item.appointment_type, item.custom_type_name)}
+                      </span>
                     </td>
                     <td className={`px-4 py-3 whitespace-nowrap ${entry.cancelled ? cancelledText : ""}`}>{formatVisitDate(entry.startTime)}</td>
                     <td className={`px-4 py-3 whitespace-nowrap ${entry.cancelled ? cancelledText : ""}`}>{formatVisitTime(entry.startTime)}</td>
                     <td className="px-4 py-3">
-                      {entry.cancelled ? <CancelledLabel /> : <AppointmentStatus value={item.status} />}
+                      {entry.formerSlot ? (
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-ink/50">Former time</span>
+                      ) : entry.cancelled ? (
+                        <CancelledLabel />
+                      ) : (
+                        <AppointmentStatus value={item.status} />
+                      )}
                     </td>
                     <td className="px-4 py-3">{whatsappConfirmationSummary(whatsappConfirmation(item))}</td>
                     <td className="px-4 py-3">
@@ -349,10 +370,13 @@ export function AppointmentsPage() {
           lockedPatient={editing ? undefined : requestPatient}
           initialNotes={editing ? "" : requestNotes}
           initialType={editing ? "" : requestType}
+          initialDate={editing ? "" : slot?.date || ""}
+          initialStart={editing ? "" : slot?.start || ""}
+          typeSettings={settings}
           durationMinutes={duration?.duration_minutes ?? 30}
           bufferMinutes={duration?.buffer_before_minutes ?? 60}
           consultationRequestId={editing ? undefined : requestLink}
-          onClose={() => { setOpen(false); setEditing(false); }}
+          onClose={() => { setOpen(false); setEditing(false); setSlot(null); }}
           onSaved={(saved) => {
             const before = selected;
             const confirmation = whatsappConfirmation(saved);
@@ -364,6 +388,7 @@ export function AppointmentsPage() {
               : `Appointment created. WhatsApp confirmation: ${summary}.`;
             setOpen(false);
             setEditing(false);
+            setSlot(null);
             setSelected(saved);
             setItems((current) => current.map((item) => (item.id === saved.id ? saved : item)));
             setNotice(failed ? "Appointment created. It stays on the calendar." : notice);
@@ -428,8 +453,8 @@ function BlockTimeForm({ onClose, onSaved }: { onClose: () => void; onSaved: () 
         <input id="block-date" type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
         {kind === "unavailable" && (
           <div className="grid grid-cols-2 gap-2">
-            <input aria-label="Block start" type="time" value={start} onChange={(event) => setStart(event.target.value)} required />
-            <input aria-label="Block end" type="time" value={end} onChange={(event) => setEnd(event.target.value)} required />
+            <QuarterHourSelect id="block-start" label="Start" value={start} onChange={setStart} />
+            <QuarterHourSelect id="block-end" label="End" value={end} onChange={setEnd} />
           </div>
         )}
         <input aria-label="Reason" placeholder="Reason" value={reason} onChange={(event) => setReason(event.target.value)} />

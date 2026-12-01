@@ -74,6 +74,7 @@ describe("appointment calendar", () => {
             patient_name: "Moved Patient",
             status: "rescheduled",
             start_time: "2026-10-28T05:00:00.000Z",
+            end_time: "2026-10-28T06:00:00.000Z",
             notifications: [
               {
                 id: "notice-1",
@@ -266,5 +267,108 @@ describe("appointment form validation", () => {
     expect(html).toContain("Times are India time");
     expect(html).toContain("60 minutes of rest");
     expect(html).toContain("Create appointment");
+  });
+
+  it("lists every appointment type and only 15-minute choices", () => {
+    const html = text(<AppointmentForm mode="create" onClose={() => {}} onSaved={() => {}} />);
+    for (const label of [
+      "ENT consultation",
+      "Rhinoplasty consultation",
+      "Follow-up",
+      "Audiogram",
+      "Post-op visit",
+      "Allergy test",
+      "Hearing aid trial",
+      "Rhinoplasty simulation",
+      "Surgery",
+      "Other",
+    ]) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain("12:00 PM");
+    expect(html).toContain("12:15 PM");
+    expect(html).toContain("12:30 PM");
+    expect(html).toContain("12:45 PM");
+    expect(html).toContain("1:00 PM");
+    expect(html).not.toContain("1:03 PM");
+    expect(html).not.toContain("1:37 PM");
+    expect(html).not.toContain('type="time"');
+  });
+
+  it("asks for a custom name when the visit is Other and keeps an irregular saved time", () => {
+    const html = text(
+      <AppointmentForm
+        mode="edit"
+        initial={{
+          ...visit,
+          appointment_type: "other",
+          custom_type_name: "CT Scan Review",
+          start_time: "2026-10-28T04:33:00.000Z",
+          end_time: "2026-10-28T05:10:00.000Z",
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    expect(html).toContain("Appointment name");
+    expect(html).toContain("CT Scan Review");
+    expect(html).toContain("10:03 AM");
+    expect(html).toContain("Save changes");
+  });
+});
+
+describe("calendar time axis and colours", () => {
+  it("shows hourly labels, the colour legend, and a custom visit name", () => {
+    const html = text(
+      <AppointmentCalendar
+        mode="day"
+        anchor="2026-10-28"
+        appointments={[{ ...visit, appointment_type: "other", custom_type_name: "CT Scan Review" }]}
+        blocks={[]}
+        onMode={() => {}}
+        onAnchor={() => {}}
+        onToday={() => {}}
+        onSelect={() => {}}
+      />,
+    );
+    expect(html).toContain("9 AM");
+    expect(html).toContain("10 AM");
+    expect(html).toContain("12 PM");
+    expect(html).toContain("Appointment colours");
+    expect(html).toContain("Tests and trials");
+    expect(html).toContain("CT Scan Review");
+    expect(html).toContain("top:112px");
+    expect(html).toContain("bg-[#f6f1e8]");
+  });
+
+  it("keeps a cancelled surgery grey and a completed visit dashed", () => {
+    const html = text(
+      <AppointmentCalendar
+        mode="day"
+        anchor="2026-10-28"
+        appointments={[
+          { ...visit, id: "surgery-cancelled", appointment_type: "surgery", status: "cancelled", patient_name: "Cancelled Surgery" },
+          {
+            ...visit,
+            id: "follow-done",
+            appointment_type: "follow_up",
+            status: "completed",
+            patient_name: "Completed Follow-up",
+            start_time: "2026-10-28T05:00:00.000Z",
+            end_time: "2026-10-28T05:30:00.000Z",
+          },
+        ]}
+        blocks={[]}
+        onMode={() => {}}
+        onAnchor={() => {}}
+        onToday={() => {}}
+        onSelect={() => {}}
+      />,
+    );
+    const cancelled = html.match(/<button[^>]*data-tone="cancelled"[^>]*>/)?.[0] ?? "";
+    expect(cancelled).toContain("bg-[#ebe8e2]");
+    expect(cancelled).not.toContain("bg-[#eaf4fc]");
+    expect(html).toContain("border-dashed");
+    expect(html).toContain("Completed Follow-up");
   });
 });

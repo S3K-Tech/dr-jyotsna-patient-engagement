@@ -46,8 +46,9 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.models.enums import AppointmentType, LifecycleEvent
+from app.models.enums import LifecycleEvent
 from app.models.whatsapp import WhatsAppTemplate
+from app.services.appointments.type_catalog import display_label
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
 from app.services.whatsapp.template_payload import parameter_text, template_body_text
 
@@ -61,12 +62,14 @@ _VALUE_COUNTS = {
     LifecycleEvent.rescheduled.value: 6,
     LifecycleEvent.cancelled.value: 4,
 }
-TYPE_LABELS = {
-    AppointmentType.ent_consultation.value: "ENT consultation",
-    AppointmentType.rhinoplasty_consultation.value: "Rhinoplasty consultation",
-    AppointmentType.follow_up.value: "Follow-up",
-    AppointmentType.other.value: "Other",
-}
+PUNCTUAL_NOTE = "Please be on time for your appointment."
+# Early-arrival wording is replaced in the instructions variable only.
+# Template names and {{n}} positions are not changed.
+_EARLY_ARRIVAL = re.compile(
+    r"\b(?:please\s+|kindly\s+)?(?:arrive|arriving)\b[^.!?\n]{0,80}?\b(?:early|before)\b[^.!?\n]*[.!?]?"
+    r"|\b\d+\s+minutes?\s+before\s+(?:your\s+)?appointment\b[.!?]?",
+    re.IGNORECASE,
+)
 
 
 def format_clinic_date(value: datetime, clinic_tz: ZoneInfo = CLINIC_TZ) -> str:
@@ -81,9 +84,19 @@ def format_clinic_time(value: datetime, clinic_tz: ZoneInfo = CLINIC_TZ) -> str:
     return f"{hour}:{local.minute:02d} {suffix}"
 
 
+def punctual_visit_note(note: str) -> str:
+    """Drop requests to arrive early. Other instruction text is kept."""
+    cleaned = " ".join((note or "").split())
+    if not cleaned or _EARLY_ARRIVAL.search(cleaned) is None:
+        return cleaned
+    replaced = _EARLY_ARRIVAL.sub(PUNCTUAL_NOTE, cleaned)
+    replaced = re.sub(rf"(?:{re.escape(PUNCTUAL_NOTE)}\s*){{2,}}", f"{PUNCTUAL_NOTE} ", replaced)
+    return " ".join(replaced.split())
+
+
 def instructions_text(instructions: str, contact_phone: str) -> str:
     parts: list[str] = []
-    note = (instructions or "").strip()
+    note = punctual_visit_note(instructions)
     phone = (contact_phone or "").strip()
     if note:
         parts.append(note)
@@ -94,8 +107,8 @@ def instructions_text(instructions: str, contact_phone: str) -> str:
     return " ".join(parts)
 
 
-def appointment_type_label(value: str) -> str:
-    return parameter_text(TYPE_LABELS.get(value, value)) or "Appointment"
+def appointment_type_label(value: str, custom_type_name: str = "") -> str:
+    return parameter_text(display_label(value, custom_type_name)) or "Appointment"
 
 
 def event_body_values(
@@ -108,6 +121,7 @@ def event_body_values(
     instructions: str = "",
     contact_phone: str = "",
     appointment_type: str = "",
+    custom_type_name: str = "",
     clinic_tz: ZoneInfo = CLINIC_TZ,
 ) -> list[str]:
     name = parameter_text(patient_name) or "Patient"
@@ -133,7 +147,7 @@ def event_body_values(
             format_clinic_time(when, clinic_tz),
             clinic,
             parameter_text(instructions_text(instructions, contact_phone)),
-            appointment_type_label(appointment_type),
+            appointment_type_label(appointment_type, custom_type_name),
         ]
     elif event == LifecycleEvent.confirmed.value:
         values = [
@@ -141,7 +155,7 @@ def event_body_values(
             format_clinic_date(when, clinic_tz),
             format_clinic_time(when, clinic_tz),
             clinic,
-            appointment_type_label(appointment_type),
+            appointment_type_label(appointment_type, custom_type_name),
         ]
     elif event == LifecycleEvent.cancelled.value:
         values = [
@@ -166,6 +180,7 @@ def build_lifecycle_components(
     instructions: str = "",
     contact_phone: str = "",
     appointment_type: str = "",
+    custom_type_name: str = "",
     clinic_tz: ZoneInfo = CLINIC_TZ,
 ) -> list[dict[str, Any]]:
     values = _values_for_template(
@@ -178,6 +193,7 @@ def build_lifecycle_components(
         instructions=instructions,
         contact_phone=contact_phone,
         appointment_type=appointment_type,
+        custom_type_name=custom_type_name,
         clinic_tz=clinic_tz,
     )
     if not values:
@@ -201,6 +217,7 @@ def render_lifecycle_body(
     instructions: str = "",
     contact_phone: str = "",
     appointment_type: str = "",
+    custom_type_name: str = "",
     clinic_tz: ZoneInfo = CLINIC_TZ,
 ) -> str:
     text = template_body_text(template)
@@ -214,6 +231,7 @@ def render_lifecycle_body(
         instructions=instructions,
         contact_phone=contact_phone,
         appointment_type=appointment_type,
+        custom_type_name=custom_type_name,
         clinic_tz=clinic_tz,
     )
 

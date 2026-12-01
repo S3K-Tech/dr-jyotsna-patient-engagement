@@ -62,9 +62,26 @@ REASON_LABELS = {
     AttentionReason.human_requested.value: "Patient requested human assistance",
     AttentionReason.faq_not_found.value: "Unanswered question",
     AttentionReason.appointment_request.value: "Appointment request",
+    AttentionReason.appointment_cancel.value: "Appointment cancellation request",
+    AttentionReason.appointment_reschedule.value: "Appointment change request",
+    AttentionReason.appointment_details.value: "Appointment details request",
     AttentionReason.medical_question.value: "Personal medical question",
     AttentionReason.emergency.value: "Possible emergency",
+    AttentionReason.complaint.value: "Patient complaint",
     AttentionReason.other.value: "Other",
+}
+
+_ATTENTION_PRIORITY = {
+    AttentionReason.emergency.value: 50,
+    AttentionReason.medical_question.value: 40,
+    AttentionReason.complaint.value: 35,
+    AttentionReason.human_requested.value: 30,
+    AttentionReason.appointment_cancel.value: 25,
+    AttentionReason.appointment_reschedule.value: 25,
+    AttentionReason.appointment_details.value: 20,
+    AttentionReason.appointment_request.value: 20,
+    AttentionReason.faq_not_found.value: 10,
+    AttentionReason.other.value: 5,
 }
 
 
@@ -217,6 +234,8 @@ class ConversationService:
         conversation.attention_required = True
         if not conversation.attention_reason:
             conversation.attention_reason = AttentionReason.human_requested.value
+        if conversation.attention_at is None:
+            conversation.attention_at = utcnow()
         conversation.auto_resolved = False
         conversation.updated_at = utcnow()
         write_audit(
@@ -239,6 +258,7 @@ class ConversationService:
         conversation.status = ConversationStatus.open.value
         conversation.attention_required = False
         conversation.attention_reason = None
+        conversation.attention_at = None
         conversation.auto_resolved = False
         conversation.updated_at = utcnow()
         write_audit(
@@ -257,6 +277,7 @@ class ConversationService:
         conversation.status = ConversationStatus.resolved.value
         conversation.attention_required = False
         conversation.attention_reason = None
+        conversation.attention_at = None
         if was_waiting:
             conversation.auto_resolved = False
         conversation.updated_at = utcnow()
@@ -286,6 +307,7 @@ class ConversationService:
             list_faqs(db),
             booking_step=conversation.booking_step,
             booking_concern=conversation.booking_concern,
+            last_faq_slug=conversation.last_faq_slug,
         )
         _apply_plan(conversation, plan)
         _apply_booking(conversation, plan)
@@ -338,10 +360,16 @@ class ConversationService:
     def _hold_for_staff(self, db: Session, conversation: Conversation) -> None:
         """A paused chat keeps new patient messages visible in the staff inbox."""
         if conversation.attention_required and conversation.attention_reason:
+            if conversation.attention_at is None:
+                conversation.attention_at = utcnow()
+                conversation.updated_at = utcnow()
+                db.commit()
             return
         conversation.attention_required = True
         if not conversation.attention_reason:
             conversation.attention_reason = AttentionReason.human_requested.value
+        if conversation.attention_at is None:
+            conversation.attention_at = utcnow()
         conversation.updated_at = utcnow()
         db.commit()
 
@@ -819,6 +847,7 @@ def conversation_overview(db: Session) -> dict:
                 "reason_label": REASON_LABELS.get(reason or "", "Other"),
                 "last_message": last.content if last else "",
                 "last_message_at": last.created_at if last else conversation.last_message_at,
+                "attention_at": conversation.attention_at,
                 "status": conversation.status,
                 "ai_enabled": conversation.ai_enabled,
             }
@@ -888,6 +917,8 @@ def _apply_booking(conversation: Conversation, plan: TurnPlan) -> None:
     elif action == "timing":
         conversation.booking_step = "timing"
         conversation.booking_concern = (plan.booking_concern or "")[:4000] or None
+    else:
+        conversation.booking_step = action
 
 
 def automation_paused(conversation: Conversation) -> bool:
@@ -902,14 +933,31 @@ def _apply_plan(conversation: Conversation, plan: TurnPlan) -> None:
         if conversation.attention_reason == AttentionReason.faq_not_found.value:
             conversation.attention_required = False
             conversation.attention_reason = None
+            conversation.attention_at = None
+        if plan.answer_intended and plan.matched_slug:
+            conversation.last_faq_slug = plan.matched_slug
     elif plan.auto_resolved is False:
         conversation.auto_resolved = False
     if plan.attention is True:
-        conversation.attention_required = True
-        conversation.attention_reason = plan.attention_reason
+        _flag_attention(conversation, plan.attention_reason)
     if plan.set_status:
         conversation.status = plan.set_status
     conversation.updated_at = utcnow()
+
+
+def _flag_attention(conversation: Conversation, reason: str | None) -> None:
+    """Keep one open notification. Opening, reading, or a later FAQ does not create a duplicate."""
+    incoming = reason or AttentionReason.other.value
+    if conversation.attention_required:
+        current = conversation.attention_reason or AttentionReason.other.value
+        if _ATTENTION_PRIORITY.get(incoming, 0) > _ATTENTION_PRIORITY.get(current, 0):
+            conversation.attention_reason = incoming
+        if conversation.attention_at is None:
+            conversation.attention_at = utcnow()
+        return
+    conversation.attention_required = True
+    conversation.attention_reason = incoming
+    conversation.attention_at = utcnow()
 
 
 def _message_type(kind: str | None) -> str:

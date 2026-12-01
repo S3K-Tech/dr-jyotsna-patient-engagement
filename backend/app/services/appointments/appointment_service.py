@@ -18,16 +18,10 @@ from app.models.base import utcnow
 from app.models.enums import AppointmentStatus, AppointmentType, ConsultationStatus
 from app.models.patient import Patient
 from app.services.appointments.calendar import CalendarGateway
+from app.services.appointments.type_catalog import clean_custom_type_name, display_label
 from app.services.audit import write_audit
 
 CLINIC_TZ = ZoneInfo("Asia/Kolkata")
-
-TYPE_LABELS = {
-    AppointmentType.ent_consultation.value: "ENT consultation",
-    AppointmentType.rhinoplasty_consultation.value: "Rhinoplasty consultation",
-    AppointmentType.follow_up.value: "Follow-up",
-    AppointmentType.other.value: "Other",
-}
 
 UPCOMING_STATUSES = {
     AppointmentStatus.scheduled.value,
@@ -59,12 +53,14 @@ def create_appointment(
     actor_id: str | None,
     calendar: CalendarGateway | None = None,
     consultation_request_id: str | None = None,
+    custom_type_name: str = "",
 ) -> Appointment:
     from app.services.appointments.availability import assert_slot_available, lock_schedule
 
     lock_schedule(db)
     patient = _patient(db, patient_id)
     kind = _appointment_type(appointment_type)
+    custom_name = _custom_name(kind, custom_type_name, required=True)
     visit_status = _status(status)
     start = _require_aware(start_time, "start time")
     end = _require_aware(end_time, "end time")
@@ -82,6 +78,7 @@ def create_appointment(
     appointment = Appointment(
         patient_id=patient.id,
         appointment_type=kind,
+        custom_type_name=custom_name,
         start_time=start,
         end_time=end,
         status=visit_status,
@@ -93,7 +90,7 @@ def create_appointment(
     if calendar is not None:
         appointment.calendar_event_id = calendar.create_event(
             appointment_id=appointment.id,
-            summary=_summary(kind, patient.name),
+            summary=_summary(kind, patient.name, custom_name),
             start_time=start,
             end_time=end,
             description=cleaned_notes,
@@ -220,6 +217,13 @@ def update_appointment(
     proposed_type = appointment.appointment_type
     if "appointment_type" in changes and changes["appointment_type"] is not None:
         proposed_type = _appointment_type(_enum_text(changes["appointment_type"]))
+    name_supplied = "custom_type_name" in changes and changes["custom_type_name"] is not None
+    proposed_custom = changes["custom_type_name"] if name_supplied else appointment.custom_type_name
+    custom_name = _custom_name(
+        proposed_type,
+        proposed_custom,
+        required=name_supplied or proposed_type != appointment.appointment_type,
+    )
     proposed_status = appointment.status
     if "status" in changes and changes["status"] is not None:
         proposed_status = _status(_enum_text(changes["status"]))
@@ -275,6 +279,7 @@ def update_appointment(
 
     appointment.patient_id = proposed_patient
     appointment.appointment_type = proposed_type
+    appointment.custom_type_name = custom_name
     appointment.status = proposed_status
     appointment.notes = proposed_notes
     appointment.start_time = start
@@ -286,7 +291,7 @@ def update_appointment(
         patient = _patient(db, appointment.patient_id)
         calendar.update_event(
             calendar_event_id=appointment.calendar_event_id,
-            summary=_summary(appointment.appointment_type, patient.name),
+            summary=_summary(appointment.appointment_type, patient.name, appointment.custom_type_name),
             start_time=start,
             end_time=end,
             description=appointment.notes,
@@ -469,6 +474,13 @@ def _appointment_type(value: str) -> str:
     return value
 
 
+def _custom_name(appointment_type: str, value: str | None, *, required: bool) -> str:
+    try:
+        return clean_custom_type_name(appointment_type, value, required=required)
+    except ValueError as exc:
+        raise AppointmentError(str(exc)) from exc
+
+
 def _status(value: str) -> str:
     allowed = {item.value for item in AppointmentStatus}
     if value not in allowed:
@@ -503,6 +515,6 @@ def _day_bounds(day: date) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
-def _summary(appointment_type: str, patient_name: str) -> str:
-    label = TYPE_LABELS.get(appointment_type, appointment_type)
+def _summary(appointment_type: str, patient_name: str, custom_type_name: str = "") -> str:
+    label = display_label(appointment_type, custom_type_name)
     return f"{label} — {patient_name}"

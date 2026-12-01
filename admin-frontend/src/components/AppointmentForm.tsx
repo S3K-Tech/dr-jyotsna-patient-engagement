@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { QuarterHourSelect } from "./QuarterHourSelect";
 import {
   addClinicMinutes,
   clinicDateInput,
@@ -7,8 +8,9 @@ import {
   formatClinicTime,
   visitTimeError,
 } from "../lib/clinicTime";
+import { quarterHourError, snapDuration } from "../lib/appointmentTime";
 import { api, friendlyError } from "../services/api";
-import { APPOINTMENT_TYPES, type Appointment, type Patient } from "../types";
+import { APPOINTMENT_TYPES, type Appointment, type AppointmentTypeSetting, type Patient } from "../types";
 
 type PickedPatient = {
   id: string;
@@ -23,10 +25,13 @@ export function AppointmentForm({
   onSaved,
   durationMinutes = 30,
   bufferMinutes = 60,
+  typeSettings = [],
   consultationRequestId,
   lockedPatient,
   initialNotes = "",
   initialType = "",
+  initialDate = "",
+  initialStart = "",
 }: {
   mode: "create" | "edit";
   initial?: Appointment;
@@ -34,10 +39,13 @@ export function AppointmentForm({
   onSaved: (appointment: Appointment) => void;
   durationMinutes?: number;
   bufferMinutes?: number;
+  typeSettings?: AppointmentTypeSetting[];
   consultationRequestId?: string;
   lockedPatient?: { id: string; name: string; phone_number: string };
   initialNotes?: string;
   initialType?: string;
+  initialDate?: string;
+  initialStart?: string;
 }) {
   const [patient, setPatient] = useState<PickedPatient | null>(
     lockedPatient ??
@@ -51,12 +59,16 @@ export function AppointmentForm({
   const [searched, setSearched] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [appointmentType, setAppointmentType] = useState(initial?.appointment_type || initialType);
-  const [date, setDate] = useState(initial ? clinicDateInput(initial.start_time) : "");
-  const [startTime, setStartTime] = useState(initial ? clinicTimeInput(initial.start_time) : "");
-  const [endTime, setEndTime] = useState(initial ? clinicTimeInput(initial.end_time) : "");
+  const [customTypeName, setCustomTypeName] = useState(initial?.custom_type_name || "");
+  const [date, setDate] = useState(initial ? clinicDateInput(initial.start_time) : initialDate);
+  const [startTime, setStartTime] = useState(initial ? clinicTimeInput(initial.start_time) : initialStart);
+  const [endTime, setEndTime] = useState(
+    initial ? clinicTimeInput(initial.end_time) : suggestedEnd(initialDate, initialStart, lengthFor(initialType, typeSettings, durationMinutes)),
+  );
   const [notes, setNotes] = useState(initial?.notes || initialNotes);
   const [patientError, setPatientError] = useState("");
   const [typeError, setTypeError] = useState("");
+  const [customError, setCustomError] = useState("");
   const [dateError, setDateError] = useState("");
   const [startError, setStartError] = useState("");
   const [endError, setEndError] = useState("");
@@ -93,11 +105,15 @@ export function AppointmentForm({
     return () => window.clearTimeout(handle);
   }, [query, patient]);
 
+  function visitLength(type = appointmentType) {
+    return lengthFor(type, typeSettings, durationMinutes);
+  }
+
   function onStartChange(value: string) {
     setStartTime(value);
     setStartError("");
     if (endTime || !date || !value) return;
-    const end = addClinicMinutes(date, value, durationMinutes);
+    const end = addClinicMinutes(date, value, visitLength());
     if (end) setEndTime(end.time);
   }
 
@@ -106,19 +122,23 @@ export function AppointmentForm({
     if (lock.current) return;
     const nextPatient = patient ? "" : "Choose a patient from the list.";
     const nextType = appointmentType ? "" : "Choose the appointment type.";
+    const nextCustom = appointmentType === "other" && !customTypeName.trim() ? "Enter a name for this appointment." : "";
     const nextDate = date ? "" : "Choose a date.";
-    const nextStart = startTime ? "" : "Choose a start time.";
-    const nextEnd = endTime ? "" : "Choose an end time.";
+    const originalStart = initial ? clinicTimeInput(initial.start_time) : "";
+    const originalEnd = initial ? clinicTimeInput(initial.end_time) : "";
+    const nextStart = startTime ? quarterHourError(startTime, originalStart) : "Choose a start time.";
+    const nextEnd = endTime ? quarterHourError(endTime, originalEnd) : "Choose an end time.";
     let orderError = "";
-    if (date && startTime && endTime) {
+    if (date && startTime && endTime && !nextStart && !nextEnd) {
       orderError = visitTimeError(clinicIso(date, startTime), clinicIso(date, endTime));
     }
     setPatientError(nextPatient);
     setTypeError(nextType);
+    setCustomError(nextCustom);
     setDateError(nextDate);
     setStartError(nextStart);
     setEndError(orderError || nextEnd);
-    if (nextPatient || nextType || nextDate || nextStart || nextEnd || orderError) return;
+    if (nextPatient || nextType || nextCustom || nextDate || nextStart || nextEnd || orderError) return;
 
     lock.current = true;
     setSaving(true);
@@ -126,6 +146,7 @@ export function AppointmentForm({
     const payload = {
       patient_id: patient?.id,
       appointment_type: appointmentType,
+      custom_type_name: appointmentType === "other" ? customTypeName.trim() : "",
       start_time: clinicIso(date, startTime),
       end_time: clinicIso(date, endTime),
       notes,
@@ -226,8 +247,14 @@ export function AppointmentForm({
             value={appointmentType}
             aria-invalid={Boolean(typeError)}
             onChange={(event) => {
-              setAppointmentType(event.target.value);
+              const next = event.target.value;
+              setAppointmentType(next);
               setTypeError("");
+              if (next !== "other") setCustomError("");
+              if (!endTime && date && startTime) {
+                const end = addClinicMinutes(date, startTime, visitLength(next));
+                if (end) setEndTime(end.time);
+              }
             }}
           >
             <option value="">Choose a type</option>
@@ -238,6 +265,25 @@ export function AppointmentForm({
             ))}
           </select>
           {typeError && <p className="mt-1 text-xs text-clay">{typeError}</p>}
+          {appointmentType === "other" && (
+            <div className="mt-2">
+              <label className="mb-1 block text-sm text-ink/70" htmlFor="appointment-custom-type">
+                Appointment name
+              </label>
+              <input
+                id="appointment-custom-type"
+                value={customTypeName}
+                maxLength={80}
+                aria-invalid={Boolean(customError)}
+                placeholder="For example, CT Scan Review"
+                onChange={(event) => {
+                  setCustomTypeName(event.target.value);
+                  setCustomError("");
+                }}
+              />
+              {customError && <p className="mt-1 text-xs text-clay">{customError}</p>}
+            </div>
+          )}
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
@@ -257,39 +303,34 @@ export function AppointmentForm({
             {dateError && <p className="mt-1 text-xs text-clay">{dateError}</p>}
           </div>
           <div>
-            <label className="mb-1 block text-sm text-ink/70" htmlFor="appointment-start">
-              Start time
-            </label>
-            <input
+            <QuarterHourSelect
               id="appointment-start"
-              type="time"
+              label="Start time"
               value={startTime}
-              aria-invalid={Boolean(startError)}
-              onChange={(event) => onStartChange(event.target.value)}
+              invalid={Boolean(startError)}
+              onChange={onStartChange}
             />
             {startError && <p className="mt-1 text-xs text-clay">{startError}</p>}
           </div>
           <div>
-            <label className="mb-1 block text-sm text-ink/70" htmlFor="appointment-end">
-              End time
-            </label>
-            <input
+            <QuarterHourSelect
               id="appointment-end"
-              type="time"
+              label="End time"
               value={endTime}
-              aria-invalid={Boolean(endError)}
-              onChange={(event) => {
-                setEndTime(event.target.value);
+              invalid={Boolean(endError)}
+              onChange={(value) => {
+                setEndTime(value);
                 setEndError("");
               }}
             />
             {endError && <p className="mt-1 text-xs text-clay">{endError}</p>}
           </div>
         </div>
+        <p className="text-xs text-ink/60">Start and end times use 15-minute intervals, such as 12:00, 12:15, 12:30, and 12:45.</p>
         {date && startTime && (
           <p className="text-sm text-ink/70">
             Saved in India time as {formatClinicTime(clinicIso(date, startTime))}
-            {endTime ? `–${formatClinicTime(clinicIso(date, endTime))}` : ""}.
+            {endTime ? ` – ${formatClinicTime(clinicIso(date, endTime))}` : ""}.
           </p>
         )}
         <div>
@@ -314,4 +355,13 @@ export function AppointmentForm({
       </form>
     </div>
   );
+}
+
+function lengthFor(type: string, settings: AppointmentTypeSetting[], fallback: number) {
+  return snapDuration(settings.find((item) => item.appointment_type === type)?.duration_minutes ?? fallback);
+}
+
+function suggestedEnd(date: string, start: string, minutes: number) {
+  if (!date || !start) return "";
+  return addClinicMinutes(date, start, minutes)?.time ?? "";
 }

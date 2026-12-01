@@ -56,7 +56,7 @@ function AppointmentList({ items, empty }: { items: Appointment[]; empty: string
       {items.map((item) => (
         <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
           <div>
-            <p className="font-medium">{appointmentTypeLabel(item.appointment_type)}</p>
+            <p className="font-medium">{appointmentTypeLabel(item.appointment_type, item.custom_type_name)}</p>
             <p className="text-ink/70">
               {formatVisitDate(item.start_time)} · {formatVisitTime(item.start_time)}
             </p>

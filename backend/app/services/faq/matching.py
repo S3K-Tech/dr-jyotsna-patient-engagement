@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Literal, Protocol
 
 
@@ -24,7 +25,19 @@ class FaqEntry(Protocol):
     needs_review: bool
 
 
-MatchKind = Literal["faq", "menu", "ask", "no_match", "clarify", "handoff", "personal", "emergency"]
+MatchKind = Literal[
+    "faq",
+    "menu",
+    "ask",
+    "no_match",
+    "clarify",
+    "handoff",
+    "personal",
+    "emergency",
+    "category",
+    "appointment",
+    "ack",
+]
 
 _PLACEHOLDER = re.compile(
     r"(_{3,}|still needs? to be added|\bplaceholder\b|\bTBD\b|\bTODO\b|\[add\b|\[CLINIC TO\b)",
@@ -56,7 +69,19 @@ _CANON: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\baesthetic\b"), "cosmetic"),
     (re.compile(r"\bappearance\b"), "cosmetic"),
     (re.compile(r"\bopening hours\b"), "clinic hours"),
-    (re.compile(r"\btimings\b"), "clinic hours"),
+    (re.compile(r"\btimings?\b"), "clinic hours"),
+    (re.compile(r"\btimmings?\b"), "clinic hours"),
+    (re.compile(r"\bappoitments?\b"), "appointment"),
+    (re.compile(r"\brhinoplastie\b"), "rhinoplasty"),
+    (re.compile(r"\blocaton\b"), "location"),
+    (re.compile(r"\bkahaan?\b"), "location"),
+    (re.compile(r"\bkidhar\b"), "location"),
+    (re.compile(r"\bkaha\b"), "location"),
+    (re.compile(r"\bkitne?\b"), "cost"),
+    (re.compile(r"\bkhulti\b"), "clinic hours"),
+    (re.compile(r"\bkhula\b"), "clinic hours"),
+    (re.compile(r"\bkya hota hai\b"), "what is"),
+    (re.compile(r"\bkya hai\b"), "what is"),
 )
 
 _STOP = {
@@ -125,8 +150,8 @@ _PERSONAL = re.compile(
     r"\b(medication|medicine|dosage|dose|antibiotic|tablet)s?\b|"
     r"\bshould i (take|get|have|do)\b|"
     r"\bcan i take\b|"
-    r"\bdo i have\b|"
-    r"\bdo i need\b|"
+    r"\bdo i have(?! to) (a|an|this|my)\b|"
+    r"\bdo i need (surgery|an operation|medicine|medication|antibiotics?|treatment|a scan)\b|"
     r"\bam i (?:a )?(?:good |suitable |right )?candidate\b|"
     r"\bis it safe for me\b|"
     r"\bis this normal\b|"
@@ -139,8 +164,7 @@ _PERSONAL = re.compile(
     r"\bwhat(?:'s| is) wrong with my\b|"
     r"\btreatment plan\b|"
     r"\bwhich (surgery|medicine|treatment) should i\b|"
-    r"\bcan(?:not|'t) hear\b|"
-    r"\bemergency\b"
+    r"\bcan(?:not|'t) hear\b"
     r")",
     re.IGNORECASE,
 )
@@ -149,28 +173,40 @@ _EMERGENCY = re.compile(
     r"("
     r"\bcan(?:not|'t) breathe\b|"
     r"\bcan(?:not|'t) breath\b|"
+    r"\bdifficulty breathing\b|"
+    r"\bbreathing difficulty\b|"
+    r"\bsevere breathing\b|"
+    r"\bshort(?:ness)? of breath\b|"
     r"\bstruggling to breathe\b|"
     r"\bgasping\b|"
+    r"\bchoking\b|"
     r"\bchest pain\b|"
     r"\bunconscious\b|"
     r"\bpassed out\b|"
     r"\bfainted\b|"
     r"\bsevere bleeding\b|"
     r"\bheavy bleeding\b|"
+    r"\buncontrolled bleeding\b|"
     r"\bbleeding (?:won'?t|will not|does not|doesn'?t) stop\b|"
     r"\bwon'?t stop bleeding\b|"
-    r"\bsevere pain\b|"
+    r"\bsevere (?:pain|allergic reaction|symptoms?)\b|"
+    r"\banaphyla\w*\b|"
+    r"\ballergic reaction\b|"
     r"\bhigh fever\b|"
     r"\bloss of vision\b|"
     r"\bcan(?:not|'t) see\b|"
     r"\bpus\b|"
-    r"\bsuicidal\b"
+    r"\bsuicidal\b|"
+    r"\bambulance\b|"
+    r"\b108\b|"
+    r"\bemergency\b"
     r")",
     re.IGNORECASE,
 )
 
 _HUMAN = re.compile(
     r"("
+    r"\btalk to (?:a |the )?(?:human|person|receptionist|doctor|staff|clinic|team)\b|"
     r"\btalk to\b|"
     r"\bspeak (to|with)\b|"
     r"\breal person\b|"
@@ -181,7 +217,73 @@ _HUMAN = re.compile(
     r"\bcall me\b|"
     r"\bmy case\b|"
     r"\bclinic team\b|"
-    r"\bsomeone from the team\b"
+    r"\bsomeone from the team\b|"
+    r"\btalk to the doctor\b|"
+    r"\bspeak to (?:a |the )?doctor\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_COMPLAINT = re.compile(
+    r"("
+    r"\bcomplain(?:t|ing)?\b|"
+    r"\bdisappointed\b|"
+    r"\bnot happy\b|"
+    r"\bunhappy\b|"
+    r"\bupset\b|"
+    r"\bangry\b|"
+    r"\brude\b|"
+    r"\bterrible\b|"
+    r"\bworst\b|"
+    r"\bpoor service\b|"
+    r"\bthis is ridiculous\b|"
+    r"\bwaste of (?:time|money)\b|"
+    r"\brefund\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_CANCEL = re.compile(
+    r"("
+    r"\bcancel(?:l?ed|ling)?\b|"
+    r"\bcall off\b|"
+    r"\bdon(?:'?t| not) want (?:the |my )?appointment\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_RESCHEDULE = re.compile(
+    r"("
+    r"\breschedul\w*\b|"
+    r"\bchange (?:my |the )?appointment\b|"
+    r"\bmove (?:my |the )?appointment\b|"
+    r"\bpostpone\b|"
+    r"\bcan(?:not|'t) come\b|"
+    r"\bwon(?:'?t| not) (?:be able to )?make it\b|"
+    r"\binstead\b|"
+    r"\banother (?:day|date|time)\b|"
+    r"\bdifferent (?:day|date|time)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_AVAILABILITY = re.compile(
+    r"("
+    r"\bavailable slots?\b|"
+    r"\bappointment (?:slots?|availability)\b|"
+    r"\bwhen can i (?:come|visit|book|see)\b|"
+    r"\bany (?:slots?|availability)\b|"
+    r"\bwhich days? (?:are )?available\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_APPOINTMENT_DETAILS = re.compile(
+    r"("
+    r"\bmy appointment\b|"
+    r"\bwhen is my appointment\b|"
+    r"\bwhat time is my appointment\b|"
+    r"\bappointment details\b"
     r")",
     re.IGNORECASE,
 )
@@ -190,12 +292,19 @@ _APPOINTMENT = re.compile(
     r"("
     r"\bbook me\b|"
     r"\bschedule me\b|"
-    r"\bappointment\b.{0,40}\b(tomorrow|today|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
-    r"\b(tomorrow|today|tonight)\b.{0,40}\b(appointment|come in|visit|see the doctor)\b|"
-    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b"
+    r"\bbook (?:an? |my )?appointment\b|"
+    r"\bwant an appointment\b|"
+    r"\bappointment book kar(?:o|na)\b|"
+    r"\bappointment\b.{0,40}\b(tomorrow|today|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)\b|"
+    r"\b(tomorrow|today|tonight|next week)\b.{0,40}\b(appointment|come in|visit|see the doctor|book)\b|"
+    r"\b(come|visit|see the doctor)\b.{0,20}\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b"
     r")",
     re.IGNORECASE,
 )
+
+_YES = re.compile(r"^(yes|yeah|yep|yup|ok|okay|confirm|please do|haan|ha|sure)[\s!.]*$", re.IGNORECASE)
+_NO = re.compile(r"^(no|nope|nah|cancel that|don(?:'?t| not)|nahi)[\s!.]*$", re.IGNORECASE)
+_THANKS = re.compile(r"^(thanks|thank you|thx|ok|okay|okay thanks|thanks a lot|dhanyavaad|shukriya)[\s!.]*$", re.IGNORECASE)
 
 _COST = re.compile(
     r"("
@@ -228,6 +337,10 @@ _CLINIC_DETAIL = re.compile(
     r"\bclinic hours\b|"
     r"\bclinic timings\b|"
     r"\bwhat are (?:the |your )?(?:clinic )?(?:hours|timings)\b|"
+    r"\bclinic (?:kahaan?|kidhar|kaha)\b|"
+    r"\b(?:kahaan?|kidhar|kaha) (?:hai|he) (?:the |your )?clinic\b|"
+    r"\bclinic kab\b|"
+    r"\b(?:hours|timings?) kya\b|"
     r"\bphone number\b|"
     r"\bcontact number\b|"
     r"\bcall the clinic\b|"
@@ -238,7 +351,8 @@ _CLINIC_DETAIL = re.compile(
 )
 
 _GREETING = re.compile(
-    r"^(hi|hii|hello|hey|heya|good morning|good afternoon|good evening|namaste|namaskar|help|menu)[\s!.]*$",
+    r"^(hi+|hii+|hello|hey+|heya|good morning|good afternoon|good evening|namaste|namaskar|help|menu)"
+    r"(\s+(there|doctor|doc|clinic|team).*)?[\s!.]*$",
     re.IGNORECASE,
 )
 
@@ -255,7 +369,12 @@ def canonical(text: str) -> str:
     return " ".join(value.split())
 
 
-def decide(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Match:
+def decide(
+    text: str,
+    selection_id: str | None,
+    faqs: list[FaqEntry],
+    last_faq_slug: str | None = None,
+) -> Match:
     ready = [faq for faq in faqs if is_patient_ready(faq)]
     by_slug = {faq.slug: faq for faq in ready}
     selection = (selection_id or "").strip()
@@ -285,12 +404,20 @@ def decide(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Match:
 
     if _EMERGENCY.search(raw):
         return Match(kind="emergency", reason="emergency", topic=_topic(normalized, ready))
+    if _GREETING.match(normalized):
+        return Match(kind="menu")
+    if _THANKS.match(normalized):
+        return Match(kind="ack", reason="thanks")
     if _PERSONAL.search(raw):
         return Match(kind="personal", reason="medical_question", topic=_topic(normalized, ready))
+    if _COMPLAINT.search(raw):
+        return Match(kind="handoff", reason="complaint")
     if _HUMAN.search(raw):
         return Match(kind="handoff", reason="human_requested")
-    if _APPOINTMENT.search(raw):
-        return Match(kind="handoff", reason="appointment_request")
+
+    appointment = _appointment_intent(raw, normalized, faqs, ready)
+    if appointment is not None:
+        return appointment
 
     if _COST.search(raw):
         return _cost_match(raw, normalized, faqs, ready)
@@ -299,6 +426,10 @@ def decide(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Match:
     if withheld is not None:
         return withheld
 
+    contextual = _contextual_faq(normalized, last_faq_slug, ready)
+    if contextual is not None:
+        return contextual
+
     ranked = _confident_faq(normalized, ready)
     if ranked is not None:
         return ranked
@@ -306,22 +437,93 @@ def decide(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> Match:
     if _CREDENTIALS.search(raw):
         return Match(kind="no_match", reason="awaiting_approval", topic="credentials", faq_slug=_slug_if_present(faqs, "doctor_credentials"))
     if _CLINIC_DETAIL.search(raw):
+        slug = _clinic_slug(raw, faqs)
+        if slug and slug in by_slug:
+            return Match(kind="faq", faq_slug=slug)
         return Match(
             kind="no_match",
             reason="awaiting_approval",
             topic="clinic",
-            faq_slug=_clinic_slug(raw, faqs),
+            faq_slug=slug,
         )
 
-    if _GREETING.match(normalized):
-        return Match(kind="menu")
+    defined = _definition_faq(normalized, ready)
+    if defined is not None:
+        return defined
 
     pending = [faq for faq in faqs if faq.active and not is_patient_ready(faq)]
     pending_hit = _confident_faq(normalized, pending)
     if pending_hit is not None and pending_hit.kind == "faq":
         return Match(kind="no_match", reason="awaiting_approval", topic="unapproved", faq_slug=pending_hit.faq_slug)
 
+    fuzzy = _fuzzy_faq(normalized, ready)
+    if fuzzy is not None:
+        return fuzzy
+
     return Match(kind="no_match", reason="faq_not_found")
+
+
+def is_yes(text: str) -> bool:
+    return bool(_YES.match(normalize(text or "")))
+
+
+def is_no(text: str) -> bool:
+    return bool(_NO.match(normalize(text or "")))
+
+
+def _appointment_intent(raw: str, normalized: str, faqs: list[FaqEntry], ready: list[FaqEntry]) -> Match | None:
+    if _CANCEL.search(raw):
+        return Match(kind="appointment", reason="cancel")
+    if _RESCHEDULE.search(raw):
+        return Match(kind="appointment", reason="reschedule")
+    if _AVAILABILITY.search(raw):
+        slots = [faq for faq in ready if faq.slug in {"available_slots", "book_appointment"}]
+        hit = _confident_faq(normalized, slots) if slots else None
+        if hit is not None:
+            return hit
+        return Match(
+            kind="no_match",
+            reason="awaiting_approval",
+            topic="unapproved",
+            faq_slug=_slug_if_present(faqs, "available_slots"),
+        )
+    if _APPOINTMENT_DETAILS.search(raw):
+        return Match(kind="handoff", reason="appointment_details")
+    if _APPOINTMENT.search(raw):
+        if re.search(r"\bhow (?:can|do|to) i\b", raw, re.IGNORECASE):
+            return None
+        return Match(kind="handoff", reason="appointment_request")
+    return None
+
+
+def _contextual_faq(normalized: str, last_faq_slug: str | None, ready: list[FaqEntry]) -> Match | None:
+    if not last_faq_slug or len(normalized.split()) > 6:
+        return None
+    by_slug = {faq.slug: faq for faq in ready}
+    last = by_slug.get(last_faq_slug)
+    if last is None:
+        return None
+    related = [by_slug[slug] for slug in last.follow_up_slugs or [] if slug in by_slug]
+    related.append(last)
+    return _confident_faq(normalized, related)
+
+
+def _fuzzy_faq(normalized: str, faqs: list[FaqEntry]) -> Match | None:
+    """Last-resort typo fold against saved questions. Never invents an answer."""
+    if len(normalized) < 12:
+        return None
+    best: tuple[float, FaqEntry] | None = None
+    for faq in faqs:
+        for source in [faq.question, *(faq.keywords or [])]:
+            phrase = canonical(str(source))
+            if len(phrase) < 8:
+                continue
+            ratio = SequenceMatcher(None, normalized, phrase).ratio()
+            if best is None or ratio > best[0]:
+                best = (ratio, faq)
+    if best is None or best[0] < 0.88:
+        return None
+    return Match(kind="faq", faq_slug=best[1].slug)
 
 
 def _withheld_if_stronger(normalized: str, faqs: list[FaqEntry], ready: list[FaqEntry]) -> Match | None:
@@ -394,6 +596,15 @@ def _cost_slug(raw: str, faqs: list[FaqEntry]) -> str | None:
         return "rhinoplasty_price"
     if "procedure_cost" in slugs and re.search(r"procedure|surgery|operation|rhinoplasty|nose", text):
         return "procedure_cost"
+    return None
+
+
+def _definition_faq(normalized: str, ready: list[FaqEntry]) -> Match | None:
+    if "what is" not in normalized and "whats" not in normalized:
+        return None
+    by_slug = {faq.slug: faq for faq in ready}
+    if "rhinoplasty" in normalized and "what_is_rhinoplasty" in by_slug:
+        return Match(kind="faq", faq_slug="what_is_rhinoplasty")
     return None
 
 

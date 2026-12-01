@@ -170,7 +170,9 @@ def test_booking_notification_is_a_dry_run(
     assert "26 Nov 2027" in messages[0]["content"]
     assert "3:30 PM" in messages[0]["content"]
     assert "Dr. Jyotsna Jagtap ENT Hospital" in messages[0]["content"]
-    assert "Arrive 10 minutes early." in messages[0]["content"]
+    assert "Please be on time for your appointment." in messages[0]["content"]
+    assert "Arrive 10 minutes early" not in messages[0]["content"]
+    assert "minutes before" not in messages[0]["content"].lower()
     assert "+91 20 0000 0000" in messages[0]["content"]
 
     confirmed_at_create = _patient(client, auth_header, "Already Confirmed", "9100000102")

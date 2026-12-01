@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { canConfirmAppointment } from "../lib/appointmentStatus";
 import { whatsappConfirmation, whatsappConfirmationSummary, whatsappFeedbackSummary } from "../lib/appointmentWhatsApp";
 import { AppointmentStatus } from "./AppointmentStatus";
+import { typeSwatchClass } from "../lib/appointmentAppearance";
 import {
   APPOINTMENT_NOTIFICATION_LABELS,
   appointmentTypeLabel,
@@ -55,7 +56,10 @@ export function AppointmentPanel({
         </div>
         <div>
           <dt className="text-ink/60">Appointment</dt>
-          <dd>{appointmentTypeLabel(appointment.appointment_type)}</dd>
+          <dd className="flex items-center gap-2">
+            <span className={`inline-block h-2.5 w-2.5 rounded-sm border ${typeSwatchClass(appointment.appointment_type, appointment.status === "cancelled")}`} />
+            {appointmentTypeLabel(appointment.appointment_type, appointment.custom_type_name)}
+          </dd>
         </div>
         <div>
           <dt className="text-ink/60">Status</dt>

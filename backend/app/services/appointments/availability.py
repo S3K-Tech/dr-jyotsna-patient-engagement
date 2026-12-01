@@ -23,20 +23,14 @@ from sqlalchemy.orm import Session
 
 from app.models.appointment import Appointment
 from app.models.appointment_schedule import AppointmentTypeSetting, ScheduleBlock
-from app.models.enums import AppointmentStatus, AppointmentType
+from app.models.enums import AppointmentStatus
 from app.services.appointments.appointment_service import (
     BLOCKING_STATUSES,
     AppointmentError,
     _appointment_type,
     _as_utc,
 )
-
-DEFAULT_DURATION_MINUTES = {
-    AppointmentType.ent_consultation.value: 30,
-    AppointmentType.rhinoplasty_consultation.value: 30,
-    AppointmentType.follow_up.value: 20,
-    AppointmentType.other.value: 30,
-}
+from app.services.appointments.type_catalog import DEFAULT_DURATION_MINUTES
 DEFAULT_BUFFER_MINUTES = 60
 MAX_BUFFER_MINUTES = 12 * 60
 SCHEDULE_LOCK_KEY = 428911

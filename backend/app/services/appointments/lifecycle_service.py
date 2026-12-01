@@ -212,6 +212,7 @@ def deliver_notification(
                 instructions=settings.clinic_visit_instructions,
                 contact_phone=settings.clinic_contact_phone,
                 appointment_type=appointment.appointment_type,
+                custom_type_name=appointment.custom_type_name or "",
             )
         except MetaAPIError as exc:
             _close(db, notice, ReminderStatus.failed.value, str(exc)[:500])
@@ -257,6 +258,7 @@ def deliver_notification(
                     instructions=settings.clinic_visit_instructions,
                     contact_phone=settings.clinic_contact_phone,
                     appointment_type=appointment.appointment_type,
+                    custom_type_name=appointment.custom_type_name or "",
                 )
                 sent = client.send_template(
                     to_e164=patient.phone_number,

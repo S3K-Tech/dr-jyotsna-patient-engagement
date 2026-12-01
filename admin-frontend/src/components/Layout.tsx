@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
-import { PRIMARY_NAV, SETTINGS_NAV, roleLabel, visibleNav } from "../lib/access";
+import { can, PRIMARY_NAV, SETTINGS_NAV, roleLabel, visibleNav } from "../lib/access";
 import { rememberSectionLocation, sectionTarget } from "../lib/campaignState";
+import { api } from "../services/api";
+import type { ConversationOverview } from "../types";
 
 // Sections whose sidebar link returns to the last place visited in them.
 const REMEMBERED_SECTIONS = new Set(["/campaigns"]);
@@ -104,10 +106,26 @@ export function Layout() {
   const settingsLinks = visibleNav(admin, SETTINGS_NAV);
   const inSettings = settingsLinks.some(({ to }) => pathname.startsWith(to));
   const [settingsOpen, setSettingsOpen] = useState(inSettings);
+  const [needsAttention, setNeedsAttention] = useState(0);
 
   useEffect(() => {
     if (inSettings) setSettingsOpen(true);
   }, [inSettings]);
+
+  useEffect(() => {
+    if (!can(admin, "conversations.view")) return;
+    let cancelled = false;
+    api<ConversationOverview>("/api/conversations/overview")
+      .then((result) => {
+        if (!cancelled) setNeedsAttention(result.needs_attention);
+      })
+      .catch(() => {
+        if (!cancelled) setNeedsAttention(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [admin, pathname]);
 
   useEffect(() => {
     for (const section of REMEMBERED_SECTIONS) rememberSectionLocation(sessionStorage, section, pathname + search);
@@ -140,6 +158,14 @@ export function Layout() {
                   className={() => navItem(pathname === to || pathname.startsWith(`${to}/`))}
                 >
                   <NavIcon name={icon} /> {label}
+                  {to === "/conversations" && needsAttention > 0 && (
+                    <span
+                      className="ml-auto rounded-full bg-clay px-2 py-0.5 text-xs font-medium text-white"
+                      aria-label={`${needsAttention} conversations need attention`}
+                    >
+                      {needsAttention}
+                    </span>
+                  )}
                 </NavLink>
                 {children?.map((child) => (
                   <NavLink

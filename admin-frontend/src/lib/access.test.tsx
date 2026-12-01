@@ -9,6 +9,10 @@ const auth = vi.hoisted(() => ({
   admin: { id: "1", email: "doctor@clinic.test", full_name: "Dr Jyotsna", role: "doctor", permissions: [] as string[] },
 }));
 
+vi.mock("../services/api", () => ({
+  api: vi.fn(() => Promise.resolve({ needs_attention: 3, attention_items: [] })),
+}));
+
 vi.mock("../hooks/useAuth", () => ({
   useAuth: () => ({
     admin: auth.admin,

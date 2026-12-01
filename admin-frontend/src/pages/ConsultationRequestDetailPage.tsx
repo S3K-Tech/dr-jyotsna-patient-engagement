@@ -215,6 +215,7 @@ export function ConsultationRequestDetailPage() {
         .filter(Boolean)
         .join("\n\n")}
       initialType={request.service || "ent_consultation"}
+      typeSettings={settings}
       durationMinutes={timing?.duration_minutes ?? 30}
       bufferMinutes={timing?.buffer_before_minutes ?? 60}
       onClose={() => setBookingOpen(false)}

@@ -42,6 +42,7 @@ def _read(row: AppointmentFeedback) -> FeedbackRead:
         patient_name=patient.name if patient is not None else "",
         patient_phone=patient.phone_number if patient is not None else "",
         appointment_type=appointment.appointment_type if appointment is not None else "",
+        custom_type_name=(appointment.custom_type_name or "") if appointment is not None else "",
         appointment_start=_utc(appointment.start_time) if appointment is not None else _utc(row.created_at),
         rating=row.rating,
         comments=row.comments,

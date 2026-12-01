@@ -610,6 +610,7 @@ class ConversationRead(BaseModel):
     ai_enabled: bool
     attention_required: bool = False
     attention_reason: str | None = None
+    attention_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     last_message_at: datetime | None
@@ -635,6 +636,7 @@ class AttentionItem(BaseModel):
     reason_label: str
     last_message: str
     last_message_at: datetime | None
+    attention_at: datetime | None = None
     status: str
     ai_enabled: bool = True
 
@@ -730,20 +732,34 @@ class FaqTestResult(BaseModel):
 class AppointmentCreate(BaseModel):
     patient_id: str = Field(min_length=1, max_length=36)
     appointment_type: AppointmentType
+    custom_type_name: str = Field(default="", max_length=80)
     start_time: datetime
     end_time: datetime
     notes: str = Field(default="", max_length=4000)
     status: AppointmentStatus = AppointmentStatus.scheduled
     consultation_request_id: str | None = Field(default=None, max_length=36)
 
+    @field_validator("custom_type_name")
+    @classmethod
+    def clean_custom_type_name(cls, value: str) -> str:
+        return " ".join(value.split())
+
 
 class AppointmentUpdate(BaseModel):
     patient_id: str | None = Field(default=None, min_length=1, max_length=36)
     appointment_type: AppointmentType | None = None
+    custom_type_name: str | None = Field(default=None, max_length=80)
     start_time: datetime | None = None
     end_time: datetime | None = None
     notes: str | None = Field(default=None, max_length=4000)
     status: AppointmentStatus | None = None
+
+    @field_validator("custom_type_name")
+    @classmethod
+    def clean_custom_type_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return " ".join(value.split())
 
 
 class AppointmentReminderRead(BaseModel):
@@ -779,6 +795,7 @@ class AppointmentRead(BaseModel):
     patient_name: str
     patient_phone: str
     appointment_type: str
+    custom_type_name: str = ""
     start_time: datetime
     end_time: datetime
     status: str
@@ -954,6 +971,7 @@ class FeedbackRead(BaseModel):
     patient_name: str
     patient_phone: str
     appointment_type: str
+    custom_type_name: str = ""
     appointment_start: datetime
     rating: int | None
     comments: str | None

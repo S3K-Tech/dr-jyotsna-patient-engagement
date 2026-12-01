@@ -163,6 +163,7 @@ export type Conversation = {
   ai_enabled: boolean;
   attention_required: boolean;
   attention_reason: string | null;
+  attention_at?: string | null;
   updated_at: string;
   last_message_at: string | null;
   last_inbound_at: string | null;
@@ -198,6 +199,7 @@ export type AttentionItem = {
   reason_label: string;
   last_message: string;
   last_message_at: string | null;
+  attention_at?: string | null;
   status: string;
   ai_enabled?: boolean;
 };
@@ -271,8 +273,12 @@ export const ATTENTION_REASONS: Record<string, string> = {
   human_requested: "Patient requested human assistance",
   faq_not_found: "Unanswered question",
   appointment_request: "Appointment request",
+  appointment_cancel: "Appointment cancellation request",
+  appointment_reschedule: "Appointment change request",
+  appointment_details: "Appointment details request",
   medical_question: "Personal medical question",
   emergency: "Possible emergency",
+  complaint: "Patient complaint",
   other: "Other",
 };
 
@@ -438,6 +444,7 @@ export type Appointment = {
   patient_name: string;
   patient_phone: string;
   appointment_type: string;
+  custom_type_name?: string;
   start_time: string;
   end_time: string;
   status: string;
@@ -454,6 +461,12 @@ export const APPOINTMENT_TYPES = [
   ["ent_consultation", "ENT consultation"],
   ["rhinoplasty_consultation", "Rhinoplasty consultation"],
   ["follow_up", "Follow-up"],
+  ["audiogram", "Audiogram"],
+  ["post_op_visit", "Post-op visit"],
+  ["allergy_test", "Allergy test"],
+  ["hearing_aid_trial", "Hearing aid trial"],
+  ["rhinoplasty_simulation", "Rhinoplasty simulation"],
+  ["surgery", "Surgery"],
   ["other", "Other"],
 ] as const;
 
@@ -468,7 +481,9 @@ export const APPOINTMENT_STATUS_LABELS: Record<string, string> = {
 
 export type AppointmentView = "all" | "today" | "upcoming" | "completed" | "cancelled";
 
-export function appointmentTypeLabel(value: string) {
+export function appointmentTypeLabel(value: string, customTypeName?: string | null) {
+  const custom = (customTypeName || "").trim();
+  if (value === "other" && custom) return custom;
   return labelFor(APPOINTMENT_TYPES, value);
 }
 

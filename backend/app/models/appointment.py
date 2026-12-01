@@ -15,6 +15,8 @@ class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     patient_id: Mapped[str] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     appointment_type: Mapped[str] = mapped_column(String(64), default=AppointmentType.ent_consultation.value)
+    # Set only when appointment_type is other. Existing rows stay blank and still read as Other.
+    custom_type_name: Mapped[str] = mapped_column(String(80), default="", server_default="")
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(32), default=AppointmentStatus.scheduled.value, index=True)

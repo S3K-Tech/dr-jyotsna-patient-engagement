@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.services.faq.matching import FaqEntry, Match, decide, formatted_answer, is_patient_ready
+from app.services.faq.matching import (
+    FaqEntry,
+    Match,
+    decide,
+    formatted_answer,
+    is_no,
+    is_patient_ready,
+    is_yes,
+)
 
 WELCOME_TEXT = (
     "Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋\n\n"
@@ -49,6 +57,31 @@ LIST_BUTTON = "Select option"
 UNMATCHED_TEXT = (
     "I don't have a saved answer that matches that question, so I won't guess. "
     "We've passed your question to the clinic team, and someone will get back to you."
+)
+REPEAT_TEXT = (
+    "That's the same saved answer I just shared. "
+    "If you need something else, type another question or talk to the clinic."
+)
+ACK_TEXT = "You're welcome. Type another question if you need anything else, or talk to the clinic."
+CANCEL_CONFIRM_TEXT = (
+    "You want to cancel an appointment. Reply YES to send this to the clinic team. "
+    "The appointment will not change until the clinic confirms. Reply NO to keep it as it is."
+)
+RESCHEDULE_CONFIRM_TEXT = (
+    "You want to change an appointment. Reply YES to send this to the clinic team. "
+    "The appointment will not change until the clinic confirms a new time. Reply NO to leave it as it is."
+)
+APPOINTMENT_SENT_TEXT = (
+    "We've passed this to the clinic team. "
+    "No appointment has been changed yet. Someone from the team will confirm with you."
+)
+COMPLAINT_TEXT = (
+    "I'm sorry this has been frustrating. We've passed your message to the clinic team, "
+    "and someone will get back to you."
+)
+DETAILS_TEXT = (
+    "I can't look up a personal appointment from this chat. "
+    "We've asked the clinic team to check your booking and get back to you."
 )
 MENU_FALLBACK_TEXT = (
     "I don't have a saved answer that matches that question, so I won't guess. "
@@ -145,6 +178,7 @@ def plan_turn(
     *,
     booking_step: str | None = None,
     booking_concern: str | None = None,
+    last_faq_slug: str | None = None,
 ) -> TurnPlan:
     """Reply for one inbound message.
 
@@ -155,24 +189,37 @@ def plan_turn(
     selection = (selection_id or "").strip()
     if selection == "action:book":
         return _ask_concern()
+    if booking_step in {"cancel_confirm", "reschedule_confirm"}:
+        return _confirm_appointment_change(booking_step, text or "", selection_id, faqs, last_faq_slug)
     if booking_step in {"concern", "timing"}:
-        match = decide(text, selection_id, faqs)
+        match = decide(text, selection_id, faqs, last_faq_slug=last_faq_slug)
         if _booking_captures(match, text or "", selection):
             return _capture_booking(booking_step, booking_concern, text or "")
-        plan = _plan_matched(text, selection_id, faqs)
+        plan = _plan_matched(text, selection_id, faqs, last_faq_slug)
         plan.booking_step_set = "clear"
         return plan
-    return _plan_matched(text, selection_id, faqs)
+    return _plan_matched(text, selection_id, faqs, last_faq_slug)
 
 
-def _plan_matched(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> TurnPlan:
-    match = decide(text, selection_id, faqs)
+def _plan_matched(
+    text: str,
+    selection_id: str | None,
+    faqs: list[FaqEntry],
+    last_faq_slug: str | None = None,
+) -> TurnPlan:
+    match = decide(text, selection_id, faqs, last_faq_slug=last_faq_slug)
     ready = patient_ready(faqs)
     by_slug = {faq.slug: faq for faq in ready}
     if match.kind == "faq" and match.faq_slug:
         faq = by_slug.get(match.faq_slug)
         if faq is None:
             return _turn(Match(kind="menu"), welcome_parts(ready))
+        if last_faq_slug and last_faq_slug == faq.slug:
+            return _turn(
+                match,
+                [OutPart(body=REPEAT_TEXT), _follow_up(faq, by_slug)],
+                auto_resolved=True,
+            )
         return _turn(
             match,
             [
@@ -181,6 +228,12 @@ def _plan_matched(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> 
             ],
             auto_resolved=True,
         )
+    if match.kind == "ack":
+        return _turn(match, [OutPart(body=ACK_TEXT)], auto_resolved=True)
+    if match.kind == "appointment" and match.reason == "cancel":
+        return _ask_appointment_change("cancel_confirm")
+    if match.kind == "appointment" and match.reason == "reschedule":
+        return _ask_appointment_change("reschedule_confirm")
     if match.kind == "category":
         if (match.reason or "").startswith("menu:topics"):
             return _turn(match, topics_parts(ready))
@@ -211,9 +264,14 @@ def _plan_matched(text: str, selection_id: str | None, faqs: list[FaqEntry]) -> 
             auto_resolved=False,
         )
     if match.kind == "handoff":
+        body = HANDOFF_TEXT
+        if match.reason == "complaint":
+            body = COMPLAINT_TEXT
+        elif match.reason == "appointment_details":
+            body = DETAILS_TEXT
         return _turn(
             match,
-            [OutPart(body=HANDOFF_TEXT)],
+            [OutPart(body=body)],
             set_status="pending_human",
             attention=True,
             attention_reason=match.reason or "human_requested",
@@ -448,7 +506,7 @@ def _booking_captures(match: Match, text: str, selection: str) -> bool:
     """Free text answers the booking question. Safety and explicit navigation do not."""
     if selection:
         return False
-    if match.kind in {"emergency", "personal"}:
+    if match.kind in {"emergency", "personal", "appointment"}:
         return False
     if match.kind == "handoff" and match.reason != "appointment_request":
         return False
@@ -456,6 +514,62 @@ def _booking_captures(match: Match, text: str, selection: str) -> bool:
     if match.kind == "menu" and text.strip():
         return False
     return True
+
+
+def _ask_appointment_change(step: str) -> TurnPlan:
+    body = CANCEL_CONFIRM_TEXT if step == "cancel_confirm" else RESCHEDULE_CONFIRM_TEXT
+    reason = "appointment_cancel" if step == "cancel_confirm" else "appointment_reschedule"
+    return TurnPlan(
+        parts=[
+            OutPart(
+                body=body,
+                kind="buttons",
+                sections=[Section(title="Next step", rows=_booking_nav())],
+            )
+        ],
+        booking_step_set=step,
+        attention=True,
+        attention_reason=reason,
+        auto_resolved=False,
+        match_kind="appointment",
+        match_reason="cancel" if step == "cancel_confirm" else "reschedule",
+    )
+
+
+def _confirm_appointment_change(
+    step: str,
+    text: str,
+    selection_id: str | None,
+    faqs: list[FaqEntry],
+    last_faq_slug: str | None,
+) -> TurnPlan:
+    selection = (selection_id or "").strip()
+    reason = "appointment_cancel" if step == "cancel_confirm" else "appointment_reschedule"
+    if selection == "action:talk":
+        plan = _plan_matched("", "action:talk", faqs, last_faq_slug)
+        plan.booking_step_set = "clear"
+        return plan
+    if selection == "action:menu" or is_no(text):
+        plan = _plan_matched("", "action:menu", faqs, last_faq_slug)
+        plan.booking_step_set = "clear"
+        return plan
+    if is_yes(text) or (selection and selection.startswith("action:")):
+        return TurnPlan(
+            parts=[OutPart(body=APPOINTMENT_SENT_TEXT)],
+            set_status="pending_human",
+            attention=True,
+            attention_reason=reason,
+            auto_resolved=False,
+            booking_step_set="clear",
+            match_kind="handoff",
+            match_reason=reason,
+        )
+    match = decide(text, selection_id, faqs, last_faq_slug=last_faq_slug)
+    if match.kind in {"emergency", "personal"} or (match.kind == "handoff" and match.reason == "human_requested"):
+        plan = _plan_matched(text, selection_id, faqs, last_faq_slug)
+        plan.booking_step_set = "clear"
+        return plan
+    return _ask_appointment_change(step)
 
 
 def _capture_booking(step: str, saved_concern: str | None, text: str) -> TurnPlan:

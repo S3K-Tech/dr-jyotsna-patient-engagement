@@ -12,6 +12,7 @@ export type FeedbackItem = {
   patient_name: string;
   patient_phone: string;
   appointment_type: string;
+  custom_type_name?: string;
   appointment_start: string;
   rating: number | null;
   comments: string | null;

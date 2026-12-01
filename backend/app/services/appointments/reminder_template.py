@@ -18,21 +18,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.models.appointment import Appointment
-from app.models.enums import AppointmentType
 from app.models.patient import Patient
 from app.models.whatsapp import WhatsAppTemplate
+from app.services.appointments.type_catalog import display_label
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
 from app.services.whatsapp.template_payload import first_name, parameter_text, template_body_text
 
 _VARIABLE = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 MAX_BODY_VARIABLES = 5
 CLINIC_TZ = ZoneInfo("Asia/Kolkata")
-TYPE_LABELS = {
-    AppointmentType.ent_consultation.value: "ENT consultation",
-    AppointmentType.rhinoplasty_consultation.value: "Rhinoplasty consultation",
-    AppointmentType.follow_up.value: "Follow-up",
-    AppointmentType.other.value: "Other",
-}
 
 
 def reminder_body_values(
@@ -50,7 +44,7 @@ def reminder_body_values(
     clinic = parameter_text(clinic_name)
     visit_date = start.strftime("%d %b %Y")
     visit_time = start.strftime("%I:%M %p").lstrip("0")
-    kind = parameter_text(TYPE_LABELS.get(appointment.appointment_type, appointment.appointment_type))
+    kind = parameter_text(display_label(appointment.appointment_type, getattr(appointment, "custom_type_name", "")))
     # Approved window templates are shorter than the generic five-variable reminder.
     # appointment_reminder_1h: {{1}} name, {{2}} time.
     # appointment_reminder_24h: {{1}} name, {{2}} date, {{3}} time.

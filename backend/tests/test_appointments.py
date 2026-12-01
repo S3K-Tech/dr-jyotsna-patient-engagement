@@ -387,6 +387,7 @@ def test_calendar_gateway_stores_returned_event_id(client: TestClient, auth_head
             db,
             patient_id=patient_id,
             appointment_type="other",
+            custom_type_name="Records review",
             start_time=start + timedelta(hours=4),
             end_time=start + timedelta(hours=4, minutes=20),
             notes="",

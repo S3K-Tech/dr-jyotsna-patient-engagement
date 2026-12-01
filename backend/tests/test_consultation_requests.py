@@ -117,7 +117,7 @@ def test_create_rejects_invalid_fields(client: TestClient, auth_header: dict[str
     bad_source = _request(client, auth_header, source="poster")
     assert bad_source.status_code == 422
 
-    bad_service = _request(client, auth_header, service="surgery")
+    bad_service = _request(client, auth_header, service="not_a_service")
     assert bad_service.status_code == 422
 
     bad_status = _request(client, auth_header, status="booked")

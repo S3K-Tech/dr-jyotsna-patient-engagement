@@ -187,7 +187,7 @@ export function FeedbackTable({ items, loading }: { items: FeedbackItem[]; loadi
                   {formatVisitDate(item.appointment_start)}
                 </Link>
                 <div className="text-ink/60">
-                  {formatVisitTime(item.appointment_start)} · {appointmentTypeLabel(item.appointment_type)}
+                  {formatVisitTime(item.appointment_start)} · {appointmentTypeLabel(item.appointment_type, item.custom_type_name)}
                 </div>
               </td>
               <td className="px-4 py-3">{item.rating ?? "—"}</td>

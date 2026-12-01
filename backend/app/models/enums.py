@@ -152,8 +152,12 @@ class AttentionReason(StrEnum):
     human_requested = "human_requested"
     faq_not_found = "faq_not_found"
     appointment_request = "appointment_request"
+    appointment_cancel = "appointment_cancel"
+    appointment_reschedule = "appointment_reschedule"
+    appointment_details = "appointment_details"
     medical_question = "medical_question"
     emergency = "emergency"
+    complaint = "complaint"
     other = "other"
 
 
@@ -195,6 +199,12 @@ class AppointmentType(StrEnum):
     ent_consultation = "ent_consultation"
     rhinoplasty_consultation = "rhinoplasty_consultation"
     follow_up = "follow_up"
+    audiogram = "audiogram"
+    post_op_visit = "post_op_visit"
+    allergy_test = "allergy_test"
+    hearing_aid_trial = "hearing_aid_trial"
+    rhinoplasty_simulation = "rhinoplasty_simulation"
+    surgery = "surgery"
     other = "other"
 
 
