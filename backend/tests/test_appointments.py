@@ -122,10 +122,10 @@ def test_create_rejects_time_without_timezone(client: TestClient, auth_header: d
 def test_list_and_filter_appointments(client: TestClient, auth_header: dict[str, str]):
     rachel = _patient(client, auth_header, "Rachel Fernandes", "9876543213")
     other = _patient(client, auth_header, "Other Patient", "9876543214")
-    today = _book(client, auth_header, rachel, _clock(0, 15), appointment_type="ent_consultation")
-    upcoming = _book(client, auth_header, rachel, _clock(2, 10, 30), appointment_type="follow_up")
-    completed = _book(client, auth_header, rachel, _clock(-3, 9), status="completed")
-    cancelled = _book(client, auth_header, other, _clock(4, 16), status="cancelled")
+    today = _book(client, auth_header, rachel, _clock(0, 14), appointment_type="ent_consultation")
+    upcoming = _book(client, auth_header, rachel, _clock(2, 10), appointment_type="follow_up")
+    completed = _book(client, auth_header, rachel, _clock(-3, 8), status="completed")
+    cancelled = _book(client, auth_header, other, _clock(4, 18, 30), status="cancelled")
     for response in (today, upcoming, completed, cancelled):
         assert response.status_code == 201, response.text
 
@@ -160,7 +160,7 @@ def test_list_and_filter_appointments(client: TestClient, auth_header: dict[str,
     by_status = client.get("/api/appointments?status=completed", headers=auth_header)
     assert [item["id"] for item in by_status.json()["items"]] == [completed.json()["id"]]
 
-    on_date = _clock(2, 10, 30).date().isoformat()
+    on_date = _clock(2, 10).date().isoformat()
     by_date = client.get(f"/api/appointments?on_date={on_date}", headers=auth_header)
     assert [item["id"] for item in by_date.json()["items"]] == [upcoming.json()["id"]]
 
@@ -226,7 +226,7 @@ def test_cancel_appointment(client: TestClient, auth_header: dict[str, str]):
 
 def test_appointment_status_changes(client: TestClient, auth_header: dict[str, str]):
     patient_id = _patient(client, auth_header, "Status Changes", "9876543217")
-    created = _book(client, auth_header, patient_id, _clock(6, 9))
+    created = _book(client, auth_header, patient_id, _clock(6, 11))
     appointment_id = created.json()["id"]
     assert created.json()["status"] == "scheduled"
 
@@ -282,7 +282,7 @@ def test_closed_appointments_cannot_be_confirmed(client: TestClient, auth_header
 
 def test_moving_the_start_marks_the_visit_rescheduled(client: TestClient, auth_header: dict[str, str]):
     patient_id = _patient(client, auth_header, "Move Visit", "9876543222")
-    start = _clock(10, 9)
+    start = _clock(10, 11)
     created = _book(client, auth_header, patient_id, start, notes="Keep me")
     appointment_id = created.json()["id"]
     notes_only = client.patch(
@@ -313,7 +313,7 @@ def test_moving_the_start_marks_the_visit_rescheduled(client: TestClient, auth_h
 
 def test_a_confirmed_visit_becomes_rescheduled_only_when_the_start_moves(client: TestClient, auth_header: dict[str, str]):
     patient_id = _patient(client, auth_header, "Confirmed Move", "9876543223")
-    start = _clock(11, 15)
+    start = _clock(11, 11)
     created = _book(client, auth_header, patient_id, start)
     appointment_id = created.json()["id"]
     confirmed = client.patch(
@@ -388,8 +388,8 @@ def test_calendar_gateway_stores_returned_event_id(client: TestClient, auth_head
             patient_id=patient_id,
             appointment_type="other",
             custom_type_name="Records review",
-            start_time=start + timedelta(hours=4),
-            end_time=start + timedelta(hours=4, minutes=20),
+            start_time=start + timedelta(hours=1),
+            end_time=start + timedelta(hours=1, minutes=20),
             notes="",
             status="scheduled",
             actor_id=None,
@@ -407,11 +407,11 @@ def test_calendar_gateway_stores_returned_event_id(client: TestClient, auth_head
 
 def test_reschedule_keeps_the_old_time_on_the_calendar_range(client: TestClient, auth_header: dict[str, str]):
     patient_id = _patient(client, auth_header, "Moved Visit", "9876543299")
-    start = datetime(2027, 12, 3, 15, 30, tzinfo=IST)
+    start = datetime(2027, 12, 3, 14, 30, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start, minutes=30)
     assert created.status_code == 201, created.text
     appointment_id = created.json()["id"]
-    new_start = datetime(2027, 12, 10, 10, 5, tzinfo=IST)
+    new_start = datetime(2027, 12, 10, 10, 0, tzinfo=IST)
     moved = client.patch(
         f"/api/appointments/{appointment_id}",
         headers=auth_header,

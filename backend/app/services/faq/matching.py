@@ -1,7 +1,9 @@
-"""Deterministic FAQ matching. No semantic model and no external API.
+"""Deterministic FAQ matching. No external model and no network calls.
 
-Answers are chosen only from saved FAQ rows. Wording variations are folded with
-a fixed synonym list and overlap against approved keywords. Nothing is generated.
+Saved FAQ rows stay the source of truth for clinic-specific answers. Wording
+variations are folded with synonyms, keyword overlap, fuzzy comparison, and a
+small intent layer. Basic educational replies are fixed templates. Clinic fees,
+hours, address, and services are never invented here.
 """
 
 from __future__ import annotations
@@ -37,7 +39,12 @@ MatchKind = Literal[
     "category",
     "appointment",
     "ack",
+    "general",
 ]
+
+# High: send an answer. Medium: ask a short clarifying question. Below medium: do not guess.
+HIGH_CONFIDENCE = 0.75
+MEDIUM_CONFIDENCE = 0.45
 
 _PLACEHOLDER = re.compile(
     r"(_{3,}|still needs? to be added|\bplaceholder\b|\bTBD\b|\bTODO\b|\[add\b|\[CLINIC TO\b)",
@@ -141,6 +148,7 @@ class Match:
     reason: str | None = None
     topic: str | None = None
     candidates: tuple[str, ...] = ()
+    confidence: float = 0.0
 
 
 _PERSONAL = re.compile(
@@ -162,6 +170,11 @@ _PERSONAL = re.compile(
     r"\blook at (?:my|this)\b|"
     r"\bwhat(?:'s| is) wrong with me\b|"
     r"\bwhat(?:'s| is) wrong with my\b|"
+    r"\bdiagnos(?:e|is|ing) me\b|"
+    r"\bcan you diagnose\b|"
+    r"\bwhat (?:disease|condition|illness) do i have\b|"
+    r"\bwhat(?:'s| is) my diagnosis\b|"
+    r"\bis it (?:cancer|a tumor|a tumour|an infection)\b|"
     r"\btreatment plan\b|"
     r"\bwhich (surgery|medicine|treatment) should i\b|"
     r"\bcan(?:not|'t) hear\b"
@@ -195,6 +208,13 @@ _EMERGENCY = re.compile(
     r"\bhigh fever\b|"
     r"\bloss of vision\b|"
     r"\bcan(?:not|'t) see\b|"
+    r"\bsudden(?:ly)? (?:hearing loss|deafness|deaf)\b|"
+    r"\bhearing (?:suddenly|sudden)\b|"
+    r"\bcan(?:not|'t) hear suddenly\b|"
+    r"\bsuddenly (?:can(?:not|'t)|cannot|lost) hear\b|"
+    r"\blost (?:my )?hearing suddenly\b|"
+    r"\brapidly worsening\b|"
+    r"\bgetting (?:much )?worse quickly\b|"
     r"\bpus\b|"
     r"\bsuicidal\b|"
     r"\bambulance\b|"
@@ -383,6 +403,8 @@ def decide(
         return Match(kind="handoff", reason="human_requested")
     if selection in ("action:menu", "action:other"):
         return Match(kind="menu")
+    if selection in ("action:more", "menu:categories", "menu:topics"):
+        return Match(kind="category", reason="menu:categories")
     if selection == "action:ask":
         return Match(kind="ask")
     if selection.startswith("menu:"):
@@ -459,6 +481,10 @@ def decide(
     fuzzy = _fuzzy_faq(normalized, ready)
     if fuzzy is not None:
         return fuzzy
+
+    understood = _understand(raw, normalized, ready)
+    if understood is not None:
+        return understood
 
     return Match(kind="no_match", reason="faq_not_found")
 
@@ -600,11 +626,32 @@ def _cost_slug(raw: str, faqs: list[FaqEntry]) -> str | None:
 
 
 def _definition_faq(normalized: str, ready: list[FaqEntry]) -> Match | None:
-    if "what is" not in normalized and "whats" not in normalized:
+    """Match “what is X” only to a saved FAQ whose slug or question is that definition."""
+    if "what is" not in normalized and not normalized.startswith("whats "):
+        return None
+    topic = re.sub(r"^(whats|what is)\s+", "", normalized).strip()
+    if not topic:
         return None
     by_slug = {faq.slug: faq for faq in ready}
-    if "rhinoplasty" in normalized and "what_is_rhinoplasty" in by_slug:
-        return Match(kind="faq", faq_slug="what_is_rhinoplasty")
+    slug = "what_is_" + "_".join(topic.split())
+    if slug in by_slug:
+        return Match(kind="faq", faq_slug=slug)
+    hits = [
+        faq
+        for faq in ready
+        if canonical(faq.question) in {normalized, f"what is {topic}", f"whats {topic}"}
+    ]
+    if len(hits) == 1:
+        return Match(kind="faq", faq_slug=hits[0].slug)
+    by_subject = [
+        faq
+        for faq in ready
+        if faq.slug.startswith("what_is_")
+        and (subject := faq.slug[len("what_is_"):].replace("_", " "))
+        and subject in normalized
+    ]
+    if len(by_subject) == 1:
+        return Match(kind="faq", faq_slug=by_subject[0].slug)
     return None
 
 
@@ -703,6 +750,180 @@ def _rank(normalized: str, faqs: list[FaqEntry]) -> list[tuple[int, int, int, Fa
 
 def _content_tokens(text: str) -> set[str]:
     return {token for token in text.split() if len(token) >= 4 and token not in _STOP}
+
+
+# Educational intents may use a short fixed explanation when no approved FAQ fits.
+# Clinic-specific intents never invent fees, hours, address, or services.
+_EDUCATIONAL = {"ent", "ear", "nose", "throat", "hearing"}
+
+_OFF_TOPIC = re.compile(
+    r"\b(weather|pizza|python|javascript|cricket|football|bitcoin|recipe|movie|joke|capital|stock market)\b",
+    re.IGNORECASE,
+)
+
+_INTENT_EXEMPLARS: dict[str, tuple[str, ...]] = {
+    "ent": (
+        "what is ent",
+        "whats ent",
+        "what does ent mean",
+        "what does ent stand for",
+        "what is an ent doctor",
+        "what does an ent doctor treat",
+        "what does an ent specialist treat",
+        "what is ear nose and throat",
+        "what is ear nose throat",
+        "what is otolaryngology",
+    ),
+    "ear": (
+        "what is the ear",
+        "what does the ear do",
+        "what ear problems do ent doctors see",
+    ),
+    "nose": (
+        "what is the nose",
+        "what is a sinus",
+        "what are the sinuses",
+        "what nose problems do ent doctors see",
+    ),
+    "throat": (
+        "what is the throat",
+        "what does the throat do",
+        "what throat problems do ent doctors see",
+    ),
+    "hearing": (
+        "what is hearing",
+        "what is hearing loss",
+        "what does hearing mean",
+    ),
+    "services": (
+        "what services do you offer",
+        "what do you treat",
+        "which conditions do you see",
+    ),
+}
+
+_INTENT_HINTS: dict[str, tuple[str, ...]] = {
+    "ent": ("ent", "otolaryngology", "ear nose throat", "ear nose and throat"),
+    "ear": ("ear", "ears"),
+    "nose": ("nose", "sinus", "sinuses"),
+    "throat": ("throat", "voice", "tonsil"),
+    "hearing": ("hearing", "deaf"),
+    "services": ("services", "treatments offered", "conditions treated"),
+}
+
+
+def _understand(raw: str, normalized: str, ready: list[FaqEntry]) -> Match | None:
+    """Last step before an unanswered escalation.
+
+    Confidence is the best token overlap with fixed example phrasings for one
+    intent, raised when the wording is a clear definition. One strong approved
+    FAQ for that intent is sent as-is. Several close FAQs become a clarification.
+    A basic educational intent with no saved FAQ gets a general reply. A
+    clinic-specific intent with no saved FAQ is left unanswered.
+    """
+    if _OFF_TOPIC.search(raw or ""):
+        return None
+    intent, confidence = _classify_intent(normalized)
+    if intent is None or confidence < MEDIUM_CONFIDENCE:
+        return None
+    aligned = _definitional_faqs(intent, ready)
+    if len(aligned) == 1 and confidence >= HIGH_CONFIDENCE:
+        return Match(kind="faq", faq_slug=aligned[0].slug, confidence=confidence, reason="intent")
+    if len(aligned) > 1 and confidence >= MEDIUM_CONFIDENCE:
+        return Match(
+            kind="clarify",
+            candidates=tuple(faq.slug for faq in aligned[:3]),
+            reason="ambiguous",
+            confidence=confidence,
+        )
+    if intent in _EDUCATIONAL and confidence >= HIGH_CONFIDENCE:
+        return Match(kind="general", reason=intent, confidence=confidence)
+    if intent in _EDUCATIONAL and confidence >= MEDIUM_CONFIDENCE:
+        return Match(kind="clarify", reason=f"intent:{intent}", confidence=confidence)
+    if intent == "services":
+        return Match(kind="no_match", reason="faq_not_found", topic="services", confidence=confidence)
+    return None
+
+
+def _classify_intent(normalized: str) -> tuple[str | None, float]:
+    scores: list[tuple[float, str]] = []
+    query = _intent_tokens(normalized)
+    if not query:
+        return None, 0.0
+    for intent, exemplars in _INTENT_EXEMPLARS.items():
+        best = 0.0
+        for exemplar in exemplars:
+            best = max(best, _jaccard(query, _intent_tokens(exemplar)))
+        if best:
+            # A one- or two-word message can share every remaining token with an
+            # example ("ent") without being a full question. Keep that medium
+            # unless a definition pattern raises it below.
+            if len(query) <= 2:
+                best = min(best, 0.62)
+            scores.append((best, intent))
+    boosted = _pattern_confidence(normalized)
+    if boosted is not None:
+        scores.append(boosted)
+    if not scores:
+        return None, 0.0
+    scores.sort(reverse=True)
+    top_score, top_intent = scores[0]
+    rivals = [item for item in scores[1:] if item[1] != top_intent and item[0] >= top_score - 0.08]
+    if rivals and top_score < HIGH_CONFIDENCE:
+        return top_intent, min(top_score, MEDIUM_CONFIDENCE)
+    return top_intent, top_score
+
+
+def _pattern_confidence(normalized: str) -> tuple[float, str] | None:
+    """Definitional wording is high confidence even when the question is very short."""
+    ent = (
+        r"^(what s|what is|whats|what does|whats the meaning of|meaning of) "
+        r"(an |a )?(ent|ear nose and throat|ear nose throat|otolaryngology)\b"
+    )
+    if re.search(ent, normalized) or re.search(
+        r"^what does (an |a )?ent (doctor|specialist|mean|stand)",
+        normalized,
+    ) or normalized in {"ent", "ear nose throat", "ear nose and throat"}:
+        if normalized in {"ent"}:
+            return (0.62, "ent")
+        return (0.94, "ent")
+    if re.search(r"^what (is|s|does) (the |an |a )?(ear|ears)\b", normalized):
+        return (0.9, "ear")
+    if re.search(r"^what (is|s|are) (the |a )?(nose|sinus|sinuses)\b", normalized):
+        return (0.9, "nose")
+    if re.search(r"^what (is|s|does) (the |a )?(throat)\b", normalized):
+        return (0.9, "throat")
+    if re.search(r"^what (is|s|does) (hearing|hearing loss)\b", normalized):
+        return (0.9, "hearing")
+    if re.search(r"\b(services|what do you treat|conditions do you (see|treat))\b", normalized):
+        return (0.8, "services")
+    return None
+
+
+def _definitional_faqs(intent: str, ready: list[FaqEntry]) -> list[FaqEntry]:
+    hints = _INTENT_HINTS.get(intent, ())
+    hits: list[FaqEntry] = []
+    for faq in ready:
+        blob = canonical(f"{faq.question} {' '.join(faq.keywords or [])} {faq.slug.replace('_', ' ')}")
+        if not any(re.search(rf"\b{re.escape(hint)}\b", blob) for hint in hints):
+            continue
+        question = canonical(faq.question)
+        if not ("what is" in question or "what does" in question or "meaning of" in blob):
+            continue
+        if intent != "ent" and "what is" not in question and "what does" not in question:
+            continue
+        hits.append(faq)
+    return hits
+
+
+def _intent_tokens(text: str) -> set[str]:
+    return {token for token in canonical(text).split() if len(token) >= 3 and token not in _STOP}
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
 
 
 def _topic(normalized: str, faqs: list[FaqEntry]) -> str | None:

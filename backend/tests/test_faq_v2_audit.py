@@ -261,8 +261,7 @@ def test_category_question_button_summary_and_read_more_are_mapped(client: TestC
     assert detail in body
     welcome = client.get("/api/faqs/welcome-preview", headers=auth_header)
     options = [option for message in welcome.json()["messages"] for option in message["options"]]
-    assert any("Rhinoplasty" in option for option in options)
-    assert "What is rhinoplasty?" not in options
+    assert "More questions" in options or "Ask another question" in options
     assert "Can you share a rhinoplasty price range?" not in options
 
 

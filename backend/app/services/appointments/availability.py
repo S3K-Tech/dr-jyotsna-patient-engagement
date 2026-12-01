@@ -1,13 +1,13 @@
 """Clinic availability for the existing appointments table.
 
-Occupied time is half-open: [visit start − buffer before, visit end + buffer after).
-A 09:00–10:00 visit with the default 60-minute buffers occupies 08:00–11:00.
-Touching an endpoint is allowed, so the next occupied interval may start at 11:00.
-Any positive overlap is rejected.
+Occupied time is the visit itself, half-open: [start, end).
+A 09:00–10:00 visit occupies 09:00–10:00. The next visit may start at 10:00.
+Stored rest-buffer minutes are not applied. Breaks are manual calendar blocks.
+Any positive overlap with another visit is rejected.
 
 Cancelled appointments do not occupy time. Scheduled, confirmed, rescheduled,
 completed, and no-show visits do. Manual unavailable blocks and clinic closures
-occupy their own [start, end) with no extra buffer.
+occupy their own [start, end).
 
 Writers take a transaction lock before the overlap read. On PostgreSQL that is
 pg_advisory_xact_lock, so two overlapping bookings cannot both commit. On SQLite
@@ -16,7 +16,7 @@ the database until the transaction ends. The second request then sees the first
 appointment and is rejected.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -44,20 +44,6 @@ def type_timing(db: Session, appointment_type: str) -> tuple[int, int, int]:
     if row is None:
         return DEFAULT_DURATION_MINUTES.get(appointment_type, 30), DEFAULT_BUFFER_MINUTES, DEFAULT_BUFFER_MINUTES
     return row.duration_minutes, row.buffer_before_minutes, row.buffer_after_minutes
-
-
-def occupied_interval(
-    start: datetime,
-    end: datetime,
-    buffer_before: int,
-    buffer_after: int,
-) -> tuple[datetime, datetime]:
-    start_utc = _as_utc(start)
-    end_utc = _as_utc(end)
-    return (
-        start_utc - timedelta(minutes=buffer_before),
-        end_utc + timedelta(minutes=buffer_after),
-    )
 
 
 def intervals_overlap(
@@ -98,29 +84,28 @@ def assert_slot_available(
     ignore_appointment_id: str | None = None,
     already_locked: bool = False,
 ) -> None:
-    """Reject a blocking visit whose occupied interval hits another visit, block, or closure."""
+    """Reject a blocking visit that shares time with another visit, block, or closure."""
     if status == AppointmentStatus.cancelled.value:
         return
     if status not in BLOCKING_STATUSES:
         return
     if not already_locked:
         lock_schedule(db)
-    _duration, buffer_before, buffer_after = type_timing(db, appointment_type)
-    occ_start, occ_end = occupied_interval(start, end, buffer_before, buffer_after)
-    window = timedelta(minutes=MAX_BUFFER_MINUTES)
+    # Visit length still comes from the appointment itself. Type settings no longer expand the slot.
+    _ = appointment_type
+    occ_start, occ_end = _as_utc(start), _as_utc(end)
     candidates = db.query(Appointment).filter(
         Appointment.status.in_(tuple(BLOCKING_STATUSES)),
-        Appointment.start_time < occ_end + window,
-        Appointment.end_time > occ_start - window,
+        Appointment.start_time < occ_end,
+        Appointment.end_time > occ_start,
     )
     if ignore_appointment_id:
         candidates = candidates.filter(Appointment.id != ignore_appointment_id)
     for other in candidates.all():
-        _duration, other_before, other_after = type_timing(db, other.appointment_type)
-        other_start, other_end = occupied_interval(other.start_time, other.end_time, other_before, other_after)
+        other_start, other_end = _as_utc(other.start_time), _as_utc(other.end_time)
         if intervals_overlap(occ_start, occ_end, other_start, other_end):
             raise AppointmentError(
-                "That time overlaps another appointment, including the rest buffer.",
+                "That time overlaps another appointment.",
                 409,
             )
 
@@ -218,17 +203,16 @@ def create_schedule_block(
 
 
 def _reject_block_over_visits(db: Session, start: datetime, end: datetime) -> None:
-    window = timedelta(minutes=MAX_BUFFER_MINUTES)
+    start_utc, end_utc = _as_utc(start), _as_utc(end)
     candidates = db.query(Appointment).filter(
         Appointment.status.in_(tuple(BLOCKING_STATUSES)),
-        Appointment.start_time < end + window,
-        Appointment.end_time > start - window,
+        Appointment.start_time < end_utc,
+        Appointment.end_time > start_utc,
     )
     for other in candidates.all():
-        _duration, before, after = type_timing(db, other.appointment_type)
-        other_start, other_end = occupied_interval(other.start_time, other.end_time, before, after)
-        if intervals_overlap(start, end, other_start, other_end):
-            raise AppointmentError("That period overlaps an existing appointment, including its rest buffer.", 409)
+        other_start, other_end = _as_utc(other.start_time), _as_utc(other.end_time)
+        if intervals_overlap(start_utc, end_utc, other_start, other_end):
+            raise AppointmentError("That period overlaps an existing appointment.", 409)
 
 
 def list_schedule_blocks(

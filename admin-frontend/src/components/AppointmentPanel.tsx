@@ -3,6 +3,7 @@ import { canConfirmAppointment } from "../lib/appointmentStatus";
 import { whatsappConfirmation, whatsappConfirmationSummary, whatsappFeedbackSummary } from "../lib/appointmentWhatsApp";
 import { AppointmentStatus } from "./AppointmentStatus";
 import { typeSwatchClass } from "../lib/appointmentAppearance";
+import { clinicLocationLabel, appointmentClinicLane } from "../lib/clinicLocations";
 import {
   APPOINTMENT_NOTIFICATION_LABELS,
   appointmentTypeLabel,
@@ -53,6 +54,10 @@ export function AppointmentPanel({
         <div>
           <dt className="text-ink/60">When</dt>
           <dd>{formatVisitDate(appointment.start_time)} · {formatVisitTime(appointment.start_time)}–{formatVisitTime(appointment.end_time)}</dd>
+        </div>
+        <div>
+          <dt className="text-ink/60">Location</dt>
+          <dd>{clinicLocationLabel(appointmentClinicLane(appointment))}</dd>
         </div>
         <div>
           <dt className="text-ink/60">Appointment</dt>

@@ -144,12 +144,12 @@ def test_lifecycle_events_send_their_template_with_meta_parameter_order(
         _seed(name, body)
     _live(monkeypatch, "whatsapp_lifecycle_delivery")
     patient_id = _patient(client, auth_header, "Meera Kulkarni", "9100000201")
-    start = datetime(2027, 11, 26, 15, 30, tzinfo=IST)
+    start = datetime(2027, 11, 26, 14, 30, tzinfo=IST)
     appointment_id = _book(client, auth_header, patient_id, start)["id"]
 
     confirmed = client.patch(f"/api/appointments/{appointment_id}", headers=auth_header, json={"status": "confirmed"})
     assert confirmed.status_code == 200, confirmed.text
-    new_start = datetime(2027, 11, 28, 10, 5, tzinfo=IST)
+    new_start = datetime(2027, 11, 28, 10, 0, tzinfo=IST)
     moved = client.patch(
         f"/api/appointments/{appointment_id}",
         headers=auth_header,
@@ -166,13 +166,13 @@ def test_lifecycle_events_send_their_template_with_meta_parameter_order(
         assert payload["template"]["language"] == {"code": "en"}
         assert payload["to"] == "919100000201"
     assert _body_params(sent["appointment_booked"]) == [
-        "Meera Kulkarni", "26 Nov 2027", "3:30 PM", CLINIC, "Please be on time for your appointment. Contact +91 20 0000 0000",
+        "Meera Kulkarni", "26 Nov 2027", "2:30 PM", CLINIC, "Please be on time for your appointment. Contact +91 20 0000 0000",
     ]
-    assert _body_params(sent["appointment_confirmed"]) == ["Meera Kulkarni", "26 Nov 2027", "3:30 PM", CLINIC]
+    assert _body_params(sent["appointment_confirmed"]) == ["Meera Kulkarni", "26 Nov 2027", "2:30 PM", CLINIC]
     assert _body_params(sent["appointment_rescheduled"]) == [
-        "Meera Kulkarni", "26 Nov 2027", "3:30 PM", "28 Nov 2027", "10:05 AM", CLINIC,
+        "Meera Kulkarni", "26 Nov 2027", "2:30 PM", "28 Nov 2027", "10:00 AM", CLINIC,
     ]
-    assert _body_params(sent["appointment_cancelled"]) == ["Meera Kulkarni", "28 Nov 2027", "10:05 AM", CLINIC]
+    assert _body_params(sent["appointment_cancelled"]) == ["Meera Kulkarni", "28 Nov 2027", "10:00 AM", CLINIC]
 
     again = client.patch(f"/api/appointments/{appointment_id}", headers=auth_header, json={"status": "cancelled"})
     assert again.status_code == 200, again.text
@@ -221,7 +221,7 @@ def test_window_specific_reminder_template_overrides_the_shared_name(
     monkeypatch.setattr(get_settings(), "whatsapp_appointment_reminder_1h_template_name", "appointment_reminder_1h")
     _live(monkeypatch, "whatsapp_reminder_delivery")
     patient_id = _patient(client, auth_header, "Window Override", "9100000203")
-    start = datetime.now(IST) + timedelta(days=2)
+    start = (datetime.now(IST) + timedelta(days=2)).replace(hour=11, minute=0, second=0, microsecond=0)
     appointment_id = _book(client, auth_header, patient_id, start)["id"]
     mocked_meta.clear()
 
@@ -250,7 +250,7 @@ def test_unusable_reminder_template_fails_clearly_without_sending(
         _seed("appointment_reminder", REMINDER_BODY, **seed)
     _live(monkeypatch, "whatsapp_reminder_delivery")
     patient_id = _patient(client, auth_header, "Broken Template", "9100000204")
-    appointment_id = _book(client, auth_header, patient_id, datetime.now(IST) + timedelta(days=2))["id"]
+    appointment_id = _book(client, auth_header, patient_id, (datetime.now(IST) + timedelta(days=2)).replace(hour=11, minute=0, second=0, microsecond=0))["id"]
     mocked_meta.clear()
 
     with caplog.at_level(logging.WARNING, logger="app.services.appointments.reminder_service"):

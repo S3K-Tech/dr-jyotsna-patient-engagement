@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.core.permissions import appointment_update_permissions
 from app.models.admin_user import AdminUser
 from app.models.appointment import Appointment
+from app.models.enums import ClinicLocation
 from app.schemas.dto import (
     AppointmentCreate,
     AppointmentFeedbackNotice,
@@ -121,6 +122,7 @@ def _read(db: Session, row: Appointment, *, sync_reminders: bool = False) -> App
         end_time=_utc(row.end_time),
         status=row.status,
         notes=row.notes or "",
+        clinic_location=row.clinic_location or ClinicLocation.new_clinic.value,
         calendar_event_id=row.calendar_event_id,
         created_at=_utc(row.created_at),
         updated_at=_utc(row.updated_at),
@@ -290,6 +292,7 @@ def post_appointment(
             start_time=body.start_time,
             end_time=body.end_time,
             notes=body.notes,
+            clinic_location=body.clinic_location.value,
             status=body.status.value,
             actor_id=user.id,
             consultation_request_id=body.consultation_request_id,

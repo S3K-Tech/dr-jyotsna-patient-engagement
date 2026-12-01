@@ -111,6 +111,7 @@ class ConversationService:
         wamid = raw.get("id")
         sender = str(raw.get("from") or "")
         if not wamid or not sender:
+            logger.info("whatsapp_inbound ignored reason=missing_id_or_sender type=%s", raw.get("type"))
             return
         phone = normalize_whatsapp_sender(sender)
         profile_name = contacts.get(sender) or "WhatsApp contact"
@@ -202,6 +203,14 @@ class ConversationService:
         if paused or blocked:
             # Opt-out blocks the bot without opening a new staff handoff.
             # A conversation staff already own still keeps the new message visible.
+            logger.info(
+                "whatsapp_inbound no_reply paused=%s blocked=%s status=%s attention_reason=%s ai_enabled=%s",
+                paused,
+                blocked,
+                conversation.status,
+                conversation.attention_reason,
+                conversation.ai_enabled,
+            )
             if paused:
                 self._hold_for_staff(db, conversation)
             return
@@ -369,6 +378,13 @@ class ConversationService:
                 preferred_timing=plan.request_timing,
             )
         db.commit()
+        logger.info(
+            "whatsapp_faq_plan match_kind=%s match_reason=%s interactive=%s parts=%s",
+            plan.match_kind,
+            plan.match_reason,
+            [part.kind for part in plan.parts],
+            len(plan.parts),
+        )
         first_key = f"{idempotency_key}:0"
         already_replied = self._outbound_exists(db, first_key)
         answer_sent = self._send_parts(db, patient, conversation, plan, idempotency_key)
@@ -455,13 +471,23 @@ class ConversationService:
             def deliver(part=part, interactive=interactive):
                 if not interactive:
                     return self._deliver_text(patient.phone_number, part.body)
-                return MetaWhatsAppService(self.settings).send_interactive(
-                    to_e164=patient.phone_number,
-                    body=part.body,
-                    kind=part.kind,
-                    sections=sections_payload(part),
-                    list_button=part.list_button,
-                )
+                try:
+                    return MetaWhatsAppService(self.settings).send_interactive(
+                        to_e164=patient.phone_number,
+                        body=part.body,
+                        kind=part.kind,
+                        sections=sections_payload(part),
+                        list_button=part.list_button,
+                    )
+                except MetaAPIError as exc:
+                    if exc.retryable or exc.ambiguous:
+                        raise
+                    logger.warning(
+                        "whatsapp_outbound interactive_failed fallback=text status=%s error_code=%s",
+                        exc.status_code,
+                        exc.error_code,
+                    )
+                    return self._deliver_text(patient.phone_number, part.body)
 
             outcome = self._attempt_outbound(
                 db,
@@ -509,6 +535,11 @@ class ConversationService:
             message_type,
         )
         if reserved is None:
+            return "skipped"
+        limited = test_recipient_block(self.settings, patient.phone_number)
+        if limited:
+            logger.info("whatsapp_outbound skipped reason=test_recipient")
+            self._mark_skipped(db, patient, conversation, reserved, "test_recipient", limited)
             return "skipped"
         try:
             sent = deliver()
@@ -632,7 +663,13 @@ class ConversationService:
         message: Message,
         exc: MetaAPIError,
     ) -> str:
-        logger.warning("WhatsApp reply was not sent: %s", exc)
+        logger.warning(
+            "whatsapp_outbound failed retryable=%s ambiguous=%s status=%s error_code=%s",
+            exc.retryable,
+            exc.ambiguous,
+            exc.status_code,
+            exc.error_code,
+        )
         if exc.ambiguous:
             self._mark_uncertain(db, conversation, message, str(exc))
             return "uncertain"
@@ -703,6 +740,34 @@ class ConversationService:
         conversation.last_message_at = now
         conversation.updated_at = now
         patient.last_interaction_at = now
+        db.commit()
+        logger.info("whatsapp_outbound sent type=%s", message_type)
+
+    def _mark_skipped(
+        self,
+        db: Session,
+        patient: Patient,
+        conversation: Conversation,
+        message: Message,
+        error_code: str,
+        reason: str,
+    ) -> None:
+        message.status = DeliveryStatus.skipped.value
+        message.error_code = error_code
+        message.error_message = reason[:500]
+        db.add(
+            ConversationMessage(
+                conversation_id=conversation.id,
+                message_id=message.id,
+                sender=MessageSender.system.value,
+                message_type=message.message_type,
+                content=message.content,
+                ai_generated=False,
+            )
+        )
+        conversation.last_message_at = utcnow()
+        conversation.updated_at = utcnow()
+        patient.last_interaction_at = utcnow()
         db.commit()
 
     def _system_note(self, db: Session, conversation: Conversation, content: str) -> None:
@@ -1169,18 +1234,22 @@ def _apply_booking(conversation: Conversation, plan: TurnPlan) -> None:
 
 
 def automation_paused(conversation: Conversation) -> bool:
-    """Staff takeover and an open handoff both stop automatic FAQ replies."""
-    return (not conversation.ai_enabled) or conversation.status == ConversationStatus.pending_human.value
+    """Staff takeover and an open human handoff stop automatic FAQ replies.
+
+    An unanswered FAQ still flags Needs Attention, but it does not pause the
+    assistant. The patient can type another saved question or use the menu.
+    """
+    if not conversation.ai_enabled:
+        return True
+    if conversation.status != ConversationStatus.pending_human.value:
+        return False
+    return conversation.attention_reason != AttentionReason.faq_not_found.value
 
 
 def _apply_plan(conversation: Conversation, plan: TurnPlan) -> None:
     conversation.faq_assisted = True
     if plan.auto_resolved is True:
         conversation.auto_resolved = True
-        if conversation.attention_reason == AttentionReason.faq_not_found.value:
-            conversation.attention_required = False
-            conversation.attention_reason = None
-            conversation.attention_at = None
         if plan.answer_intended and plan.matched_slug:
             conversation.last_faq_slug = plan.matched_slug
     elif plan.auto_resolved is False:

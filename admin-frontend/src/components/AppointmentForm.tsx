@@ -9,7 +9,8 @@ import {
   formatClinicTime,
   visitTimeError,
 } from "../lib/clinicTime";
-import { quarterHourError, snapDuration } from "../lib/appointmentTime";
+import { clinicTimeError, clinicVisitRangeError, snapDuration } from "../lib/appointmentTime";
+import { CLINIC_LOCATIONS, DEFAULT_CLINIC_LOCATION, appointmentClinicLane, type ClinicLocationId } from "../lib/clinicLocations";
 import { api, friendlyError } from "../services/api";
 import { APPOINTMENT_TYPES, type Appointment, type AppointmentTypeSetting, type Patient } from "../types";
 
@@ -25,7 +26,6 @@ export function AppointmentForm({
   onClose,
   onSaved,
   durationMinutes = 30,
-  bufferMinutes = 60,
   typeSettings = [],
   consultationRequestId,
   lockedPatient,
@@ -33,13 +33,13 @@ export function AppointmentForm({
   initialType = "",
   initialDate = "",
   initialStart = "",
+  initialLocation = "",
 }: {
   mode: "create" | "edit";
   initial?: Appointment;
   onClose: () => void;
   onSaved: (appointment: Appointment) => void;
   durationMinutes?: number;
-  bufferMinutes?: number;
   typeSettings?: AppointmentTypeSetting[];
   consultationRequestId?: string;
   lockedPatient?: { id: string; name: string; phone_number: string };
@@ -47,6 +47,7 @@ export function AppointmentForm({
   initialType?: string;
   initialDate?: string;
   initialStart?: string;
+  initialLocation?: string;
 }) {
   const [patient, setPatient] = useState<PickedPatient | null>(
     lockedPatient ??
@@ -67,6 +68,9 @@ export function AppointmentForm({
     initial ? clinicTimeInput(initial.end_time) : suggestedEnd(initialDate, initialStart, lengthFor(initialType, typeSettings, durationMinutes)),
   );
   const [notes, setNotes] = useState(initial?.notes || initialNotes);
+  const [clinicLocation, setClinicLocation] = useState<ClinicLocationId>(
+    initial ? appointmentClinicLane(initial) : appointmentClinicLane({ clinic_location: initialLocation || DEFAULT_CLINIC_LOCATION }),
+  );
   const [patientError, setPatientError] = useState("");
   const [typeError, setTypeError] = useState("");
   const [customError, setCustomError] = useState("");
@@ -113,7 +117,8 @@ export function AppointmentForm({
   function onStartChange(value: string) {
     setStartTime(value);
     setStartError("");
-    if (endTime || !date || !value) return;
+    setEndError("");
+    if (!date || !value) return;
     const end = addClinicMinutes(date, value, visitLength());
     if (end) setEndTime(end.time);
   }
@@ -127,11 +132,13 @@ export function AppointmentForm({
     const nextDate = date ? "" : "Choose a date.";
     const originalStart = initial ? clinicTimeInput(initial.start_time) : "";
     const originalEnd = initial ? clinicTimeInput(initial.end_time) : "";
-    const nextStart = startTime ? quarterHourError(startTime, originalStart) : "Choose a start time.";
-    const nextEnd = endTime ? quarterHourError(endTime, originalEnd) : "Choose an end time.";
+    const length = visitLength();
+    const nextStart = startTime ? clinicTimeError(startTime, originalStart, "appointment-start", length) : "Choose a start time.";
+    const nextEnd = endTime ? clinicTimeError(endTime, originalEnd, "appointment-end", length) : "Choose an end time.";
     let orderError = "";
     if (date && startTime && endTime && !nextStart && !nextEnd) {
       orderError = visitTimeError(clinicIso(date, startTime), clinicIso(date, endTime));
+      if (!orderError) orderError = clinicVisitRangeError(startTime, endTime, originalStart, originalEnd);
     }
     setPatientError(nextPatient);
     setTypeError(nextType);
@@ -151,6 +158,7 @@ export function AppointmentForm({
       start_time: clinicIso(date, startTime),
       end_time: clinicIso(date, endTime),
       notes,
+      clinic_location: clinicLocation,
       ...(consultationRequestId ? { consultation_request_id: consultationRequestId } : {}),
     };
     try {
@@ -171,9 +179,7 @@ export function AppointmentForm({
     <ModalOverlay labelledBy={titleId}>
       <form className="panel relative z-10 max-h-[90vh] w-full max-w-lg space-y-3 overflow-auto p-6" noValidate onSubmit={onSubmit}>
         <h2 id={titleId} className="font-display text-3xl">{mode === "create" ? "New appointment" : "Edit appointment"}</h2>
-        <p className="text-sm text-ink/60">
-          Times are India time. This visit holds {bufferMinutes} minutes of rest before and after.
-        </p>
+        <p className="text-sm text-ink/60">Times are India time.</p>
         <div>
           <span className="mb-1 block text-sm text-ink/70">Patient</span>
           {patient ? (
@@ -287,6 +293,23 @@ export function AppointmentForm({
             </div>
           )}
         </div>
+        <div>
+          <label className="mb-1 block text-sm text-ink/70" htmlFor="appointment-location">
+            Clinic location
+          </label>
+          <select
+            id="appointment-location"
+            className="is-set"
+            value={clinicLocation}
+            onChange={(event) => setClinicLocation(event.target.value as ClinicLocationId)}
+          >
+            {CLINIC_LOCATIONS.map((location) => (
+              <option key={location.id} value={location.id}>
+                {location.label}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
             <label className="mb-1 block text-sm text-ink/70" htmlFor="appointment-date">
@@ -310,6 +333,8 @@ export function AppointmentForm({
               label="Start time"
               value={startTime}
               invalid={Boolean(startError)}
+              kind="appointment-start"
+              durationMinutes={visitLength()}
               onChange={onStartChange}
             />
             {startError && <p className="mt-1 text-xs text-clay">{startError}</p>}
@@ -320,6 +345,8 @@ export function AppointmentForm({
               label="End time"
               value={endTime}
               invalid={Boolean(endError)}
+              kind="appointment-end"
+              durationMinutes={visitLength()}
               onChange={(value) => {
                 setEndTime(value);
                 setEndError("");
@@ -328,7 +355,10 @@ export function AppointmentForm({
             {endError && <p className="mt-1 text-xs text-clay">{endError}</p>}
           </div>
         </div>
-        <p className="text-xs text-ink/60">Start and end times use 15-minute intervals, such as 12:00, 12:15, 12:30, and 12:45.</p>
+        <p className="text-xs text-ink/60">
+          Morning: 8:00 AM (2 hours) and 10:00 AM (1 hour). Afternoon: 11:00 AM–3:00 PM every 15 minutes.
+          Evening: 6:30 PM–9:00 PM every 15 minutes. No appointments from 3:00 PM–6:30 PM.
+        </p>
         {date && startTime && (
           <p className="text-sm text-ink/70">
             Saved in India time as {formatClinicTime(clinicIso(date, startTime))}

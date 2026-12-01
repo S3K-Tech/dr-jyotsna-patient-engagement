@@ -363,7 +363,7 @@ def test_booking_from_a_request_links_one_visit_and_dry_runs_the_notice(client: 
     )
     assert created.status_code == 201, created.text
     request_id = created.json()["id"]
-    start = datetime(2027, 4, 6, 10, 0, tzinfo=IST)
+    start = datetime(2027, 4, 6, 11, 0, tzinfo=IST)
 
     refused = client.post(
         "/api/appointments",
@@ -393,13 +393,13 @@ def test_booking_from_a_request_links_one_visit_and_dry_runs_the_notice(client: 
         },
     )
     assert overlap.status_code == 201, overlap.text
-    conflict = _book(client, auth_header, patient["id"], request_id, start + timedelta(minutes=30))
+    conflict = _book(client, auth_header, patient["id"], request_id, start + timedelta(minutes=15))
     assert conflict.status_code == 409, conflict.text
     stored = client.get(f"/api/consultation-requests/{request_id}", headers=auth_header).json()
     assert stored["status"] == "contacted"
     assert stored["appointment_id"] is None
 
-    booked = _book(client, auth_header, patient["id"], request_id, start + timedelta(hours=4))
+    booked = _book(client, auth_header, patient["id"], request_id, start + timedelta(hours=3))
     assert booked.status_code == 201, booked.text
     notice = booked.json()["notifications"]
     assert [item["event"] for item in notice] == ["booked"]
@@ -474,7 +474,7 @@ def test_a_closed_request_and_the_wrong_patient_cannot_be_booked(client: TestCli
     assert "closed" in refused.json()["detail"]
 
     fresh = _request(client, auth_header, patient_id=patient["id"], phone_number="9876543283", concern="Right chart")
-    mismatch = _book(client, auth_header, other["id"], fresh.json()["id"], datetime(2027, 4, 9, 15, 0, tzinfo=IST))
+    mismatch = _book(client, auth_header, other["id"], fresh.json()["id"], datetime(2027, 4, 9, 14, 0, tzinfo=IST))
     assert mismatch.status_code == 409, mismatch.text
     assert client.get(f"/api/consultation-requests/{fresh.json()['id']}", headers=auth_header).json()["status"] == "new"
     with SessionLocal() as db:
@@ -530,11 +530,11 @@ def test_booking_a_whatsapp_request_does_not_duplicate_the_request_or_the_notice
     assert timing == "tomorrow 3 pm"
     assert patient_id and conversation_id
 
-    booked = _book(client, auth_header, patient_id, request_id, datetime(2027, 4, 13, 15, 0, tzinfo=IST))
+    booked = _book(client, auth_header, patient_id, request_id, datetime(2027, 4, 13, 14, 0, tzinfo=IST))
     assert booked.status_code == 201, booked.text
     assert booked.json()["notifications"][0]["whatsapp_message_id"].startswith("dry-run:")
 
-    again = _book(client, auth_header, patient_id, request_id, datetime(2027, 4, 14, 15, 0, tzinfo=IST))
+    again = _book(client, auth_header, patient_id, request_id, datetime(2027, 4, 14, 14, 0, tzinfo=IST))
     assert again.status_code == 409, again.text
 
     with SessionLocal() as db:

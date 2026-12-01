@@ -395,7 +395,7 @@ def test_missing_unapproved_and_invalid_templates_do_not_contact_whatsapp(
     assert "named variables" in named_row.error_message
 
     _seed_template(url="https://clinic.example/feedback/{{1}}/{{2}}")
-    plain = _book(client, auth_header, patient["id"], datetime(2027, 6, 11, 16, 0, tzinfo=IST), status="completed")
+    plain = _book(client, auth_header, patient["id"], datetime(2027, 6, 11, 18, 30, tzinfo=IST), status="completed")
     _make_feedback_due(plain.json()["id"])
     process_due_feedback()
     plain_row = next(row for row in _rows() if row.appointment_id == plain.json()["id"])
@@ -526,7 +526,7 @@ def test_public_submission_links_the_visit_and_rejects_duplicates_and_bad_rating
     assert _reload(row.id).rating == 5
 
     other = _patient(client, auth_header, "Rating Check", "9100000291")
-    other_visit = _book(client, auth_header, other["id"], datetime(2027, 6, 11, 15, 0, tzinfo=IST), status="completed")
+    other_visit = _book(client, auth_header, other["id"], datetime(2027, 6, 11, 14, 0, tzinfo=IST), status="completed")
     _make_feedback_due(other_visit.json()["id"])
     process_due_feedback()
     open_row = next(item for item in _rows() if item.patient_id == other["id"])
@@ -717,7 +717,7 @@ def test_staff_can_review_feedback_summary_and_filters(client: TestClient, auth_
     second = _book(
         client, auth_header, second_patient["id"], datetime(2027, 6, 17, 12, 0, tzinfo=IST), status="completed"
     )
-    waiting = _book(client, auth_header, first_patient["id"], datetime(2027, 6, 18, 15, 0, tzinfo=IST), status="completed")
+    waiting = _book(client, auth_header, first_patient["id"], datetime(2027, 6, 18, 14, 0, tzinfo=IST), status="completed")
     assert second.status_code == 201, second.text
     assert waiting.status_code == 201, waiting.text
     for visit in (first, second, waiting):
@@ -796,12 +796,12 @@ def test_cancel_and_reschedule_do_not_ask_for_feedback(
 ):
     _seed_template()
     patient = _patient(client, auth_header, "Move Feedback", "9100000220")
-    start = datetime(2027, 7, 1, 15, 0, tzinfo=IST)
+    start = datetime(2027, 7, 1, 14, 0, tzinfo=IST)
     created = _book(client, auth_header, patient["id"], start)
     appointment_id = created.json()["id"]
     assert _rows() == []
 
-    new_start = start + timedelta(days=2, hours=1)
+    new_start = start + timedelta(days=2)
     moved = client.patch(
         f"/api/appointments/{appointment_id}",
         headers=auth_header,
@@ -830,7 +830,7 @@ def test_static_feedback_button_sends_the_first_name_only(
     fake = FakeWhatsApp()
     monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: fake.send_template(**kwargs))
     patient = _patient(client, auth_header, "Rachel Fernandes", "9100000221")
-    created = _book(client, auth_header, patient["id"], datetime(2027, 7, 2, 12, 55, tzinfo=IST))
+    created = _book(client, auth_header, patient["id"], datetime(2027, 7, 2, 12, 45, tzinfo=IST))
     assert created.status_code == 201, created.text
     completed = client.patch(
         f"/api/appointments/{created.json()['id']}",
@@ -872,7 +872,7 @@ def test_mark_completed_sends_the_approved_feedback_template_once(
     monkeypatch.setattr(MetaWhatsAppService, "send_template", lambda self, **kwargs: fake.send_template(**kwargs))
 
     patient = _patient(client, auth_header, "Rachel Fernandes", "9100000222")
-    start = datetime(2027, 8, 1, 16, 0, tzinfo=IST)
+    start = datetime(2027, 8, 1, 11, 0, tzinfo=IST)
     created = _book(client, auth_header, patient["id"], start)
     assert created.status_code == 201, created.text
     assert created.json()["feedback"] is None
@@ -913,7 +913,7 @@ def test_mark_completed_sends_the_approved_feedback_template_once(
     assert len(fake.calls) == 1
 
     missed = _patient(client, auth_header, "No Show Patient", "9100000224")
-    missed_visit = _book(client, auth_header, missed["id"], start + timedelta(hours=4))
+    missed_visit = _book(client, auth_header, missed["id"], start + timedelta(hours=1))
     assert missed_visit.status_code == 201, missed_visit.text
     no_show = client.patch(
         f"/api/appointments/{missed_visit.json()['id']}",
@@ -926,7 +926,7 @@ def test_mark_completed_sends_the_approved_feedback_template_once(
         client,
         auth_header,
         patient["id"],
-        start + timedelta(hours=8),
+        start + timedelta(hours=3),
         status="cancelled",
     )
     assert cancelled.status_code == 201, cancelled.text
@@ -935,7 +935,7 @@ def test_mark_completed_sends_the_approved_feedback_template_once(
     assert _messages(missed["id"]) == []
 
     blocked = _patient(client, auth_header, "Other Patient", "9100000223")
-    blocked_visit = _book(client, auth_header, blocked["id"], start + timedelta(hours=12))
+    blocked_visit = _book(client, auth_header, blocked["id"], datetime(2027, 8, 1, 18, 30, tzinfo=IST))
     blocked_done = client.patch(
         f"/api/appointments/{blocked_visit.json()['id']}",
         headers=auth_header,

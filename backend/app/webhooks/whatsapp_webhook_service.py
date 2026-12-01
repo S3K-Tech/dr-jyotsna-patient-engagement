@@ -66,11 +66,15 @@ class WhatsAppWebhookService:
         dedupe_key = _payload_hash(payload)
         event = self._persist_incoming(db, payload, dedupe_key)
         if event.processed:
+            logger.info("whatsapp_webhook duplicate=true")
             return WebhookResult(200, {"ok": True, "duplicate": True})
         try:
+            message_count = 0
+            status_count = 0
             for value in _changes(payload):
                 for status in value.get("statuses") or []:
                     if isinstance(status, dict):
+                        status_count += 1
                         self._apply_status(db, status)
                 contacts = {
                     item.get("wa_id"): (item.get("profile") or {}).get("name")
@@ -79,7 +83,13 @@ class WhatsAppWebhookService:
                 }
                 for message in value.get("messages") or []:
                     if isinstance(message, dict):
+                        message_count += 1
                         self.conversations.ingest_inbound(db, message, contacts)
+            logger.info(
+                "whatsapp_webhook processed messages=%s statuses=%s",
+                message_count,
+                status_count,
+            )
             event = db.query(WebhookEvent).filter(WebhookEvent.dedupe_key == dedupe_key).one()
             event.processed = True
             event.processing_error = None

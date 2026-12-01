@@ -11,11 +11,20 @@ from app.models.enums import ReminderStatus
 from app.models.message import Message
 from app.models.patient import Patient
 from app.services.appointments.reminder_service import process_due_reminders, send_reminder
-from tests.test_appointment_reminders import IST, _book, _patient, _seed_template, _status_map, reminder_meta  # noqa: F401
+from tests.test_appointment_reminders import (  # noqa: F401
+    IST,
+    _book,
+    _inside_24h_start,
+    _patient,
+    _seed_template,
+    _status_map,
+    reminder_meta,
+)
 
 
 def _appointment(client, headers, patient_id, hours: float = 48) -> str:
-    created = _book(client, headers, patient_id, datetime.now(IST) + timedelta(hours=hours))
+    start = _inside_24h_start() if hours < 24 else datetime.now(IST) + timedelta(hours=hours)
+    created = _book(client, headers, patient_id, start)
     assert created.status_code == 201, created.text
     return created.json()["id"]
 
@@ -51,7 +60,7 @@ def test_inactive_patient_reminder_is_suppressed_at_send_time(
 ):
     _seed_template()
     patient_id = _patient(client, auth_header, "Inactive Later", "9000000201")
-    appointment_id = _appointment(client, auth_header, patient_id, hours=23.5)
+    appointment_id = _appointment(client, auth_header, patient_id, hours=12)
     reminder_id = _make_due(appointment_id)
     assert client.patch(f"/api/patients/{patient_id}", headers=auth_header, json={"status": "inactive"}).status_code == 200
 
@@ -93,7 +102,7 @@ def test_household_member_reminders_follow_the_phone_opt_out(
     _seed_template()
     primary_id = _patient(client, auth_header, "Household Contact", "9000000203")
     member_id = _household_member("+919000000203", "Household Child")
-    appointment_id = _appointment(client, auth_header, member_id, hours=23.5)
+    appointment_id = _appointment(client, auth_header, member_id, hours=12)
 
     sent = client.post(f"/api/appointments/{appointment_id}/reminders/1h/send", headers=auth_header)
     assert sent.status_code == 200, sent.text

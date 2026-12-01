@@ -20,4 +20,19 @@ describe("15-minute appointment times", () => {
     expect(preserved).toContain("13:07");
     expect(preserved.filter((time) => !isQuarterHour(time))).toEqual(["13:07"]);
   });
+
+  it("limits appointment starts to clinic hours for the visit duration", () => {
+    const starts = timeOptions("", "appointment-start", 15);
+    expect(starts).toContain("11:00");
+    expect(starts).toContain("18:30");
+    expect(starts).toContain("20:45");
+    expect(starts).not.toContain("00:00");
+    expect(starts).not.toContain("15:00");
+    expect(starts).not.toContain("21:00");
+    expect(timeOptions("", "appointment-end")).toContain("21:00");
+    expect(starts).toContain("08:00");
+    expect(starts).toContain("10:00");
+    expect(timeOptions("", "appointment-start", 30)).not.toContain("20:45");
+    expect(timeOptions("", "appointment-start", 30)).toContain("20:30");
+  });
 });

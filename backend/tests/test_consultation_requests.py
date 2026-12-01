@@ -231,7 +231,8 @@ def test_can_link_an_existing_appointment_and_conversation(client: TestClient, a
 
     patient = _patient(client, auth_header, "Neha Kulkarni", "9876543213", email="neha@example.com")
     other = _patient(client, auth_header, "Other Patient", "9876543214")
-    start = datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=2)
+    now = datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=2)
+    start = now.replace(hour=11, minute=0, second=0, microsecond=0)
     booked = client.post(
         "/api/appointments",
         headers=auth_header,

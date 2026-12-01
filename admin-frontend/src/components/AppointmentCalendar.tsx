@@ -27,6 +27,14 @@ import {
 } from "../lib/calendarView";
 import { clinicTimeInput, formatClinicDay, todayClinicDate } from "../lib/clinicTime";
 import { hourAxisLabel, formatQuarterLabel } from "../lib/appointmentTime";
+import { cardNotes } from "../lib/appointmentCardNotes";
+import { bookableGridSlots } from "../lib/clinicSchedule";
+import {
+  CLINIC_LOCATIONS,
+  appointmentClinicLane,
+  locationLaneBox,
+  type ClinicLocationId,
+} from "../lib/clinicLocations";
 import { appointmentTypeLabel, formatVisitTime, type Appointment, type ScheduleBlock } from "../types";
 import { CancelledLabel, cancelledText } from "./CancelledAppointment";
 
@@ -65,7 +73,7 @@ export function AppointmentCalendar({
   onToday: () => void;
   onSelect: (appointment: Appointment) => void;
   onRemoveBlock?: (block: ScheduleBlock) => void;
-  onSelectTime?: (day: string, time: string) => void;
+  onSelectTime?: (day: string, time: string, location: ClinicLocationId) => void;
   onOpenDay?: (day: string) => void;
   hideCancelled?: boolean;
 }) {
@@ -75,7 +83,7 @@ export function AppointmentCalendar({
   const step = STEP[mode];
   const today = todayClinicDate();
   return (
-    <section className="panel p-3 sm:p-4" aria-label="Appointment calendar">
+    <section className="panel min-w-0 overflow-hidden p-3 sm:p-4" aria-label="Appointment calendar">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="inline-flex items-center rounded-full border border-line bg-paper/60 p-0.5">
@@ -105,7 +113,7 @@ export function AppointmentCalendar({
           ))}
         </div>
       </div>
-      <p className="mb-3 text-xs text-ink/60">Times are India time (Asia/Kolkata). A visit also holds its rest buffer.</p>
+      <p className="mb-2 text-xs text-ink/60">Times are India time (Asia/Kolkata). Scroll sideways for Saturday and Sunday.</p>
       <CalendarLegend />
       {mode === "month" ? (
         <div className="grid grid-cols-7 gap-1 text-xs">
@@ -156,9 +164,14 @@ export function AppointmentCalendar({
                         )}
                       </>
                     ) : (
-                      <span className="block truncate">
-                        {formatVisitTime(visit.startTime)} {visit.appointment.patient_name} · {label}
-                      </span>
+                      <>
+                        <span className="block truncate">
+                          {formatVisitTime(visit.startTime)} {visit.appointment.patient_name} · {label}
+                        </span>
+                        {cardNotes(visit.appointment, false) && (
+                          <span className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-ink/60">{cardNotes(visit.appointment, false)}</span>
+                        )}
+                      </>
                     )}
                   </button>
                   );
@@ -186,7 +199,7 @@ export function AppointmentCalendar({
 
 function CalendarLegend() {
   return (
-    <ul className="mb-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink/70" aria-label="Appointment colours">
+    <ul className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink/70" aria-label="Appointment colours">
       {CALENDAR_LEGEND.map((item) => (
         <li key={item.tone} className="inline-flex items-center gap-1.5">
           <span className={`inline-block h-2.5 w-2.5 rounded-sm border ${SWATCH_CLASS[item.tone]}`} />
@@ -213,7 +226,7 @@ function TimeGrid({
   today: string;
   onSelect: (appointment: Appointment) => void;
   onRemoveBlock?: (block: ScheduleBlock) => void;
-  onSelectTime?: (day: string, time: string) => void;
+  onSelectTime?: (day: string, time: string, location: ClinicLocationId) => void;
   onOpenDay?: (day: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -235,15 +248,20 @@ function TimeGrid({
     node.scrollTop = ((minute - window.start) / 60) * HOUR_HEIGHT;
   }, [dayKey, today, window.start, window.end]);
 
+  const bookable = bookableGridSlots();
+  const compact = days.length > 1;
   return (
-    <div ref={scroller} className="isolate max-h-[42rem] overflow-auto rounded-xl border border-line/80 bg-white">
+    <div ref={scroller} className="isolate max-h-[min(42rem,calc(100vh-16rem))] w-full min-w-0 overflow-x-auto overflow-y-auto rounded-xl border border-line/80 bg-white">
       <div
-        className="grid min-w-[40rem]"
-        style={{ gridTemplateColumns: `4.25rem repeat(${days.length}, minmax(8.5rem, 1fr))` }}
+        className="grid min-w-full pb-6"
+        style={{
+          width: days.length > 1 ? `calc(3.25rem + ${days.length} * ((100% - 3.25rem) / 5))` : undefined,
+          gridTemplateColumns: `3.25rem repeat(${days.length}, minmax(0, 1fr))`,
+        }}
       >
         <div className="sticky left-0 top-0 z-30 border-b border-line bg-white" />
         {days.map((day) => (
-          <DayHeader key={day} day={day} today={today} showMonth={spansMonths || days.length === 1} onOpenDay={onOpenDay} />
+          <DayHeader key={day} day={day} today={today} showMonth={spansMonths || days.length === 1} compact={compact} onOpenDay={onOpenDay} />
         ))}
         <div className="sticky left-0 z-10 border-r border-line bg-white" style={{ height }}>
           {hours.map((hour) => (
@@ -262,12 +280,19 @@ function TimeGrid({
           )}
         </div>
         {days.map((day) => {
-          const visits = placeEntries(entriesOnDay(entries, day));
+          const dayEntries = entriesOnDay(entries, day);
+          const visits = CLINIC_LOCATIONS.flatMap((location) =>
+            placeEntries(dayEntries.filter((entry) => appointmentClinicLane(entry.appointment) === location.id)).map((placed) => ({
+              ...placed,
+              lane: location.id,
+            })),
+          );
           const closed = blocks.filter((block) => blockCoversDay(block, day));
           const weekend = clinicWeekday(day) === 0 || clinicWeekday(day) === 6;
           const isToday = day === today;
           return (
             <div key={day} className={`relative border-l border-line/80 ${isToday ? "bg-tide/[0.04]" : weekend ? "bg-paper/40" : "bg-white"}`} style={{ height }}>
+              <div className="pointer-events-none absolute inset-y-0 left-1/2 z-[1] w-px bg-ink/15" aria-hidden />
               {slots.map((time, index) => (
                 <div
                   key={time}
@@ -275,17 +300,31 @@ function TimeGrid({
                   style={{ top: (index * HOUR_HEIGHT) / 4 }}
                 />
               ))}
+              <div
+                className="pointer-events-none absolute inset-x-0 z-[1] bg-ink/[0.04]"
+                style={{
+                  top: ((15 * 60 - window.start) / 60) * HOUR_HEIGHT,
+                  height: ((18 * 60 + 30 - 15 * 60) / 60) * HOUR_HEIGHT,
+                }}
+              />
               {onSelectTime &&
-                slots.map((time, index) => (
-                  <button
-                    key={time}
-                    type="button"
-                    className="absolute inset-x-0 z-[1] hover:bg-tide/[0.04]"
-                    style={{ top: (index * HOUR_HEIGHT) / 4, height: HOUR_HEIGHT / 4 }}
-                    aria-label={`${formatQuarterLabel(time)} ${formatClinicDay(day)}`}
-                    onClick={() => onSelectTime(day, time)}
-                  />
-                ))}
+                bookable.map((slot) =>
+                  CLINIC_LOCATIONS.map((location, lane) => (
+                    <button
+                      key={`${slot.time}-${location.id}`}
+                      type="button"
+                      className="absolute z-[1] hover:bg-tide/[0.06]"
+                      style={{
+                        top: ((slot.minute - window.start) / 60) * HOUR_HEIGHT,
+                        height: (slot.heightMinutes / 60) * HOUR_HEIGHT,
+                        left: `${lane * 50}%`,
+                        width: "50%",
+                      }}
+                      aria-label={`${formatQuarterLabel(slot.time)} ${location.label} ${formatClinicDay(day)}`}
+                      onClick={() => onSelectTime(day, slot.time, location.id)}
+                    />
+                  )),
+                )}
               {showNow && (
                 <div className="pointer-events-none absolute inset-x-0 z-[4] border-t-2 border-tide" style={{ top: nowTop }}>
                   {isToday && <span className="absolute -left-1 -top-[5px] h-2.5 w-2.5 rounded-full bg-tide" />}
@@ -311,13 +350,14 @@ function TimeGrid({
                   </div>
                 );
               })}
-              {visits.map(({ entry, column, columnCount, span }) => (
+              {visits.map(({ entry, column, columnCount, span, lane }) => (
                 <VisitCard
                   key={entry.key}
                   entry={entry}
                   box={eventBox(span, window.start)}
                   column={column}
                   columnCount={columnCount}
+                  lane={lane}
                   onSelect={onSelect}
                 />
               ))}
@@ -334,11 +374,13 @@ function DayHeader({
   day,
   today,
   showMonth,
+  compact,
   onOpenDay,
 }: {
   day: string;
   today: string;
   showMonth: boolean;
+  compact: boolean;
   onOpenDay?: (day: string) => void;
 }) {
   const heading = dayHeading(day);
@@ -348,7 +390,7 @@ function DayHeader({
     <h3 className={`sticky top-0 z-20 border-b border-line ${isToday ? "bg-[#f4faf9]" : weekend ? "bg-paper/70" : "bg-white"}`}>
       <button
         type="button"
-        className="flex w-full flex-col items-center gap-0.5 px-1 py-2 hover:bg-ink/[0.03]"
+        className="flex w-full min-w-0 flex-col items-center gap-0.5 px-0.5 py-1.5 hover:bg-ink/[0.03]"
         aria-label={`Open ${formatClinicDay(day)}`}
         onClick={() => onOpenDay?.(day)}
       >
@@ -357,6 +399,13 @@ function DayHeader({
           {heading.day}
         </span>
         {showMonth && <span className={`text-[10px] ${isToday ? "text-tide" : "text-ink/45"}`}>{heading.month}</span>}
+        <span className="mt-0.5 grid w-full min-w-0 grid-cols-2 gap-0.5">
+          {CLINIC_LOCATIONS.map((location) => (
+            <span key={location.id} className={`truncate text-[9px] font-semibold uppercase tracking-[0.06em] ${isToday ? "text-tide" : "text-ink/55"}`}>
+              {compact ? location.label.replace(" Clinic", "") : location.label}
+            </span>
+          ))}
+        </span>
       </button>
     </h3>
   );
@@ -367,31 +416,36 @@ function VisitCard({
   box,
   column,
   columnCount,
+  lane,
   onSelect,
 }: {
   entry: VisitEntry;
   box: { top: number; height: number };
   column: number;
   columnCount: number;
+  lane: ClinicLocationId;
   onSelect: (appointment: Appointment) => void;
 }) {
   const label = appointmentTypeLabel(entry.appointment.appointment_type, entry.appointment.custom_type_name);
   const when = entry.formerSlot
     ? formatVisitTime(entry.startTime)
     : `${formatVisitTime(entry.startTime)}–${formatVisitTime(entry.appointment.end_time)}`;
-  const tiny = box.height < 40;
-  const roomy = box.height >= 72;
+  const tiny = box.height < 36;
+  const roomy = box.height >= 64;
+  const notes = cardNotes(entry.appointment, roomy);
+  const laneBox = locationLaneBox(lane, column, columnCount);
   return (
     <button
       type="button"
       data-tone={entry.cancelled ? "cancelled" : undefined}
+      data-clinic-lane={lane}
       aria-label={visitLabel(entry)}
       className={`absolute z-[3] overflow-hidden rounded-lg border text-left shadow-[0_1px_0_rgba(23,32,51,0.04)] ${tiny ? "px-1 py-px" : "px-1.5 py-1"} ${visitSurface(entry.appointment.appointment_type, entry.appointment.status, entry.cancelled)}`}
       style={{
         top: box.top + 1,
         height: Math.max(box.height - 2, 18),
-        left: `calc(${(column / columnCount) * 100}% + 3px)`,
-        width: `calc(${100 / columnCount}% - 6px)`,
+        left: laneBox.left,
+        width: laneBox.width,
       }}
       onClick={() => onSelect(entry.appointment)}
     >
@@ -415,6 +469,9 @@ function VisitCard({
             </span>
             {box.height >= 52 && (
               <span className={`block truncate text-[11px] leading-tight ${entry.cancelled ? cancelledText : "text-ink/75"}`}>{label}</span>
+            )}
+            {notes && !entry.cancelled && (
+              <span className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-ink/60">{notes}</span>
             )}
             {roomy && !entry.cancelled && (
               <span className="block capitalize text-[11px] text-ink/55">{entry.appointment.status.replace("_", " ")}</span>

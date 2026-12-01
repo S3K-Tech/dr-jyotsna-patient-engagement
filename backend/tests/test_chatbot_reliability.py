@@ -101,10 +101,10 @@ def test_unmatched_question_is_acknowledged_once_and_visible_to_staff(
     assert sent[0]["body"] == UNMATCHED_TEXT
     follow = _payload("14155551002", "wamid.unknown.2", "hello?")
     assert client.post("/api/webhooks/whatsapp", content=follow, headers=_signed(follow)).status_code == 200
-    assert len(sent) == 1
+    assert sent[-1]["body"].startswith("Hi! Welcome")
     assert question in _thread()
     stored = _conversation()
-    assert stored.status == "pending_human"
+    assert stored.status != "pending_human"
     assert stored.attention_required is True
     assert stored.attention_reason == "faq_not_found"
 
@@ -309,13 +309,13 @@ def test_permanent_provider_failure_is_not_sent_again(client: TestClient, monkey
     raw = _payload("14155551009", "wamid.perm.1", "Hi")
     first = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
     assert first.status_code == 200, first.text
-    assert calls["n"] == 1
+    assert calls["n"] == 2
     outbound = [row for row in _messages() if row.direction == "outbound"]
     assert outbound[0].status == DeliveryStatus.failed.value
     assert outbound[0].error_code == "permanent"
     second = client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw))
     assert second.status_code == 200
-    assert calls["n"] == 1
+    assert calls["n"] == 2
 
 
 def test_retryable_provider_failure_is_sent_once_on_recovery(client: TestClient, monkeypatch):

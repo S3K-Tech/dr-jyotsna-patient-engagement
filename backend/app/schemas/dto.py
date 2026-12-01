@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.models.enums import (
     AppointmentStatus,
     AppointmentType,
+    ClinicLocation,
     ConsultationSource,
     ConsultationStatus,
     AudienceType,
@@ -768,6 +769,7 @@ class AppointmentCreate(BaseModel):
     start_time: datetime
     end_time: datetime
     notes: str = Field(default="", max_length=4000)
+    clinic_location: ClinicLocation = ClinicLocation.new_clinic
     status: AppointmentStatus = AppointmentStatus.scheduled
     consultation_request_id: str | None = Field(default=None, max_length=36)
 
@@ -784,6 +786,7 @@ class AppointmentUpdate(BaseModel):
     start_time: datetime | None = None
     end_time: datetime | None = None
     notes: str | None = Field(default=None, max_length=4000)
+    clinic_location: ClinicLocation | None = None
     status: AppointmentStatus | None = None
 
     @field_validator("custom_type_name")
@@ -832,6 +835,7 @@ class AppointmentRead(BaseModel):
     end_time: datetime
     status: str
     notes: str
+    clinic_location: str
     calendar_event_id: str | None
     created_at: datetime
     updated_at: datetime

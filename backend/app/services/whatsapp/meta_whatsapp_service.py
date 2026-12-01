@@ -262,6 +262,8 @@ def _parse_error(response: httpx.Response) -> MetaAPIError:
         if isinstance(error, dict):
             message = str(error.get("message") or message)[:500]
             error_code = error.get("code")
+            if isinstance(error_code, str) and error_code.isdigit():
+                error_code = int(error_code)
     return MetaAPIError(
         message,
         status_code=response.status_code,
@@ -287,6 +289,8 @@ def _interactive_rows(sections: list[dict[str, Any]]) -> list[dict[str, str]]:
 def _list_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
     built: list[dict[str, Any]] = []
     remaining = 10
+    used_titles: set[str] = set()
+    used_ids: set[str] = set()
     for section in sections:
         rows: list[dict[str, str]] = []
         for row in section.get("rows") or []:
@@ -294,13 +298,15 @@ def _list_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 break
             title = " ".join(str(row.get("title") or "").split())[:24]
             row_id = str(row.get("id") or "").strip()[:200]
-            if not title or not row_id:
+            if not title or not row_id or row_id in used_ids:
                 continue
+            title = _unique_title(title, used_titles)
             item: dict[str, str] = {"id": row_id, "title": title}
             description = " ".join(str(row.get("description") or "").split())[:72]
             if description:
                 item["description"] = description
             rows.append(item)
+            used_ids.add(row_id)
             remaining -= 1
         if not rows:
             continue
@@ -311,3 +317,14 @@ def _list_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not built:
         raise MetaAPIError("WhatsApp interactive messages need at least one option.")
     return built
+
+
+def _unique_title(title: str, used: set[str]) -> str:
+    candidate = title[:24] or "Option"
+    index = 2
+    while candidate in used:
+        suffix = f" {index}"
+        candidate = f"{title[: max(1, 24 - len(suffix))].rstrip()}{suffix}"
+        index += 1
+    used.add(candidate)
+    return candidate

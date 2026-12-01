@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.services.faq.content import CATEGORY_LABELS, CATEGORY_ORDER
 from app.services.faq.matching import (
     FaqEntry,
     Match,
@@ -21,7 +22,9 @@ WELCOME_TEXT = (
 )
 MENU_TEXT = "Please select an option below:"
 SEE_MORE = "See more questions"
+MORE_QUESTIONS = "More questions"
 MAIN_MENU = "Main menu"
+FEATURED_CATEGORY = "top_questions"
 NO_FAQS_TEXT = "Type your question in your own words, or ask the clinic team to help."
 ASK_TEXT = "Sure. Please type your question and we'll check our saved answers."
 FOLLOW_UP_TEXT = "Would you like to know more?"
@@ -37,7 +40,6 @@ ASK_ANOTHER = "Ask another question"
 TALK_TO_CLINIC = "Talk to the clinic"
 BOOK_TITLE = "Book Consultation"
 BOOK_DESCRIPTION = "Book a Consultation / Appointment"
-MORE_TOPICS = "More topics"
 ASK_CONCERN_TEXT = (
     "Please describe your concern in one message. "
     "If you have sudden hearing loss, trouble breathing, heavy bleeding, or severe pain, "
@@ -63,6 +65,35 @@ REPEAT_TEXT = (
     "If you need something else, type another question or talk to the clinic."
 )
 ACK_TEXT = "You're welcome. Type another question if you need anything else, or talk to the clinic."
+GENERAL_INFO = {
+    "ent": (
+        "ENT stands for Ear, Nose and Throat. An ENT specialist treats conditions related to the ears, "
+        "nose, throat, sinuses and hearing. If you have a specific concern, you can tell me more or book a consultation."
+    ),
+    "ear": (
+        "The ear is the part of the body involved in hearing and balance. An ENT specialist can assess ear symptoms "
+        "in person. This chat cannot diagnose an ear problem."
+    ),
+    "nose": (
+        "The nose and sinuses are part of the airway. An ENT specialist assesses nasal blockage, sinus symptoms, "
+        "and related concerns. This chat cannot diagnose a nose or sinus problem."
+    ),
+    "throat": (
+        "The throat is involved in swallowing, voice, and breathing. An ENT specialist can assess throat symptoms "
+        "in person. This chat cannot diagnose a throat problem."
+    ),
+    "hearing": (
+        "Hearing is the ability to detect sound. Sudden hearing loss needs urgent medical care. "
+        "For other hearing concerns, an ENT specialist can assess you in person. This chat cannot diagnose hearing loss."
+    ),
+}
+CLARIFY_INTENT = {
+    "ent": "Are you asking what ENT means, or do you have a specific ear, nose, throat, or hearing concern?",
+    "ear": "Are you asking what the ear does, or do you have a specific ear concern?",
+    "nose": "Are you asking about the nose or sinuses in general, or do you have a specific concern?",
+    "throat": "Are you asking about the throat in general, or do you have a specific throat concern?",
+    "hearing": "Are you asking what hearing means, or do you have a specific hearing concern?",
+}
 CANCEL_CONFIRM_TEXT = (
     "You want to cancel an appointment. Reply YES to send this to the clinic team. "
     "The appointment will not change until the clinic confirms. Reply NO to keep it as it is."
@@ -235,14 +266,31 @@ def _plan_matched(
     if match.kind == "appointment" and match.reason == "reschedule":
         return _ask_appointment_change("reschedule_confirm")
     if match.kind == "category":
-        if (match.reason or "").startswith("menu:topics"):
-            return _turn(match, topics_parts(ready))
-        return _turn(match, category_parts(ready, match.reason or ""))
+        reason = match.reason or ""
+        if reason in {"menu:topics", "menu:categories", "menu:more"} or reason.startswith("menu:categories:"):
+            return _turn(match, categories_parts(ready, reason))
+        return _turn(match, category_parts(ready, reason))
     if match.kind == "menu":
         greet = (selection_id or "").strip() not in ("action:menu", "action:other")
         return _turn(match, welcome_parts(ready, greet=greet))
     if match.kind == "ask":
         return _turn(match, [OutPart(body=ASK_TEXT)])
+    if match.kind == "general":
+        body = GENERAL_INFO.get(match.reason or "", GENERAL_INFO["ent"])
+        return _turn(
+            match,
+            [OutPart(body=body), _browse_nav()],
+            auto_resolved=True,
+            attention=False,
+        )
+    if match.kind == "clarify" and (match.reason or "").startswith("intent:"):
+        intent = (match.reason or "").split(":", 1)[1]
+        return _turn(
+            match,
+            [OutPart(body=CLARIFY_INTENT.get(intent, CLARIFY_TEXT)), _browse_nav()],
+            auto_resolved=True,
+            attention=False,
+        )
     if match.kind == "clarify":
         return _turn(match, _clarify_parts(match.candidates, by_slug, ready))
     if match.kind == "personal":
@@ -284,8 +332,7 @@ def _plan_matched(
     if match.kind == "no_match" and not (selection_id or "").strip():
         return _turn(
             match,
-            [OutPart(body=UNMATCHED_TEXT)],
-            set_status="pending_human",
+            [OutPart(body=UNMATCHED_TEXT), _browse_nav()],
             attention=True,
             attention_reason="faq_not_found",
             auto_resolved=False,
@@ -320,162 +367,8 @@ def _personal_text(topic: str | None) -> str:
     )
 
 
-# Navigation groups. Stored FAQ categories and answers stay as they are.
-# Slugs missing from this map are appended from their stored category.
-_MENU_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    (
-        "rhinoplasty",
-        "Rhinoplasty & Nose Surgery",
-        (
-            "what_is_rhinoplasty",
-            "eligible",
-            "surgery_age",
-            "nose_shape",
-            "breathing_and_shape",
-            "crooked_nose",
-            "nose_hump",
-            "wide_nose",
-            "nose_tip",
-            "open_closed",
-            "closed_scars",
-            "revision_surgery",
-            "natural_results",
-            "before_after",
-            "reel_result",
-        ),
-    ),
-    (
-        "ent",
-        "ENT Treatments",
-        (
-            "sinusitis",
-            "blocked_nose",
-            "ear_pain",
-            "hearing_loss",
-            "ear_discharge",
-            "tonsil_surgery",
-            "throat_infection",
-            "snoring",
-            "child_ent",
-            "sinus_surgery",
-        ),
-    ),
-    (
-        "consultations",
-        "Consultations & Appointments",
-        (
-            "book_appointment",
-            "available_slots",
-            "online_consultation",
-            "consultation",
-            "what_to_bring",
-            "doctor_experience",
-        ),
-    ),
-    (
-        "recovery",
-        "Surgery & Recovery",
-        (
-            "surgery_pain",
-            "recovery",
-            "surgery_risks",
-            "hospital_stay",
-            "post_surgery_care",
-            "final_result",
-            "previous_surgeries",
-            "urgent_symptoms",
-        ),
-    ),
-    (
-        "fees",
-        "Fees & Insurance",
-        (
-            "rhinoplasty_price",
-            "procedure_cost",
-            "surgery_estimate",
-            "consultation_cost",
-            "payment_options",
-            "insurance_cover",
-        ),
-    ),
-    (
-        "clinic",
-        "Clinic Location & Timings",
-        (
-            "clinic_location",
-            "clinic_timings",
-            "travel_directions",
-            "outstation",
-            "family_member",
-        ),
-    ),
-    (
-        "ear",
-        "Ear Treatments",
-        (
-            "ear_pain_cause",
-            "ear_fullness",
-            "ear_ringing",
-            "sudden_hearing_loss",
-            "ear_itch_discharge",
-            "frequent_ear_infection",
-            "ear_vertigo",
-            "ear_wax_removal",
-        ),
-    ),
-    (
-        "sinus",
-        "Sinus Treatments",
-        (
-            "sinus_symptoms",
-            "frequent_nasal_block",
-            "sinus_facial_pain",
-            "repeated_sinus_infection",
-            "sinus_headache",
-            "cold_or_sinusitis",
-            "sinus_when_to_consult",
-            "chronic_sinusitis",
-        ),
-    ),
-    (
-        "allergy",
-        "Allergy Treatments",
-        (
-            "morning_sneezing",
-            "sneeze_runny_nose",
-            "dust_pollen_allergy",
-            "allergic_rhinitis",
-            "allergy_blocked_nose",
-            "allergy_breathing_sleep",
-            "allergy_treatment",
-            "allergy_when_to_consult",
-        ),
-    ),
-)
-
-# Ear, sinus, and allergy open from "More topics" so the first list stays within WhatsApp's 10-row limit.
-_EXTRA_MENU_KEYS = ("ear", "sinus", "allergy")
-
-_STORED_CATEGORY_MENU = {
-    "top_questions": "rhinoplasty",
-    "rhinoplasty": "rhinoplasty",
-    "candidacy": "rhinoplasty",
-    "cosmetic_functional": "rhinoplasty",
-    "preservation_revision": "rhinoplasty",
-    "ent": "ent",
-    "consultation": "consultations",
-    "appointments": "consultations",
-    "preparation_recovery": "recovery",
-    "special": "recovery",
-    "pricing": "fees",
-    "costs": "fees",
-    "clinic": "clinic",
-    "ear": "ear",
-    "sinus": "sinus",
-    "allergy": "allergy",
-}
-
 _NAV_ROWS = (
+    Row(id="action:more", title=MORE_QUESTIONS),
     Row(id="action:menu", title=MAIN_MENU),
     Row(id="action:ask", title=ASK_ANOTHER),
 )
@@ -620,7 +513,7 @@ def _capture_booking(step: str, saved_concern: str | None, text: str) -> TurnPla
 
 
 def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | None = None) -> list[OutPart]:
-    """Category menu only. Individual FAQs appear after a category is chosen."""
+    """Featured FAQs from FAQ Management, plus More questions for the full catalog."""
     if intro is not None:
         body = intro
     elif greet:
@@ -628,8 +521,8 @@ def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | Non
     else:
         body = MENU_TEXT
     actions = [
-        Row(id="action:book", title=BOOK_TITLE),
         Row(id="action:ask", title=ASK_ANOTHER),
+        Row(id="action:book", title=BOOK_TITLE),
         Row(id="action:talk", title=TALK_TO_CLINIC),
     ]
     if not ready:
@@ -639,28 +532,43 @@ def welcome_parts(ready: list[FaqEntry], *, greet: bool = True, intro: str | Non
     if not rows:
         text = body if NO_FAQS_TEXT in body else f"{body}\n\n{NO_FAQS_TEXT}"
         return [OutPart(body=text, kind="buttons", sections=[Section(title="Options", rows=actions)])]
+    kind = "buttons" if len(rows) <= 3 and all(len(row.title) <= BUTTON_TITLE_LIMIT for row in rows) else "list"
     return [
         OutPart(
             body=body,
-            kind="list",
+            kind=kind,
             sections=[Section(title="How we can help", rows=rows)],
             list_button=LIST_BUTTON,
         )
     ]
 
 
-def topics_parts(ready: list[FaqEntry]) -> list[OutPart]:
-    """Ear, sinus, and allergy, plus any category that did not fit on the first page."""
-    _shown, overflow, extras = _split_welcome_groups(ready)
-    rows = [_category_row(key, label) for key, label, _faqs in (*overflow, *extras)]
-    rows.append(Row(id="action:menu", title=MAIN_MENU))
-    rows.append(Row(id="action:talk", title=TALK_TO_CLINIC))
-    rows = rows[:MAX_LIST_ROWS]
+def categories_parts(ready: list[FaqEntry], selection: str = "menu:categories") -> list[OutPart]:
+    """Every FAQ Management category that currently has an approved, active answer."""
+    _key, page = _parse_menu(selection)
+    groups = [(key, label, faqs) for key, label, faqs in _grouped_faqs(ready) if faqs]
+    if not groups:
+        return welcome_parts(ready, greet=False)
+    nav = [
+        Row(id="action:menu", title=MAIN_MENU),
+        Row(id="action:talk", title=TALK_TO_CLINIC),
+    ]
+    room = MAX_LIST_ROWS - len(nav)
+    if page >= len(groups) and page > 0:
+        return categories_parts(ready, "menu:categories")
+    chunk = groups[page : page + room]
+    more = page + room < len(groups)
+    if more:
+        chunk = chunk[:-1]
+    rows = [_category_row(key, label) for key, label, _faqs in chunk]
+    if more:
+        rows.append(Row(id=f"menu:categories:{page + len(chunk)}", title=SEE_MORE))
+    rows.extend(nav)
     return [
         OutPart(
-            body="Ear, sinus and allergy treatments\n\nChoose a topic, or return to the main menu.",
+            body="Choose a topic to see the clinic's saved questions.",
             kind="list",
-            sections=[Section(title="More topics", rows=rows)],
+            sections=[Section(title="Topics", rows=rows[:MAX_LIST_ROWS])],
             list_button=LIST_BUTTON,
         )
     ]
@@ -668,10 +576,12 @@ def topics_parts(ready: list[FaqEntry]) -> list[OutPart]:
 
 def category_parts(ready: list[FaqEntry], selection: str) -> list[OutPart]:
     key, page = _parse_menu(selection)
+    if key in {"categories", "topics", "more"}:
+        return categories_parts(ready, selection)
     grouped = {group_key: (label, faqs) for group_key, label, faqs in _grouped_faqs(ready)}
     found = grouped.get(key)
     if found is None:
-        return welcome_parts(ready, greet=False)
+        return categories_parts(ready)
     label, faqs = found
     if not faqs:
         return [
@@ -709,6 +619,23 @@ def category_parts(ready: list[FaqEntry], selection: str) -> list[OutPart]:
             list_button=LIST_BUTTON,
         )
     ]
+
+
+def _browse_nav() -> OutPart:
+    return OutPart(
+        body="You can choose a saved question below, or wait for the clinic team.",
+        kind="buttons",
+        sections=[
+            Section(
+                title="Next step",
+                rows=[
+                    Row(id="action:more", title=MORE_QUESTIONS),
+                    Row(id="action:menu", title=MAIN_MENU),
+                    Row(id="action:talk", title=TALK_TO_CLINIC),
+                ],
+            )
+        ],
+    )
 
 
 def _list_part(body: str, sections: list[Section]) -> OutPart:
@@ -750,66 +677,48 @@ def _category_row(key: str, label: str) -> Row:
     return Row(id=f"menu:{key}", title=title, description=description)
 
 
-def _split_welcome_groups(
-    ready: list[FaqEntry],
-) -> tuple[list[tuple[str, str, list[FaqEntry]]], list[tuple[str, str, list[FaqEntry]]], list[tuple[str, str, list[FaqEntry]]]]:
-    """Primary categories for page one, overflow, and the ear/sinus/allergy page."""
-    primary: list[tuple[str, str, list[FaqEntry]]] = []
-    extras: list[tuple[str, str, list[FaqEntry]]] = []
-    for key, label, faqs in _grouped_faqs(ready):
-        if key == "other" and not faqs:
-            continue
-        if key in _EXTRA_MENU_KEYS:
-            if faqs:
-                extras.append((key, label, faqs))
-            continue
-        primary.append((key, label, faqs))
-    head = 1  # Book a consultation
-    talk = 1
-    more = 1 if extras or len(primary) + head + talk > MAX_LIST_ROWS else 0
-    budget = MAX_LIST_ROWS - head - talk - more
-    return primary[:budget], primary[budget:], extras
-
-
 def _welcome_rows(ready: list[FaqEntry]) -> list[Row]:
-    shown, overflow, extras = _split_welcome_groups(ready)
-    rows = [Row(id="action:book", title=BOOK_TITLE, description=BOOK_DESCRIPTION)]
-    rows.extend(_category_row(key, label) for key, label, _faqs in shown)
-    if overflow or extras:
-        rows.append(Row(id="menu:topics", title=MORE_TOPICS, description="Ear, sinus and allergy"))
-    rows.append(Row(id="action:talk", title="Talk to our Team"))
+    nav = [
+        Row(id="action:more", title=MORE_QUESTIONS, description="Browse all topics"),
+        Row(id="action:book", title=BOOK_TITLE, description=BOOK_DESCRIPTION),
+        Row(id="action:talk", title="Talk to our Team"),
+    ]
+    room = max(0, MAX_LIST_ROWS - len(nav))
+    rows = [_faq_row(faq) for faq in _featured_faqs(ready)[:room]]
+    rows.extend(nav)
     return rows[:MAX_LIST_ROWS]
 
 
+def _featured_faqs(ready: list[FaqEntry]) -> list[FaqEntry]:
+    """Welcome options come from the Top questions category, then by display order."""
+    featured = [faq for faq in ready if faq.category == FEATURED_CATEGORY]
+    featured.sort(key=lambda item: (item.display_order, item.question))
+    if featured:
+        return featured
+    return sorted(ready, key=lambda item: (item.display_order, item.question))
+
+
 def _grouped_faqs(ready: list[FaqEntry]) -> list[tuple[str, str, list[FaqEntry]]]:
-    by_slug = {faq.slug: faq for faq in ready}
-    placed: set[str] = set()
-    groups: list[tuple[str, str, list[FaqEntry]]] = []
-    for key, label, slugs in _MENU_CATEGORIES:
-        faqs = []
-        for slug in slugs:
-            faq = by_slug.get(slug)
-            if faq is None or faq.slug in placed:
-                continue
-            faqs.append(faq)
-            placed.add(faq.slug)
-        groups.append((key, label, faqs))
-    extras: dict[str, list[FaqEntry]] = {key: [] for key, _label, _slugs in _MENU_CATEGORIES}
-    other: list[FaqEntry] = []
+    buckets: dict[str, list[FaqEntry]] = {}
     for faq in sorted(ready, key=lambda item: (item.display_order, item.question)):
-        if faq.slug in placed:
+        buckets.setdefault(faq.category, []).append(faq)
+    ordered: list[tuple[str, str, list[FaqEntry]]] = []
+    seen: set[str] = set()
+    for key in CATEGORY_ORDER:
+        faqs = buckets.get(key) or []
+        if not faqs:
             continue
-        target = _STORED_CATEGORY_MENU.get(faq.category)
-        if target in extras:
-            extras[target].append(faq)
-        else:
-            other.append(faq)
-    merged: list[tuple[str, str, list[FaqEntry]]] = []
-    for key, label, faqs in groups:
-        merged.append((key, label, faqs + extras[key]))
-    if other:
-        merged.append(("other", "Other questions", other))
-    return merged
+        ordered.append((key, _category_label(key), faqs))
+        seen.add(key)
+    for key, faqs in buckets.items():
+        if key in seen:
+            continue
+        ordered.append((key, _category_label(key), faqs))
+    return ordered
+
+
+def _category_label(key: str) -> str:
+    return CATEGORY_LABELS.get(key) or " ".join(key.replace("_", " ").split()).title() or "Other questions"
 
 
 def _parse_menu(selection: str) -> tuple[str, int]:

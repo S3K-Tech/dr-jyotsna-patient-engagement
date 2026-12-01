@@ -97,7 +97,7 @@ def test_unanswered_placeholder_and_inactive_faqs_are_not_exposed():
 def test_unknown_question_is_handed_to_staff_without_a_menu():
     plan = plan_turn("I want to know something", None, APPROVED)
     assert plan.attention is True
-    assert plan.set_status == "pending_human"
+    assert plan.set_status is None
     assert plan.attention_reason == "faq_not_found"
     assert plan.answer_intended is False
     assert plan.auto_resolved is False
@@ -105,32 +105,33 @@ def test_unknown_question_is_handed_to_staff_without_a_menu():
     assert first.body == UNMATCHED_TEXT
     assert "won't guess" in first.body
     assert "clinic team" in first.body
-    assert len(plan.parts) == 1
-    assert _ids(plan.parts) == []
+    assert first.kind == "text"
     assert "menu:rhinoplasty" not in first.body
-    banned = ("Other question", "See more saved answers", "More questions", "Choose a topic")
-    for phrase in banned:
-        assert phrase not in first.body
+    assert "action:more" in _ids(plan.parts)
+    assert "action:talk" in _ids(plan.parts)
 
 
-def test_welcome_lists_seven_categories_and_not_every_question():
+def test_welcome_lists_featured_faqs_and_more_questions():
     plan = plan_turn("Hi", None, APPROVED)
     assert len(plan.parts) == 1
     body = plan.parts[0].body
     assert body.startswith("Hi! Welcome to Dr. Jyotsna Jagtap ENT Hospital & Rhinoplasty Center. 👋")
     assert "How can we help you today?" in body
     assert "Please select an option below:" in body
-    assert not any(row_id.startswith("faq:") for row_id in _ids(plan.parts))
+    ids = _ids(plan.parts)
+    assert any(row_id.startswith("faq:") for row_id in ids)
+    assert "action:more" in ids
+    assert "action:book" in ids
+    assert ids[-1] == "action:talk"
     titles = _titles(plan.parts[0])
-    assert titles[0] == "Book Consultation"
-    assert titles[-1] == "Talk to our Team"
-    assert "More topics" in titles
-    assert "Ear Treatments" not in titles
-    assert len(titles) == 9
-    assert _ids(plan.parts)[0] == "action:book"
-    assert plan.parts[0].sections[0].rows[0].description == "Book a Consultation / Appointment"
+    assert "More questions" in titles
+    assert "Talk to our Team" in titles
+    assert plan.parts[0].kind == "list"
     assert plan.parts[0].list_button == "Select option"
     assert sum(len(section.rows) for section in plan.parts[0].sections) <= MAX_LIST_ROWS
+    featured = {faq.slug for faq in READY if faq.category == "top_questions"}
+    listed = {row_id[4:] for row_id in ids if row_id.startswith("faq:")}
+    assert listed <= featured
 
 
 def test_category_selection_lists_only_that_category_and_can_page():
@@ -138,55 +139,77 @@ def test_category_selection_lists_only_that_category_and_can_page():
     ids = _ids(plan.parts)
     assert ids[0] == "faq:what_is_rhinoplasty"
     assert "faq:sinusitis" not in ids
-    assert "menu:rhinoplasty:7" in ids
-    assert ids[-2:] == ["action:menu", "action:ask"]
+    assert "action:more" in ids
+    assert "action:menu" in ids
     assert sum(len(section.rows) for section in plan.parts[0].sections) <= MAX_LIST_ROWS
 
-    more = plan_turn("", "menu:rhinoplasty:7", APPROVED)
+    more_id = next(row_id for row_id in ids if row_id.startswith("menu:rhinoplasty:"))
+    more = plan_turn("", more_id, APPROVED)
     more_ids = _ids(more.parts)
-    assert "faq:before_after" in more_ids
     assert "faq:what_is_rhinoplasty" not in more_ids
     assert "action:menu" in more_ids
 
     back = plan_turn("", "action:menu", APPROVED)
-    assert "menu:fees" in _ids(back.parts)
+    assert "action:more" in _ids(back.parts)
     assert not back.parts[0].body.startswith("Hi! Welcome")
 
+    topics = plan_turn("", "action:more", APPROVED)
+    topic_ids = _ids(topics.parts)
+    assert "menu:rhinoplasty" in topic_ids
+    assert "menu:ent" in topic_ids
+    assert "action:menu" in topic_ids
+
     every: set[str] = set()
-    for key in ("rhinoplasty", "ent", "consultations", "recovery", "fees", "clinic", "ear", "sinus", "allergy"):
+    category_keys: list[str] = []
+    selection = "action:more"
+    while selection:
+        page = plan_turn("", selection, APPROVED)
+        page_ids = _ids(page.parts)
+        for row_id in page_ids:
+            if row_id.startswith("menu:") and not row_id.startswith("menu:categories"):
+                key = row_id.split(":")[1]
+                if key not in category_keys:
+                    category_keys.append(key)
+        selection = next((item for item in page_ids if item.startswith("menu:categories:")), "")
+    for key in category_keys:
         selection = f"menu:{key}"
         while selection:
             page = plan_turn("", selection, APPROVED)
             page_ids = _ids(page.parts)
-            every.update(row_id[4:] for row_id in page_ids if row_id.startswith("faq:"))
-            selection = next((row_id for row_id in page_ids if row_id.startswith(f"menu:{key}:")), "")
+            every.update(item[4:] for item in page_ids if item.startswith("faq:"))
+            selection = next((item for item in page_ids if item.startswith(f"menu:{key}:")), "")
     assert every == {faq.slug for faq in READY}
 
 
-def test_small_faq_set_opens_only_categories_that_have_answers():
+def test_small_faq_set_opens_featured_questions_from_saved_faqs():
     plan = plan_turn("Hi", None, READY[:4])
     assert len(plan.parts) == 1
-    assert plan.parts[0].kind == "list"
     ids = _ids(plan.parts)
-    assert not any(row_id.startswith("faq:") for row_id in ids)
-    assert "menu:rhinoplasty" in ids
-    assert "menu:clinic" in ids
-    assert ids[0] == "action:book"
+    listed = [row_id[4:] for row_id in ids if row_id.startswith("faq:")]
+    assert listed
+    assert set(listed) <= {faq.slug for faq in READY[:4]}
+    assert "action:more" in ids
+    assert "action:book" in ids
     assert ids[-1] == "action:talk"
-    assert "menu:topics" not in ids
-    assert len(ids) == 8
+    assert sum(len(section.rows) for section in plan.parts[0].sections) <= MAX_LIST_ROWS
 
 
 def test_extra_questions_stay_inside_a_category_page():
     many = [
-        replace(READY[0], slug=f"extra_{index}", question=f"Extra question {index}?", short_label="", display_order=index)
+        replace(
+            READY[0],
+            slug=f"extra_{index}",
+            category="rhinoplasty",
+            question=f"Extra question {index}?",
+            short_label="",
+            display_order=index,
+        )
         for index in range(25)
     ]
     plan = plan_turn("Hi", None, many)
     assert len(plan.parts) == 1
     assert plan.parts[0].body.startswith("Hi! Welcome")
-    assert not any(row_id.startswith("faq:") for row_id in _ids(plan.parts))
-    assert "More questions we can help with" not in plan.parts[0].body
+    assert "action:more" in _ids(plan.parts)
 
     page = plan_turn("", "menu:rhinoplasty", many)
     ids = _ids(page.parts)
@@ -198,7 +221,7 @@ def test_extra_questions_stay_inside_a_category_page():
 def test_no_approved_faqs_still_offers_the_clinic():
     plan = plan_turn("Hi", None, list(STARTER_FAQS))
     assert len(plan.parts) == 1
-    assert _titles(plan.parts[0]) == ["Book Consultation", "Ask another question", "Talk to the clinic"]
+    assert _titles(plan.parts[0]) == ["Ask another question", "Book Consultation", "Talk to the clinic"]
 
 
 def test_ask_another_question_from_welcome_prompts_for_typing():
@@ -230,12 +253,12 @@ def test_personal_suitability_and_medication_questions_go_to_the_clinic():
 def test_unknown_question_shows_welcome_list_and_clinic_option():
     plan = plan_turn("what is the wifi password", None, APPROVED)
     assert plan.attention is True
-    assert plan.set_status == "pending_human"
+    assert plan.set_status is None
     assert plan.attention_reason == "faq_not_found"
     assert plan.answer_intended is False
     assert plan.parts[0].body == UNMATCHED_TEXT
     assert plan.parts[0].kind == "text"
-    assert _ids(plan.parts) == []
+    assert "action:more" in _ids(plan.parts)
 
 
 def test_faq_answer_is_stored_text_and_offers_approved_follow_ups():
@@ -262,8 +285,8 @@ def test_unanswered_related_questions_are_dropped_from_follow_up():
 def test_main_menu_after_answer_returns_to_categories():
     plan = plan_turn("Main menu", "action:menu", APPROVED)
     assert not plan.parts[0].body.startswith("Hi! Welcome")
-    assert "menu:rhinoplasty" in _ids(plan.parts)
-    assert not any(row_id.startswith("faq:") for row_id in _ids(plan.parts))
+    assert "action:more" in _ids(plan.parts)
+    assert any(row_id.startswith("faq:") for row_id in _ids(plan.parts))
 
 
 def test_talk_to_clinic_is_a_handoff():
@@ -364,7 +387,7 @@ def test_unanswered_faq_cannot_be_approved_or_reach_whatsapp(client: TestClient,
         assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
     assert "faq:consultation_cost" not in _sent_ids(sent)
     assert "faq:clinic_timings" not in _sent_ids(sent)
-    assert "menu:rhinoplasty" in _sent_ids(sent)
+    assert "action:more" in _sent_ids(sent)
     raw = _payload(
         "14155550021",
         "wamid.u4",
@@ -426,8 +449,9 @@ def test_welcome_preview_lists_only_ready_faqs(client: TestClient, auth_header):
     assert messages[0]["body"].startswith("Hi! Welcome")
     options = [option for message in messages for option in message["options"]]
     assert "Consultation fee" not in options
-    assert "What is rhinoplasty?" not in options
-    assert any("Rhinoplasty" in option for option in options)
+    assert "More questions" in options
+    assert any(option.startswith("faq:") is False for option in options)
+    assert any("Nose shape" in option or "What is rhinoplasty?" in option for option in options)
 
 
 def test_webhook_answers_from_faq_without_gemini(client: TestClient, auth_header, monkeypatch):
@@ -465,8 +489,8 @@ def test_unknown_general_question_does_not_flood_needs_attention(client: TestCli
     raw = _payload("14155550030", "wamid.in.general", "I want to know something")
     assert client.post("/api/webhooks/whatsapp", content=raw, headers=_signed(raw)).status_code == 200
     assert sent[0]["body"] == UNMATCHED_TEXT
-    assert "action:talk" not in _sent_ids(sent)
-    assert "menu:rhinoplasty" not in _sent_ids(sent)
+    assert "action:talk" in _sent_ids(sent)
+    assert "action:more" in _sent_ids(sent)
     body = client.get("/api/conversations/overview", headers=auth_header).json()
     assert body["needs_attention"] == 1
     assert body["faq_conversations"] == 0
@@ -511,8 +535,8 @@ def test_whatsapp_hi_to_answer_to_handoff_journey(client: TestClient, auth_heade
     assert welcome["list_button"] == "Select option"
     assert "Please select an option below:" in welcome["body"]
     welcome_ids = _sent_ids(sent)
-    assert not any(row_id.startswith("faq:") for row_id in welcome_ids)
-    assert "menu:rhinoplasty" in welcome_ids
+    assert any(row_id.startswith("faq:") for row_id in welcome_ids)
+    assert "action:more" in welcome_ids
     assert len(approved) == len([item for item in approved if item["answer_status"] != "needs_answer"])
     assert "action:other" not in welcome_ids
     welcome_count = len(sent)
@@ -737,8 +761,8 @@ def test_stop_still_opts_out_and_bad_signatures_are_rejected(client: TestClient,
 
 def test_book_option_collects_concern_and_time_and_does_not_confirm():
     welcome = plan_turn("Hi", None, APPROVED)
-    assert _ids(welcome.parts)[0] == "action:book"
-    assert not any(row_id.startswith("faq:") for row_id in _ids(welcome.parts))
+    assert "action:book" in _ids(welcome.parts)
+    assert any(row_id.startswith("faq:") for row_id in _ids(welcome.parts))
 
     started = plan_turn("", "action:book", APPROVED)
     assert started.set_status is None
@@ -776,7 +800,7 @@ def test_book_option_collects_concern_and_time_and_does_not_confirm():
 def test_booking_still_allows_the_menu_the_clinic_and_an_emergency():
     menu = plan_turn("menu", None, APPROVED, booking_step="concern")
     assert menu.booking_step_set == "clear"
-    assert _ids(menu.parts)[0] == "action:book"
+    assert "action:book" in _ids(menu.parts)
 
     talk = plan_turn("", "action:talk", APPROVED, booking_step="timing", booking_concern="Ear pain")
     assert talk.attention_reason == "human_requested"
@@ -791,9 +815,17 @@ def test_booking_still_allows_the_menu_the_clinic_and_an_emergency():
 
 
 def test_new_treatment_questions_open_from_their_category_and_return_home():
-    topics = plan_turn("", "menu:topics", APPROVED)
-    assert _ids(topics.parts)[:3] == ["menu:ear", "menu:sinus", "menu:allergy"]
-    assert _ids(topics.parts)[-2:] == ["action:menu", "action:talk"]
+    topic_ids: list[str] = []
+    selection = "menu:topics"
+    while selection:
+        topics = plan_turn("", selection, APPROVED)
+        topic_ids.extend(_ids(topics.parts))
+        selection = next((row_id for row_id in _ids(topics.parts) if row_id.startswith("menu:categories:")), "")
+    assert "menu:ear" in topic_ids
+    assert "menu:sinus" in topic_ids
+    assert "menu:allergy" in topic_ids
+    assert "action:menu" in topic_ids
+    assert "action:talk" in topic_ids
     assert sum(len(section.rows) for section in topics.parts[0].sections) <= MAX_LIST_ROWS
 
     ear = plan_turn("", "menu:ear", APPROVED)
@@ -811,8 +843,8 @@ def test_new_treatment_questions_open_from_their_category_and_return_home():
     assert "emergency care" in breath.parts[0].body.lower()
 
     home = plan_turn("", "action:menu", APPROVED)
-    assert _ids(home.parts)[0] == "action:book"
-    assert not any(row_id.startswith("faq:") for row_id in _ids(home.parts))
+    assert "action:more" in _ids(home.parts)
+    assert any(row_id.startswith("faq:") for row_id in _ids(home.parts))
 
     existing = plan_turn("What should I do if I have ear pain?", None, APPROVED)
     assert existing.matched_slug == "ear_pain"

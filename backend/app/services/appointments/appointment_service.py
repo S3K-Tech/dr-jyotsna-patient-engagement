@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.appointment import Appointment
 from app.models.appointment_notification import AppointmentNotification
 from app.models.base import utcnow
-from app.models.enums import AppointmentStatus, AppointmentType, ConsultationStatus
+from app.models.enums import AppointmentStatus, AppointmentType, ClinicLocation, ConsultationStatus
 from app.models.patient import Patient
 from app.services.appointments.calendar import CalendarGateway
 from app.services.appointments.type_catalog import clean_custom_type_name, display_label
@@ -54,8 +54,10 @@ def create_appointment(
     calendar: CalendarGateway | None = None,
     consultation_request_id: str | None = None,
     custom_type_name: str = "",
+    clinic_location: str = ClinicLocation.new_clinic.value,
 ) -> Appointment:
     from app.services.appointments.availability import assert_slot_available, lock_schedule
+    from app.services.appointments.clinic_hours import CLINIC_HOURS_MESSAGE, is_valid_clinic_visit
 
     lock_schedule(db)
     patient = _patient(db, patient_id)
@@ -65,6 +67,9 @@ def create_appointment(
     start = _require_aware(start_time, "start time")
     end = _require_aware(end_time, "end time")
     _check_order(start, end)
+    if not is_valid_clinic_visit(start, end):
+        raise AppointmentError(CLINIC_HOURS_MESSAGE, 400)
+    site = _clinic_location(clinic_location)
     request = _request_ready_to_link(db, consultation_request_id, patient.id)
     assert_slot_available(
         db,
@@ -83,6 +88,7 @@ def create_appointment(
         end_time=end,
         status=visit_status,
         notes=cleaned_notes,
+        clinic_location=site,
         calendar_event_id=None,
     )
     db.add(appointment)
@@ -230,6 +236,9 @@ def update_appointment(
     proposed_notes = appointment.notes
     if "notes" in changes and changes["notes"] is not None:
         proposed_notes = str(changes["notes"]).strip()
+    proposed_location = appointment.clinic_location or ClinicLocation.new_clinic.value
+    if "clinic_location" in changes and changes["clinic_location"] is not None:
+        proposed_location = _clinic_location(_enum_text(changes["clinic_location"]))
 
     previous_status = appointment.status
     previous_start = _as_utc(appointment.start_time)
@@ -242,6 +251,11 @@ def update_appointment(
         end = _require_aware(changes["end_time"], "end time")
     _check_order(start, end)
     times_changed = previous_start != start or previous_end != end
+    if times_changed:
+        from app.services.appointments.clinic_hours import CLINIC_HOURS_MESSAGE, is_valid_clinic_visit
+
+        if not is_valid_clinic_visit(start, end):
+            raise AppointmentError(CLINIC_HOURS_MESSAGE, 400)
     start_moved = previous_start != start
     explicit_status = "status" in changes and changes["status"] is not None
     # Moving the visit is a reschedule. A longer or shorter end time, notes, or
@@ -282,6 +296,7 @@ def update_appointment(
     appointment.custom_type_name = custom_name
     appointment.status = proposed_status
     appointment.notes = proposed_notes
+    appointment.clinic_location = proposed_location
     appointment.start_time = start
     appointment.end_time = end
     appointment.updated_at = utcnow()
@@ -485,6 +500,13 @@ def _status(value: str) -> str:
     allowed = {item.value for item in AppointmentStatus}
     if value not in allowed:
         raise AppointmentError("Choose a valid appointment status.")
+    return value
+
+
+def _clinic_location(value: str) -> str:
+    allowed = {item.value for item in ClinicLocation}
+    if value not in allowed:
+        raise AppointmentError("Choose Old Clinic or New Clinic.")
     return value
 
 

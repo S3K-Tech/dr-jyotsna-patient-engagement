@@ -208,6 +208,11 @@ class AppointmentType(StrEnum):
     other = "other"
 
 
+class ClinicLocation(StrEnum):
+    old_clinic = "old_clinic"
+    new_clinic = "new_clinic"
+
+
 class AppointmentStatus(StrEnum):
     scheduled = "scheduled"
     confirmed = "confirmed"

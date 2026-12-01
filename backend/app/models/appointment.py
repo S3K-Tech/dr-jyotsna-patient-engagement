@@ -21,6 +21,8 @@ class Appointment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(32), default=AppointmentStatus.scheduled.value, index=True)
     notes: Mapped[str] = mapped_column(Text, default="")
+    # Blank on older rows. Readers treat blank as New Clinic without rewriting data.
+    clinic_location: Mapped[str] = mapped_column(String(32), default="", server_default="")
     # Filled when Google Calendar integration is connected. Unused in phase 1.
     calendar_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
 

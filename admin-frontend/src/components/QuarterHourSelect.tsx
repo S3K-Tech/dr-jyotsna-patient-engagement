@@ -1,4 +1,4 @@
-import { formatQuarterLabel, timeOptions } from "../lib/appointmentTime";
+import { formatQuarterLabel, timeOptions, type TimeOptionKind } from "../lib/appointmentTime";
 
 export function QuarterHourSelect({
   id,
@@ -6,14 +6,18 @@ export function QuarterHourSelect({
   value,
   onChange,
   invalid = false,
+  kind = "any",
+  durationMinutes,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
   invalid?: boolean;
+  kind?: TimeOptionKind;
+  durationMinutes?: number;
 }) {
-  const options = timeOptions(value);
+  const options = timeOptions(value, kind, durationMinutes);
   return (
     <div>
       <label className="mb-1 block text-sm text-ink/70" htmlFor={id}>

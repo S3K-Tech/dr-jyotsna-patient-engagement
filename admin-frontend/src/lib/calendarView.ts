@@ -77,7 +77,7 @@ export function weekRangeLabel(start: string, end: string): string {
 export function periodLabel(anchor: string, mode: CalendarMode): string {
   const days = visibleDays(anchor, mode);
   if (mode === "day") return formatClinicDate(clinicIso(anchor, "12:00"));
-  if (mode === "week") return weekRangeLabel(days[0], days[6]);
+  if (mode === "week") return weekRangeLabel(days[0], days[days.length - 1]);
   return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", month: "long", year: "numeric" }).format(
     new Date(clinicIso(`${anchor.slice(0, 7)}-01`, "12:00")),
   );

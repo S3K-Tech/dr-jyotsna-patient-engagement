@@ -7,7 +7,9 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 
 class AppointmentTypeSetting(Base):
-    """Visit length and rest buffers for one appointment type.
+    """Visit length for one appointment type.
+
+    Buffer columns remain stored. Scheduling ignores them; gaps are manual blocks.
 
     Buffers are clinic rest time, not part of the visit the patient attends.
     """

@@ -3,7 +3,7 @@
 These tests do not contact WhatsApp. Template text is rendered locally.
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -132,14 +132,16 @@ def test_existing_irregular_other_visit_is_not_rewritten(client: TestClient, aut
             db,
             patient_id=patient_id,
             appointment_type="ent_consultation",
-            start_time=start,
-            end_time=end,
+            start_time=datetime(2027, 8, 4, 13, 0, tzinfo=IST),
+            end_time=datetime(2027, 8, 4, 13, 30, tzinfo=IST),
             notes="Original",
             status="scheduled",
             actor_id=None,
         )
         appointment.appointment_type = "other"
         appointment.custom_type_name = ""
+        appointment.start_time = start.astimezone(UTC)
+        appointment.end_time = end.astimezone(UTC)
         db.commit()
         appointment_id = appointment.id
     finally:

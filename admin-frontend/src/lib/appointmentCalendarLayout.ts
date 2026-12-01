@@ -3,10 +3,10 @@ import { SLOT_MINUTES, minutesToHm } from "./appointmentTime";
 import { clinicIso, clinicTimeInput } from "./clinicTime";
 import { addDays } from "./calendarView";
 
-/** Tall enough that a 15-minute visit is one readable line and a 30-minute visit is two. */
-export const HOUR_HEIGHT = 112;
+/** Compact enough that clinic hours fit a laptop while a 15-minute visit stays one line. */
+export const HOUR_HEIGHT = 72;
 export const DEFAULT_GRID_START = 8 * 60;
-export const DEFAULT_GRID_END = 22 * 60;
+export const DEFAULT_GRID_END = 21 * 60;
 
 export function clinicMinutes(iso: string): number {
   const [hour, minute] = clinicTimeInput(iso).split(":").map(Number);
@@ -60,6 +60,7 @@ export function eventBox(span: MinuteSpan, gridStart: number): { top: number; he
 export function hourMarks(gridStart: number, gridEnd: number): number[] {
   const hours: number[] = [];
   for (let minute = gridStart; minute < gridEnd; minute += 60) hours.push(minute / 60);
+  if (gridEnd % 60 === 0 && hours[hours.length - 1] !== gridEnd / 60) hours.push(gridEnd / 60);
   return hours;
 }
 

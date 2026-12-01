@@ -13,6 +13,7 @@ from app.models.appointment_reminder import AppointmentReminder
 from app.models.enums import DeliveryStatus, MessageDirection, MessageType, ReminderStatus, TemplateStatus
 from app.models.message import Message
 from app.models.whatsapp import WhatsAppTemplate
+from app.services.appointments.clinic_hours import next_valid_start
 from app.services.appointments.reminder_service import idempotency_key, process_due_reminders, send_reminder
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, SentMessage
 
@@ -89,6 +90,7 @@ def _book(
     *,
     minutes: int = 30,
 ):
+    start = next_valid_start(start, minutes)
     return client.post(
         "/api/appointments",
         headers=headers,
@@ -104,6 +106,28 @@ def _book(
 
 def _status_map(body: dict) -> dict[str, str]:
     return {item["window"]: item["status"] for item in body.get("reminders") or []}
+
+
+def _start_utc(body: dict) -> datetime:
+    return datetime.fromisoformat(body["start_time"].replace("Z", "+00:00"))
+
+
+def _within_hour_start(minutes: int = 30) -> datetime:
+    now = datetime.now(IST)
+    start = next_valid_start(now + timedelta(minutes=5), minutes)
+    if start - now >= timedelta(hours=1):
+        pytest.skip("No clinic slot is available within the next hour.")
+    return start
+
+
+def _inside_24h_start(minutes: int = 30) -> datetime:
+    """Valid start soon enough that the 24-hour reminder is already due."""
+    now = datetime.now(IST)
+    start = next_valid_start(now + timedelta(hours=2), minutes)
+    delta = start - now
+    if delta <= timedelta(hours=1) or delta >= timedelta(hours=24):
+        pytest.skip("No clinic slot is available between 1 and 24 hours from now.")
+    return start
 
 
 def test_create_schedules_24h_and_1h_reminders(client: TestClient, auth_header: dict[str, str]):
@@ -122,7 +146,7 @@ def test_create_schedules_24h_and_1h_reminders(client: TestClient, auth_header: 
     assert reminders["1h"]["scheduled_for"]
     due_24 = datetime.fromisoformat(reminders["24h"]["scheduled_for"].replace("Z", "+00:00"))
     due_1 = datetime.fromisoformat(reminders["1h"]["scheduled_for"].replace("Z", "+00:00"))
-    start_utc = start.astimezone(UTC)
+    start_utc = datetime.fromisoformat(created.json()["start_time"].replace("Z", "+00:00"))
     assert abs((start_utc - due_24) - timedelta(hours=24)) < timedelta(seconds=2)
     assert abs((start_utc - due_1) - timedelta(hours=1)) < timedelta(seconds=2)
 
@@ -140,7 +164,7 @@ def test_short_notice_marks_24h_not_applicable(client: TestClient, auth_header: 
 def test_worker_sends_due_reminder_once(client: TestClient, auth_header: dict[str, str], reminder_meta):
     _seed_template()
     patient_id = _patient(client, auth_header, "Due Reminder", "9000000003")
-    start = datetime.now(IST) + timedelta(hours=23, minutes=30)
+    start = _inside_24h_start()
     created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
     appointment_id = created.json()["id"]
@@ -313,6 +337,7 @@ def test_manual_send_uses_approved_template(
 
 
 def _move(client: TestClient, headers: dict[str, str], appointment_id: str, start: datetime, *, minutes: int = 30):
+    start = next_valid_start(start, minutes)
     return client.patch(
         f"/api/appointments/{appointment_id}",
         headers=headers,
@@ -355,7 +380,7 @@ def test_reschedule_before_send_updates_due_times(client: TestClient, auth_heade
     assert moved.json()["status"] == "rescheduled"
     body = moved.json()
     assert _status_map(body) == {"24h": "Scheduled", "1h": "Scheduled"}
-    new_start_utc = new_start.astimezone(UTC)
+    new_start_utc = _start_utc(body)
     assert abs((new_start_utc - _due(body, "24h")) - timedelta(hours=24)) < timedelta(seconds=2)
     assert abs((new_start_utc - _due(body, "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
     assert {row.window for row in _rows(appointment_id)} == {"24h", "1h"}
@@ -396,7 +421,7 @@ def test_reschedule_after_24h_sent_rearms_only_while_that_window_is_open(
     moved = _move(client, auth_header, appointment_id, later)
     assert moved.status_code == 200, moved.text
     assert _status_map(moved.json()) == {"24h": "Scheduled", "1h": "Scheduled"}
-    later_utc = later.astimezone(UTC)
+    later_utc = _start_utc(moved.json())
     assert abs((later_utc - _due(moved.json(), "24h")) - timedelta(hours=24)) < timedelta(seconds=2)
     assert abs((later_utc - _due(moved.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
     assert _message_count(patient_id) == 1
@@ -412,7 +437,7 @@ def test_reschedule_after_24h_sent_rearms_only_while_that_window_is_open(
     assert pulled.status_code == 200, pulled.text
     assert _status_map(pulled.json())["24h"] == "Not applicable"
     assert _status_map(pulled.json())["1h"] == "Scheduled"
-    assert abs((nearer.astimezone(UTC) - _due(pulled.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+    assert abs((_start_utc(pulled.json()) - _due(pulled.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
     process_due_reminders()
     assert len(reminder_meta) == 2
     assert _message_count(other) == 1
@@ -435,7 +460,7 @@ def test_reschedule_after_1h_sent_does_not_reuse_that_send(
     assert moved.status_code == 200, moved.text
     assert _status_map(moved.json())["1h"] == "Scheduled"
     assert _due(moved.json(), "1h") != old_due
-    assert abs((later.astimezone(UTC) - _due(moved.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+    assert abs((_start_utc(moved.json()) - _due(moved.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
     assert _status_map(moved.json())["24h"] == "Scheduled"
     assert len(_rows(appointment_id)) == 2
     assert _message_count(patient_id) == 1
@@ -471,7 +496,7 @@ def test_repeated_reschedules_do_not_create_duplicate_reminders(
     rows = _rows(appointment_id)
     assert sorted(row.window for row in rows) == ["1h", "24h"]
     detail = client.get(f"/api/appointments/{appointment_id}", headers=auth_header).json()
-    assert abs((current.astimezone(UTC) - _due(detail, "24h")) - timedelta(hours=24)) < timedelta(seconds=2)
+    assert abs((_start_utc(detail) - _due(detail, "24h")) - timedelta(hours=24)) < timedelta(seconds=2)
 
     assert client.post(f"/api/appointments/{appointment_id}/reminders/24h/send", headers=auth_header).status_code == 200
     for extra in (4, 5):
@@ -536,18 +561,18 @@ def test_two_workers_send_a_due_reminder_once(
 
 def test_ist_due_times_match_the_clinic_clock(client: TestClient, auth_header: dict[str, str]):
     patient_id = _patient(client, auth_header, "Clinic Clock", "9000000309")
-    start = datetime(2027, 6, 15, 9, 30, tzinfo=IST)
+    start = datetime(2027, 6, 15, 11, 0, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
-    assert _due(created.json(), "24h") == datetime(2027, 6, 14, 4, 0, tzinfo=UTC)
-    assert _due(created.json(), "1h") == datetime(2027, 6, 15, 3, 0, tzinfo=UTC)
+    assert _due(created.json(), "24h") == datetime(2027, 6, 14, 5, 30, tzinfo=UTC)
+    assert _due(created.json(), "1h") == datetime(2027, 6, 15, 4, 30, tzinfo=UTC)
 
-    midnight = datetime(2027, 6, 16, 0, 30, tzinfo=IST)
+    evening = datetime(2027, 6, 16, 18, 30, tzinfo=IST)
     other = _patient(client, auth_header, "After Midnight", "9000000310")
-    booked = _book(client, auth_header, other, midnight)
+    booked = _book(client, auth_header, other, evening)
     assert booked.status_code == 201, booked.text
-    assert _due(booked.json(), "24h") == datetime(2027, 6, 14, 19, 0, tzinfo=UTC)
-    assert _due(booked.json(), "1h") == datetime(2027, 6, 15, 18, 0, tzinfo=UTC)
+    assert _due(booked.json(), "24h") == datetime(2027, 6, 15, 13, 0, tzinfo=UTC)
+    assert _due(booked.json(), "1h") == datetime(2027, 6, 16, 12, 0, tzinfo=UTC)
 
 
 def test_dry_run_records_a_reminder_without_calling_meta(
@@ -565,7 +590,7 @@ def test_dry_run_records_a_reminder_without_calling_meta(
     _seed_template()
     patient_id = _patient(client, auth_header, "Dry Run", "9000000311")
     # Inside 24 hours the 24-hour row is not applicable until the worker is asked to send it.
-    created = _book(client, auth_header, patient_id, datetime.now(IST) + timedelta(hours=23, minutes=30))
+    created = _book(client, auth_header, patient_id, _inside_24h_start())
     appointment_id = created.json()["id"]
     with SessionLocal() as db:
         row = (
@@ -655,7 +680,7 @@ def test_failed_reminder_send_is_recorded(
 
     monkeypatch.setattr("app.services.whatsapp.meta_whatsapp_service.MetaWhatsAppService.send_template", fail)
     patient_id = _patient(client, auth_header, "Send Failed", "9000000314")
-    created = _book(client, auth_header, patient_id, datetime.now(IST) + timedelta(minutes=40))
+    created = _book(client, auth_header, patient_id, _within_hour_start())
     appointment_id = created.json()["id"]
     assert calls["count"] == 1
     process_due_reminders()
@@ -687,14 +712,14 @@ def test_unsent_2h_row_becomes_the_1h_reminder(client: TestClient, auth_header: 
             .one()
         )
         row.window = "2h"
-        row.scheduled_for = start.astimezone(UTC) - timedelta(hours=2)
+        row.scheduled_for = _start_utc(created.json()) - timedelta(hours=2)
         row.status = ReminderStatus.scheduled.value
         db.commit()
 
     process_due_reminders()
     detail = client.get(f"/api/appointments/{appointment_id}", headers=auth_header).json()
     assert _status_map(detail)["1h"] == "Scheduled"
-    assert abs((start.astimezone(UTC) - _due(detail, "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+    assert abs((_start_utc(detail) - _due(detail, "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
     assert all(row.window != "2h" for row in _rows(appointment_id))
     assert reminder_meta == []
 
@@ -737,7 +762,7 @@ def test_sent_2h_row_is_kept_and_a_new_1h_reminder_is_armed(client: TestClient, 
     stored = {row.window: row.status for row in _rows(appointment_id)}
     assert stored["2h"] == "sent"
     assert stored["1h"] == "scheduled"
-    assert abs((start.astimezone(UTC) - _due(detail.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+    assert abs((_start_utc(detail.json()) - _due(detail.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
 
 
 def _seed_named(name: str, body: str) -> None:
@@ -769,7 +794,7 @@ def test_one_hour_reminder_is_sent_immediately_when_booked_inside_the_hour(
     monkeypatch.setattr(settings, "whatsapp_appointment_reminder_1h_template_name", "appointment_reminder_1h")
     monkeypatch.setattr(settings, "whatsapp_test_recipients", "")
     patient_id = _patient(client, auth_header, "Soon Visit", "9000000317")
-    start = datetime.now(IST) + timedelta(minutes=40)
+    start = _within_hour_start()
     created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
     statuses = _status_map(created.json())
@@ -782,7 +807,7 @@ def test_one_hour_reminder_is_sent_immediately_when_booked_inside_the_hour(
     assert params[1].endswith("PM") or params[1].endswith("AM")
     assert "Hospital" not in params[1]
     due = _due(created.json(), "1h")
-    assert abs((start.astimezone(UTC) - due) - timedelta(hours=1)) < timedelta(seconds=2)
+    assert abs((_start_utc(created.json()) - due) - timedelta(hours=1)) < timedelta(seconds=2)
     process_due_reminders()
     assert len(reminder_meta) == 1
 
@@ -798,11 +823,11 @@ def test_a_normal_one_hour_reminder_stays_scheduled_until_it_is_due(
 ):
     _seed_template()
     patient_id = _patient(client, auth_header, "Later Visit", "9000000318")
-    start = datetime.now(IST) + timedelta(hours=5)
+    start = datetime.now(IST) + timedelta(days=2)
     created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
     assert _status_map(created.json())["1h"] == "Scheduled"
-    assert abs((start.astimezone(UTC) - _due(created.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
+    assert abs((_start_utc(created.json()) - _due(created.json(), "1h")) - timedelta(hours=1)) < timedelta(seconds=2)
     process_due_reminders()
     assert reminder_meta == []
     assert _status_map(client.get(f"/api/appointments/{created.json()['id']}", headers=auth_header).json())["1h"] == "Scheduled"

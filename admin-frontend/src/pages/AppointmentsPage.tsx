@@ -61,7 +61,7 @@ export function AppointmentsPage() {
   const [notice, setNotice] = useState("");
   const [panelError, setPanelError] = useState("");
   const [open, setOpen] = useState(false);
-  const [slot, setSlot] = useState<{ date: string; start: string } | null>(null);
+  const [slot, setSlot] = useState<{ date: string; start: string; location?: string } | null>(null);
   const [blocking, setBlocking] = useState(false);
   const [selected, setSelected] = useState<Appointment | null>(null);
   const [editing, setEditing] = useState(false);
@@ -279,14 +279,14 @@ export function AppointmentsPage() {
           onToday={() => setAnchor(todayClinicDate())}
           onOpenDay={(day) => { setMode("day"); setAnchor(day); }}
           onSelect={(appointment) => { setSelected(appointment); setPanelError(""); void refreshAppointment(appointment.id); }}
-          onSelectTime={can(admin, "appointments.create") ? (day, time) => {
+          onSelectTime={can(admin, "appointments.create") ? (day, time, location) => {
             setNotice("");
             setEditing(false);
             setRequestPatient(undefined);
             setRequestLink(undefined);
             setRequestNotes("");
             setRequestType("");
-            setSlot({ date: day, start: time });
+            setSlot({ date: day, start: time, location });
             setOpen(true);
           } : undefined}
           onRemoveBlock={can(admin, "settings.access") ? removeBlock : undefined}
@@ -374,9 +374,9 @@ export function AppointmentsPage() {
           initialType={editing ? "" : requestType}
           initialDate={editing ? "" : slot?.date || ""}
           initialStart={editing ? "" : slot?.start || ""}
+          initialLocation={editing ? "" : slot?.location || ""}
           typeSettings={settings}
           durationMinutes={duration?.duration_minutes ?? 30}
-          bufferMinutes={duration?.buffer_before_minutes ?? 60}
           consultationRequestId={editing ? undefined : requestLink}
           onClose={() => { setOpen(false); setEditing(false); setSlot(null); }}
           onSaved={(saved) => {

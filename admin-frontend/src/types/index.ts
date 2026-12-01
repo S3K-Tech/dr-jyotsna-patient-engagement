@@ -481,6 +481,8 @@ export type Appointment = {
   end_time: string;
   status: string;
   notes: string;
+  /** Optional; the API does not currently persist clinic site. */
+  clinic_location?: string | null;
   calendar_event_id: string | null;
   created_at: string;
   updated_at: string;

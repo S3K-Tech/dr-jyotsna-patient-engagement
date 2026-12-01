@@ -142,7 +142,9 @@ export function FaqPage() {
       />
       <p className="mb-4 max-w-3xl rounded-xl bg-paper px-4 py-3 text-sm text-ink/80 ring-1 ring-line">
         The WhatsApp assistant only sends answers saved here. Patients see a question only when it is
-        <strong> turned on</strong>, has an <strong>answer</strong>, and is <strong>approved</strong>. Fees, address, hours, contact details, and credentials stay hidden until you write and approve them.
+        <strong> turned on</strong>, has an <strong>answer</strong>, and is <strong>approved</strong>. Approved questions in the
+        <strong> Top questions</strong> category appear as tappable options on the WhatsApp welcome message.
+        <strong> More questions</strong> opens every other approved category. Fees, address, hours, contact details, and credentials stay hidden until you write and approve them.
       </p>
       <FaqTester />
       {error && <p className="mb-4 text-clay">{error}</p>}

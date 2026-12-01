@@ -1,6 +1,10 @@
+import { clinicEndTimes, clinicStartTimes, isValidClinicVisit } from "./clinicSchedule";
+
 /** Visit times the receptionist can choose. Existing off-grid times stay selectable until changed. */
 
 export const SLOT_MINUTES = 15;
+
+export type TimeOptionKind = "any" | "appointment-start" | "appointment-end";
 
 export function isQuarterHour(value: string): boolean {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
@@ -19,8 +23,17 @@ export function quarterHourTimes(): string[] {
 }
 
 /** Include a stored irregular time so opening the form does not move that visit. */
-export function timeOptions(current = ""): string[] {
-  const options = quarterHourTimes();
+export function timeOptions(
+  current = "",
+  kind: TimeOptionKind = "any",
+  durationMinutes = SLOT_MINUTES,
+): string[] {
+  const options =
+    kind === "appointment-start"
+      ? clinicStartTimes(durationMinutes)
+      : kind === "appointment-end"
+        ? clinicEndTimes()
+        : quarterHourTimes();
   if (current && !options.includes(current)) return [...options, current].sort();
   return options;
 }
@@ -55,4 +68,27 @@ export function snapDuration(minutes: number): number {
 export function quarterHourError(value: string, original = ""): string {
   if (!value || isQuarterHour(value) || value === original) return "";
   return "Choose a 15-minute interval.";
+}
+
+export function clinicTimeError(
+  value: string,
+  original = "",
+  kind: TimeOptionKind = "any",
+  durationMinutes = SLOT_MINUTES,
+): string {
+  const interval = quarterHourError(value, original);
+  if (interval) return interval;
+  if (!value || value === original || kind === "any") return "";
+  const allowed = timeOptions("", kind, durationMinutes);
+  if (allowed.includes(value)) return "";
+  return kind === "appointment-start"
+    ? "Choose a clinic appointment start time."
+    : "Choose a clinic appointment end time.";
+}
+
+export function clinicVisitRangeError(start: string, end: string, originalStart = "", originalEnd = ""): string {
+  if (!start || !end) return "";
+  if (start === originalStart && end === originalEnd) return "";
+  if (isValidClinicVisit(start, end)) return "";
+  return "That time is outside clinic appointment hours.";
 }

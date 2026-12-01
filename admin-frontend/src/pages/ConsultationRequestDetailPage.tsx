@@ -217,7 +217,6 @@ export function ConsultationRequestDetailPage() {
       initialType={request.service || "ent_consultation"}
       typeSettings={settings}
       durationMinutes={timing?.duration_minutes ?? 30}
-      bufferMinutes={timing?.buffer_before_minutes ?? 60}
       onClose={() => setBookingOpen(false)}
       onSaved={async () => {
         setBookingOpen(false);

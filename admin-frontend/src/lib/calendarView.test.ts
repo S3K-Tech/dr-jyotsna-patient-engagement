@@ -31,7 +31,7 @@ describe("clinic time", () => {
 describe("calendar navigation", () => {
   const wednesday = "2026-10-28";
 
-  it("defaults a week to Monday through Sunday and moves by a week or a day", () => {
+  it("keeps a full Monday–Sunday week and moves by a week or a day", () => {
     expect(startOfWeek(wednesday)).toBe("2026-10-26");
     expect(visibleDays(wednesday, "week")).toEqual([
       "2026-10-26",

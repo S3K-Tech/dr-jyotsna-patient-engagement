@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Appointment } from "../types";
 import { visitEntries } from "./appointmentCalendarEntries";
-import { HOUR_HEIGHT, entrySpan, eventBox, gridWindow, scrollFocusMinute } from "./appointmentCalendarLayout";
+import { DEFAULT_GRID_END, HOUR_HEIGHT, entrySpan, eventBox, gridWindow, hourMarks, scrollFocusMinute } from "./appointmentCalendarLayout";
 
 const visit: Appointment = {
   id: "appointment-1",
@@ -44,5 +44,11 @@ describe("calendar time alignment", () => {
     expect(early.start).toBe(0);
     expect(scrollFocusMinute(early.start, early.end, null)).toBe(8 * 60);
     expect(scrollFocusMinute(8 * 60, 22 * 60, 15 * 60 + 10)).toBe(14 * 60 + 10);
+  });
+
+  it("keeps a 9 PM closing label so 8:45 PM still sits on the evening grid", () => {
+    expect(DEFAULT_GRID_END).toBe(21 * 60);
+    expect(hourMarks(8 * 60, DEFAULT_GRID_END)).toContain(21);
+    expect(hourMarks(8 * 60, DEFAULT_GRID_END).at(-1)).toBe(21);
   });
 });

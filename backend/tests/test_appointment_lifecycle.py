@@ -146,7 +146,7 @@ def test_booking_notification_is_a_dry_run(
 ):
     _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
     patient_id = _patient(client, auth_header, "Meera Kulkarni", "9100000101")
-    start = datetime(2027, 11, 26, 15, 30, tzinfo=IST)
+    start = datetime(2027, 11, 26, 14, 30, tzinfo=IST)
     with caplog.at_level(logging.INFO, logger="app.services.appointments.lifecycle_service"):
         created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
@@ -168,7 +168,7 @@ def test_booking_notification_is_a_dry_run(
     assert messages[0]["key"] == f"appointment:{body['id']}:lifecycle:booked"
     assert "Meera Kulkarni" in messages[0]["content"]
     assert "26 Nov 2027" in messages[0]["content"]
-    assert "3:30 PM" in messages[0]["content"]
+    assert "2:30 PM" in messages[0]["content"]
     assert "Dr. Jyotsna Jagtap ENT Hospital" in messages[0]["content"]
     assert "Please be on time for your appointment." in messages[0]["content"]
     assert "Arrive 10 minutes early" not in messages[0]["content"]
@@ -193,7 +193,7 @@ def test_confirmation_notification_is_sent_once(
 ):
     _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
     patient_id = _patient(client, auth_header, "Confirm Once", "9100000103")
-    created = _book(client, auth_header, patient_id, datetime(2027, 12, 2, 16, 0, tzinfo=IST))
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 2, 18, 30, tzinfo=IST))
     assert created.status_code == 201, created.text
     appointment_id = created.json()["id"]
 
@@ -222,7 +222,7 @@ def test_confirmation_notification_is_sent_once(
     confirmed_body = next(item["content"] for item in messages if item["key"].endswith(":lifecycle:confirmed"))
     assert "Confirm Once" in confirmed_body
     assert "2 Dec 2027" in confirmed_body
-    assert "4:00 PM" in confirmed_body
+    assert "6:30 PM" in confirmed_body
     assert "Dr. Jyotsna Jagtap ENT Hospital" in confirmed_body
 
 
@@ -231,10 +231,10 @@ def test_reschedule_notification_includes_old_and_new_times(
 ):
     _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
     patient_id = _patient(client, auth_header, "Move Visit", "9100000104")
-    start = datetime(2027, 12, 3, 15, 30, tzinfo=IST)
+    start = datetime(2027, 12, 3, 14, 30, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start)
     appointment_id = created.json()["id"]
-    new_start = datetime(2027, 12, 4, 10, 5, tzinfo=IST)
+    new_start = datetime(2027, 12, 4, 10, 0, tzinfo=IST)
     moved = client.patch(
         f"/api/appointments/{appointment_id}",
         headers=auth_header,
@@ -251,9 +251,9 @@ def test_reschedule_notification_includes_old_and_new_times(
     assert rescheduled["wamid"].startswith("dry-run:")
     assert "Move Visit" in rescheduled["content"]
     assert "3 Dec 2027" in rescheduled["content"]
-    assert "3:30 PM" in rescheduled["content"]
+    assert "2:30 PM" in rescheduled["content"]
     assert "4 Dec 2027" in rescheduled["content"]
-    assert "10:05 AM" in rescheduled["content"]
+    assert "10:00 AM" in rescheduled["content"]
     assert "Dr. Jyotsna Jagtap ENT Hospital" in rescheduled["content"]
 
     notes = client.patch(
@@ -289,7 +289,7 @@ def test_cancellation_notification_is_sent_once(
 ):
     _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
     patient_id = _patient(client, auth_header, "Cancel Visit", "9100000105")
-    start = datetime(2027, 12, 5, 9, 15, tzinfo=IST)
+    start = datetime(2027, 12, 5, 11, 15, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start)
     appointment_id = created.json()["id"]
     cancelled = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
@@ -303,7 +303,7 @@ def test_cancellation_notification_is_sent_once(
     cancelled_body = next(item["content"] for item in messages if item["key"].endswith(":lifecycle:cancelled"))
     assert "Cancel Visit" in cancelled_body
     assert "5 Dec 2027" in cancelled_body
-    assert "9:15 AM" in cancelled_body
+    assert "11:15 AM" in cancelled_body
 
     again = client.post(f"/api/appointments/{appointment_id}/cancel", headers=auth_header)
     assert again.status_code == 409, again.text
@@ -333,7 +333,7 @@ def test_template_is_required_and_unapproved_templates_are_not_sent(
     client: TestClient, auth_header: dict[str, str], lifecycle_settings
 ):
     patient_id = _patient(client, auth_header, "No Template", "9100000107")
-    missing = _book(client, auth_header, patient_id, datetime(2027, 12, 7, 15, 0, tzinfo=IST))
+    missing = _book(client, auth_header, patient_id, datetime(2027, 12, 7, 14, 0, tzinfo=IST))
     assert missing.status_code == 201, missing.text
     notice = missing.json()["notifications"][0]
     assert notice["event"] == "booked"
@@ -345,7 +345,7 @@ def test_template_is_required_and_unapproved_templates_are_not_sent(
 
     _seed_templates("appointment_booked", status=TemplateStatus.pending.value)
     pending_patient = _patient(client, auth_header, "Pending Template", "9100000108")
-    pending = _book(client, auth_header, pending_patient, datetime(2027, 12, 8, 15, 0, tzinfo=IST))
+    pending = _book(client, auth_header, pending_patient, datetime(2027, 12, 8, 14, 0, tzinfo=IST))
     assert pending.status_code == 201, pending.text
     pending_notice = pending.json()["notifications"][0]
     assert pending_notice["status"] == "Failed"
@@ -354,7 +354,7 @@ def test_template_is_required_and_unapproved_templates_are_not_sent(
 
     _seed_templates("appointment_booked", body="Hello {{patient_name}}")
     named_patient = _patient(client, auth_header, "Named Variables", "9100000109")
-    named = _book(client, auth_header, named_patient, datetime(2027, 12, 9, 15, 0, tzinfo=IST))
+    named = _book(client, auth_header, named_patient, datetime(2027, 12, 9, 14, 0, tzinfo=IST))
     assert named.status_code == 201, named.text
     assert named.json()["notifications"][0]["status"] == "Failed"
     assert "named variables" in named.json()["notifications"][0]["error_message"]
@@ -366,7 +366,7 @@ def test_failed_delivery_is_recorded_once_and_the_visit_remains(
 ):
     _seed_templates("appointment_booked", "appointment_confirmed", "appointment_rescheduled", "appointment_cancelled")
     patient_id = _patient(client, auth_header, "Send Failed", "9100000110")
-    created = _book(client, auth_header, patient_id, datetime(2027, 12, 10, 15, 0, tzinfo=IST))
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 10, 14, 0, tzinfo=IST))
     appointment_id = created.json()["id"]
     calls = {"count": 0}
 
@@ -421,7 +421,7 @@ def test_commit_failure_does_not_send(
         raise RuntimeError("commit failed")
 
     monkeypatch.setattr(Session, "commit", boom)
-    start = datetime(2027, 12, 11, 15, 0, tzinfo=IST)
+    start = datetime(2027, 12, 11, 14, 0, tzinfo=IST)
     with pytest.raises(RuntimeError, match="commit failed"):
         client.post(
             "/api/appointments",
@@ -451,7 +451,7 @@ def test_opted_out_patient_is_not_notified(
     _seed_templates("appointment_booked")
     patient_id = _patient(client, auth_header, "Opted Out", "9100000112")
     assert client.post(f"/api/patients/{patient_id}/opt-out", headers=auth_header).status_code == 200
-    created = _book(client, auth_header, patient_id, datetime(2027, 12, 12, 15, 0, tzinfo=IST))
+    created = _book(client, auth_header, patient_id, datetime(2027, 12, 12, 14, 0, tzinfo=IST))
     assert created.status_code == 201, created.text
     notice = created.json()["notifications"][0]
     assert notice["status"] == "Suppressed"
@@ -464,7 +464,7 @@ def test_invalid_booking_does_not_notify(
 ):
     _seed_templates("appointment_booked")
     patient_id = _patient(client, auth_header, "Bad Time", "9100000113")
-    start = datetime(2027, 12, 13, 15, 0, tzinfo=IST)
+    start = datetime(2027, 12, 13, 14, 0, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start, minutes=-15)
     assert created.status_code == 400, created.text
     db = SessionLocal()
@@ -490,7 +490,7 @@ def test_creation_uses_appointment_confirm_when_booked_template_is_not_synced(
 
     monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
     patient_id = _patient(client, auth_header, "Confirm Template", "9100000114")
-    start = datetime(2027, 12, 14, 15, 30, tzinfo=IST)
+    start = datetime(2027, 12, 14, 14, 30, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start, appointment_type="follow_up")
     assert created.status_code == 201, created.text
     notice = created.json()["notifications"][0]
@@ -502,7 +502,7 @@ def test_creation_uses_appointment_confirm_when_booked_template_is_not_synced(
     assert [item["text"] for item in sent[0]["components"][0]["parameters"]] == [
         "Confirm Template",
         "14 Dec 2027",
-        "3:30 PM",
+        "2:30 PM",
         "Dr. Jyotsna Jagtap ENT Hospital",
         "Follow-up",
     ]
@@ -563,7 +563,7 @@ def test_live_confirmation_is_limited_to_the_test_number(
     allowed = _patient(client, auth_header, "Test Patient", "9100000116")
     blocked = _patient(client, auth_header, "Other Patient", "9100000117")
     allowed_visit = _book(client, auth_header, allowed, datetime(2027, 12, 16, 10, 0, tzinfo=IST))
-    blocked_visit = _book(client, auth_header, blocked, datetime(2027, 12, 16, 16, 0, tzinfo=IST))
+    blocked_visit = _book(client, auth_header, blocked, datetime(2027, 12, 16, 18, 30, tzinfo=IST))
     assert allowed_visit.status_code == 201, allowed_visit.text
     assert blocked_visit.status_code == 201, blocked_visit.text
     assert allowed_visit.json()["notifications"][0]["status"] == "Sent"
@@ -639,7 +639,9 @@ def test_booking_inside_the_hour_still_sends_appointment_booked(
 
     monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
     patient_id = _patient(client, auth_header, "Noon Visit", "9100000119")
-    start = datetime.now(IST).replace(second=0, microsecond=0) + timedelta(hours=1)
+    from app.services.appointments.clinic_hours import next_valid_start
+
+    start = next_valid_start(datetime.now(IST) + timedelta(hours=1))
     created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
     assert created.json()["notifications"][0]["event"] == "booked"
@@ -652,7 +654,7 @@ def test_booking_inside_the_hour_still_sends_appointment_booked(
         client,
         auth_header,
         patient_id,
-        start + timedelta(hours=3),
+        next_valid_start(start + timedelta(hours=3)),
         status="cancelled",
     )
     assert cancelled.status_code == 201, cancelled.text
@@ -677,10 +679,10 @@ def test_approved_reschedule_template_uses_the_new_time(
 
     monkeypatch.setattr(MetaWhatsAppService, "send_template", capture)
     patient_id = _patient(client, auth_header, "Move Noon", "9100000120")
-    start = datetime(2027, 12, 20, 0, 55, tzinfo=IST)
+    start = datetime(2027, 12, 20, 11, 0, tzinfo=IST)
     created = _book(client, auth_header, patient_id, start)
     assert created.status_code == 201, created.text
-    new_start = datetime(2027, 12, 20, 12, 55, tzinfo=IST)
+    new_start = datetime(2027, 12, 20, 12, 45, tzinfo=IST)
     moved = client.patch(
         f"/api/appointments/{created.json()['id']}",
         headers=auth_header,
@@ -692,5 +694,5 @@ def test_approved_reschedule_template_uses_the_new_time(
     assert moved.status_code == 200, moved.text
     rescheduled = next(item for item in sent if item["template_name"] == "appointment_rescheduled")
     values = [item["text"] for item in rescheduled["components"][0]["parameters"]]
-    assert values == ["Move Noon", "20 Dec 2027", "12:55 PM"]
+    assert values == ["Move Noon", "20 Dec 2027", "12:45 PM"]
     assert len([item for item in sent if item["template_name"] == "appointment_rescheduled"]) == 1
