@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -17,7 +19,9 @@ from app.core.config import Settings, get_settings
 from app.models.base import utcnow
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.faq_reply_log import FaqReplyLog
+from app.models.appointment import Appointment
 from app.models.enums import (
+    AppointmentStatus,
     AttentionReason,
     ConversationStatus,
     DeliveryStatus,
@@ -45,10 +49,17 @@ from app.services.patients.patient_service import (
 )
 from app.services.whatsapp.meta_whatsapp_service import MetaAPIError, MetaWhatsAppService
 from app.services.whatsapp.phone import normalize_whatsapp_sender
+from app.services.whatsapp.test_recipients import test_recipient_block
 
 logger = logging.getLogger(__name__)
 
 SERVICE_WINDOW = timedelta(hours=24)
+CLINIC_TZ = ZoneInfo("Asia/Kolkata")
+_OPEN_VISITS = (
+    AppointmentStatus.scheduled.value,
+    AppointmentStatus.confirmed.value,
+    AppointmentStatus.rescheduled.value,
+)
 OPT_OUT_TEXT = (
     "You are opted out of WhatsApp messages from Dr. Jyotsna Jagtap's clinic. "
     "Reply START if you want to opt in again."
@@ -214,6 +225,41 @@ class ConversationService:
         blocks = send_eligibility(db, patient).reply_blocks
         if blocks:
             raise ConversationError(blocks[0].message, 409, code=blocks[0].code)
+        limited = test_recipient_block(self.settings, patient.phone_number)
+        if limited:
+            return self._store_outbound(
+                db,
+                patient,
+                conversation,
+                text,
+                None,
+                sender=MessageSender.admin.value,
+                ai_generated=False,
+                idempotency_key=None,
+                actor_id=actor_id,
+                status=DeliveryStatus.skipped.value,
+                error_code="test_recipient",
+                error_message=limited,
+            )
+        if self.settings.reply_dry_run:
+            logger.info(
+                "Staff reply on conversation %s recorded as a dry run. WhatsApp was not contacted.",
+                conversation.id,
+            )
+            return self._store_outbound(
+                db,
+                patient,
+                conversation,
+                text,
+                None,
+                sender=MessageSender.admin.value,
+                ai_generated=False,
+                idempotency_key=None,
+                actor_id=actor_id,
+                status=DeliveryStatus.skipped.value,
+                error_code="dry_run",
+                error_message="Simulated. This message was not sent through WhatsApp.",
+            )
         sent = self._deliver_text(patient.phone_number, text)
         return self._store_outbound(
             db,
@@ -684,15 +730,19 @@ class ConversationService:
         patient: Patient,
         conversation: Conversation,
         text: str,
-        whatsapp_message_id: str,
+        whatsapp_message_id: str | None,
         *,
         sender: str,
         ai_generated: bool,
         idempotency_key: str | None,
         actor_id: str | None,
         message_type: str = MessageType.text.value,
+        status: str = DeliveryStatus.sent.value,
+        error_code: str | None = None,
+        error_message: str | None = None,
     ) -> ConversationMessage:
         now = utcnow()
+        delivered = status == DeliveryStatus.sent.value
         transport = Message(
             patient_id=patient.id,
             conversation_id=conversation.id,
@@ -700,9 +750,11 @@ class ConversationService:
             message_type=message_type,
             whatsapp_message_id=whatsapp_message_id,
             content=text,
-            status=DeliveryStatus.sent.value,
+            status=status,
             idempotency_key=idempotency_key,
-            sent_at=now,
+            error_code=error_code,
+            error_message=error_message,
+            sent_at=now if delivered else None,
         )
         db.add(transport)
         db.flush()
@@ -768,10 +820,17 @@ def list_conversations(
     limit: int,
     offset: int,
     kind: str | None = None,
+    query_text: str | None = None,
 ) -> tuple[list[Conversation], int]:
     query = db.query(Conversation)
     if status:
         query = query.filter(Conversation.status == status)
+    search = (query_text or "").strip()
+    if search:
+        like = f"%{search}%"
+        query = query.join(Patient, Patient.id == Conversation.patient_id).filter(
+            or_(Patient.name.ilike(like), Patient.phone_number.ilike(like))
+        )
     if kind == "faq":
         query = _routine_faq(query)
     elif kind == "attention":
@@ -780,8 +839,10 @@ def list_conversations(
         query = query.filter(Conversation.status == ConversationStatus.pending_human.value)
     elif kind == "resolved":
         query = query.filter(Conversation.status == ConversationStatus.resolved.value)
+    elif kind == "unread":
+        query = query.filter(_unread_clause())
     total = query.count()
-    rows = query.order_by(Conversation.updated_at.desc())
+    rows = query.order_by(Conversation.last_message_at.desc().nullslast(), Conversation.updated_at.desc())
     return rows.offset(offset).limit(limit).all(), total
 
 
@@ -804,6 +865,106 @@ def last_patient_message(db: Session, conversation_id: str) -> ConversationMessa
         .order_by(ConversationMessage.created_at.desc())
         .first()
     )
+
+
+def last_thread_message(db: Session, conversation_id: str) -> ConversationMessage | None:
+    return (
+        db.query(ConversationMessage)
+        .filter(ConversationMessage.conversation_id == conversation_id)
+        .order_by(ConversationMessage.created_at.desc())
+        .first()
+    )
+
+
+def last_thread_messages(db: Session, conversation_ids: list[str]) -> dict[str, ConversationMessage]:
+    if not conversation_ids:
+        return {}
+    latest = (
+        db.query(
+            ConversationMessage.conversation_id.label("conversation_id"),
+            func.max(ConversationMessage.created_at).label("latest"),
+        )
+        .filter(ConversationMessage.conversation_id.in_(conversation_ids))
+        .group_by(ConversationMessage.conversation_id)
+        .subquery()
+    )
+    rows = (
+        db.query(ConversationMessage)
+        .join(
+            latest,
+            (ConversationMessage.conversation_id == latest.c.conversation_id)
+            & (ConversationMessage.created_at == latest.c.latest),
+        )
+        .all()
+    )
+    found: dict[str, ConversationMessage] = {}
+    for row in rows:
+        found.setdefault(row.conversation_id, row)
+    return found
+
+
+def is_unread(conversation: Conversation) -> bool:
+    if conversation.last_inbound_at is None:
+        return False
+    if conversation.staff_last_read_at is None:
+        return True
+    return _aware(conversation.last_inbound_at) > _aware(conversation.staff_last_read_at)
+
+
+def _unread_clause():
+    return Conversation.last_inbound_at.is_not(None) & (
+        Conversation.staff_last_read_at.is_(None)
+        | (Conversation.last_inbound_at > Conversation.staff_last_read_at)
+    )
+
+
+def mark_staff_read(db: Session, conversation: Conversation) -> None:
+    now = utcnow()
+    if conversation.staff_last_read_at is not None and _aware(conversation.staff_last_read_at) >= now:
+        return
+    conversation.staff_last_read_at = now
+    db.commit()
+    db.refresh(conversation)
+
+
+def _aware(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def next_open_appointment(db: Session, patient_id: str) -> Appointment | None:
+    now = utcnow()
+    return (
+        db.query(Appointment)
+        .filter(
+            Appointment.patient_id == patient_id,
+            Appointment.status.in_(_OPEN_VISITS),
+            Appointment.end_time >= now,
+        )
+        .order_by(Appointment.start_time.asc())
+        .first()
+    )
+
+
+def delivery_lookup(db: Session, messages: list[ConversationMessage]) -> dict[str, Message]:
+    ids = [item.message_id for item in messages if item.message_id]
+    if not ids:
+        return {}
+    rows = db.query(Message).filter(Message.id.in_(ids)).all()
+    return {row.id: row for row in rows}
+
+
+def reply_delivery_mode(settings: Settings | None = None) -> str:
+    current = settings or get_settings()
+    return "dry_run" if current.reply_dry_run else "live"
+
+
+def _clinic_day_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
+    current = now.astimezone(CLINIC_TZ) if now else datetime.now(CLINIC_TZ)
+    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=1)
+    return start.astimezone(UTC), end.astimezone(UTC)
 
 
 def conversation_overview(db: Session) -> dict:
@@ -859,6 +1020,92 @@ def conversation_overview(db: Session) -> dict:
         "human_conversations": human_conversations,
         "resolved": resolved,
         "attention_items": items,
+        **_daily_overview(db),
+        "reply_delivery": reply_delivery_mode(),
+    }
+
+
+def _daily_overview(db: Session) -> dict:
+    start, end = _clinic_day_bounds()
+    active_today = (
+        db.query(Conversation)
+        .filter(Conversation.last_message_at.is_not(None), Conversation.last_message_at >= start, Conversation.last_message_at < end)
+        .count()
+    )
+    new_today = (
+        db.query(Conversation)
+        .filter(Conversation.created_at >= start, Conversation.created_at < end)
+        .count()
+    )
+    incoming_today = (
+        db.query(ConversationMessage)
+        .filter(
+            ConversationMessage.sender == MessageSender.patient.value,
+            ConversationMessage.created_at >= start,
+            ConversationMessage.created_at < end,
+        )
+        .count()
+    )
+    latest = (
+        db.query(
+            ConversationMessage.conversation_id.label("conversation_id"),
+            func.max(ConversationMessage.created_at).label("latest"),
+        )
+        .group_by(ConversationMessage.conversation_id)
+        .subquery()
+    )
+    last_from_patient = {
+        conversation_id
+        for (conversation_id,) in db.query(ConversationMessage.conversation_id)
+        .join(
+            latest,
+            (ConversationMessage.conversation_id == latest.c.conversation_id)
+            & (ConversationMessage.created_at == latest.c.latest),
+        )
+        .filter(ConversationMessage.sender == MessageSender.patient.value)
+        .all()
+    }
+    flagged = {conversation_id for (conversation_id,) in db.query(Conversation.id).filter(Conversation.attention_required.is_(True)).all()}
+    awaiting_staff_reply = len(last_from_patient | flagged)
+    resolved_today = (
+        db.query(Conversation)
+        .filter(
+            Conversation.status == ConversationStatus.resolved.value,
+            Conversation.updated_at >= start,
+            Conversation.updated_at < end,
+        )
+        .count()
+    )
+    today_rows = (
+        db.query(Conversation)
+        .filter(Conversation.last_message_at.is_not(None), Conversation.last_message_at >= start, Conversation.last_message_at < end)
+        .order_by(Conversation.last_message_at.desc())
+        .limit(20)
+        .all()
+    )
+    previews = last_thread_messages(db, [row.id for row in today_rows])
+    today_items = []
+    for conversation in today_rows:
+        patient = db.get(Patient, conversation.patient_id)
+        last = previews.get(conversation.id)
+        today_items.append(
+            {
+                "id": conversation.id,
+                "patient_name": patient.name if patient else "",
+                "patient_phone": patient.phone_number if patient else "",
+                "last_message": last.content if last else "",
+                "last_message_at": last.created_at if last else conversation.last_message_at,
+                "attention_required": conversation.attention_required,
+                "unread": is_unread(conversation),
+            }
+        )
+    return {
+        "active_today": active_today,
+        "new_today": new_today,
+        "incoming_today": incoming_today,
+        "awaiting_staff_reply": awaiting_staff_reply,
+        "resolved_today": resolved_today,
+        "today_items": today_items,
     }
 
 

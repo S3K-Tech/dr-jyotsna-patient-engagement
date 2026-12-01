@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { ModalOverlay } from "./ModalOverlay";
 import { QuarterHourSelect } from "./QuarterHourSelect";
 import {
   addClinicMinutes,
@@ -165,10 +166,11 @@ export function AppointmentForm({
     }
   }
 
+  const titleId = "appointment-form-title";
   return (
-    <div className="fixed inset-0 z-10 grid place-items-center bg-ink/40 p-4">
-      <form className="panel max-h-[90vh] w-full max-w-lg space-y-3 overflow-auto p-6" noValidate onSubmit={onSubmit}>
-        <h2 className="font-display text-3xl">{mode === "create" ? "New appointment" : "Edit appointment"}</h2>
+    <ModalOverlay labelledBy={titleId}>
+      <form className="panel relative z-10 max-h-[90vh] w-full max-w-lg space-y-3 overflow-auto p-6" noValidate onSubmit={onSubmit}>
+        <h2 id={titleId} className="font-display text-3xl">{mode === "create" ? "New appointment" : "Edit appointment"}</h2>
         <p className="text-sm text-ink/60">
           Times are India time. This visit holds {bufferMinutes} minutes of rest before and after.
         </p>
@@ -353,7 +355,7 @@ export function AppointmentForm({
           </button>
         </div>
       </form>
-    </div>
+    </ModalOverlay>
   );
 }
 

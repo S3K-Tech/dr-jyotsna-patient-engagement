@@ -135,8 +135,8 @@ export function Layout() {
 
   return (
     <div className="min-h-screen bg-paper text-ink">
-      <div className="grid min-h-screen lg:grid-cols-[260px_1fr]">
-        <aside className="flex flex-col bg-deep text-paper">
+      <div className={`grid min-h-screen lg:grid-cols-[260px_1fr] ${pathname.startsWith("/conversations") ? "lg:h-screen" : ""}`}>
+        <aside className="flex flex-col bg-deep text-paper lg:overflow-y-auto">
           {/* Brand */}
           <div className="border-b border-white/10 px-6 py-7">
             <p className="font-display text-2xl leading-none">Dr. Jyotsna Jagtap</p>
@@ -231,7 +231,7 @@ export function Layout() {
           </div>
         </aside>
 
-        <main className="px-5 py-6 sm:px-8">
+        <main className={pathname.startsWith("/conversations") ? "flex min-h-0 flex-col lg:h-screen lg:overflow-hidden" : "px-5 py-6 sm:px-8"}>
           <Outlet />
         </main>
       </div>

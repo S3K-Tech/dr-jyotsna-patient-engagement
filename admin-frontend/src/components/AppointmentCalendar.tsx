@@ -184,7 +184,7 @@ function TimeGrid({
   const slots = slotMarks(window.start, window.end);
   const height = ((window.end - window.start) / 60) * HOUR_HEIGHT;
   return (
-    <div className="max-h-[42rem] overflow-auto">
+    <div className="isolate max-h-[42rem] overflow-auto">
       <div
         className="grid min-w-[18rem]"
         style={{ gridTemplateColumns: `3.25rem repeat(${days.length}, minmax(7.5rem, 1fr))` }}

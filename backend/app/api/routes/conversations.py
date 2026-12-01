@@ -4,12 +4,14 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_permission
 from app.core.database import get_db
 from app.models.admin_user import AdminUser
-from app.models.conversation import Conversation
+from app.models.conversation import Conversation, ConversationMessage
 from app.models.faq import Faq
 from app.models.faq_reply_log import FaqReplyLog
 from app.models.patient import Patient
 from app.schemas.dto import (
     AttentionItem,
+    ConversationActivityItem,
+    ConversationAppointmentRead,
     ConversationList,
     ConversationMessageRead,
     ConversationOverview,
@@ -22,9 +24,16 @@ from app.services.conversations.conversation_service import (
     ConversationError,
     ConversationService,
     conversation_overview,
+    delivery_lookup,
     get_conversation,
+    is_unread,
     last_patient_message,
+    last_thread_message,
+    last_thread_messages,
     list_conversations,
+    mark_staff_read,
+    next_open_appointment,
+    reply_delivery_mode,
     within_service_window,
 )
 from app.services.patients.patient_service import send_eligibility
@@ -33,11 +42,18 @@ from app.services.whatsapp.meta_whatsapp_service import MetaAPIError
 router = APIRouter()
 
 
-def _read(db: Session, conversation: Conversation, include_messages: bool) -> ConversationRead:
+def _read(
+    db: Session,
+    conversation: Conversation,
+    include_messages: bool,
+    last: ConversationMessage | None = None,
+    preview: ConversationMessage | None = None,
+) -> ConversationRead:
     patient = db.get(Patient, conversation.patient_id)
     messages = []
     if include_messages:
         ordered = sorted(conversation.messages, key=lambda item: item.created_at)
+        transports = delivery_lookup(db, ordered)
         messages = [
             ConversationMessageRead(
                 id=item.id,
@@ -46,13 +62,19 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
                 content=item.content,
                 ai_generated=item.ai_generated,
                 created_at=item.created_at,
+                delivery_status=transports[item.message_id].status if item.message_id and item.message_id in transports else None,
+                delivery_note=transports[item.message_id].error_message if item.message_id and item.message_id in transports else None,
             )
             for item in ordered
         ]
-    last = last_patient_message(db, conversation.id)
+    if last is None:
+        last = last_patient_message(db, conversation.id)
+    if preview is None:
+        preview = last_thread_message(db, conversation.id)
     faq_matches = _faq_matches(db, conversation.id) if include_messages else []
     decision = send_eligibility(db, patient) if patient else None
     reply_block = decision.reply_blocks[0] if decision and decision.reply_blocks else None
+    visit = next_open_appointment(db, conversation.patient_id) if include_messages else None
     return ConversationRead(
         id=conversation.id,
         patient_id=conversation.patient_id,
@@ -69,11 +91,24 @@ def _read(db: Session, conversation: Conversation, include_messages: bool) -> Co
         last_message_at=conversation.last_message_at,
         last_inbound_at=conversation.last_inbound_at,
         last_patient_message=last.content if last else "",
+        last_message=preview.content if preview else "",
+        last_message_sender=preview.sender if preview else None,
+        unread=is_unread(conversation),
         messages=messages,
         faq_matches=faq_matches,
         service_window_open=within_service_window(conversation),
         replies_allowed=bool(decision and decision.replies_allowed),
         reply_block=SendBlockRead(code=reply_block.code, message=reply_block.message) if reply_block else None,
+        next_appointment=ConversationAppointmentRead(
+            id=visit.id,
+            appointment_type=visit.appointment_type,
+            custom_type_name=visit.custom_type_name or "",
+            start_time=visit.start_time,
+            status=visit.status,
+        )
+        if visit
+        else None,
+        reply_delivery=reply_delivery_mode(),
     )
 
 
@@ -109,6 +144,7 @@ def get_overview(
 ) -> ConversationOverview:
     payload = conversation_overview(db)
     payload["attention_items"] = [AttentionItem(**item) for item in payload["attention_items"]]
+    payload["today_items"] = [ConversationActivityItem(**item) for item in payload.get("today_items", [])]
     return ConversationOverview(**payload)
 
 
@@ -116,13 +152,18 @@ def get_overview(
 def get_conversations(
     status: str | None = None,
     kind: str | None = None,
+    q: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: AdminUser = Depends(require_permission("conversations.view")),
 ) -> ConversationList:
-    rows, total = list_conversations(db, status, limit, offset, kind)
-    return ConversationList(items=[_read(db, row, False) for row in rows], total=total)
+    rows, total = list_conversations(db, status, limit, offset, kind, q)
+    previews = last_thread_messages(db, [row.id for row in rows])
+    return ConversationList(
+        items=[_read(db, row, False, preview=previews.get(row.id)) for row in rows],
+        total=total,
+    )
 
 
 @router.get("/{conversation_id}", response_model=ConversationRead)
@@ -134,6 +175,7 @@ def get_one(
     conversation = get_conversation(db, conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation was not found")
+    mark_staff_read(db, conversation)
     return _read(db, conversation, True)
 
 

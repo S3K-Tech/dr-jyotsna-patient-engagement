@@ -587,6 +587,26 @@ class ConversationMessageRead(BaseModel):
     content: str
     ai_generated: bool
     created_at: datetime
+    delivery_status: str | None = None
+    delivery_note: str | None = None
+
+
+class ConversationAppointmentRead(BaseModel):
+    id: str
+    appointment_type: str
+    custom_type_name: str = ""
+    start_time: datetime
+    status: str
+
+
+class ConversationActivityItem(BaseModel):
+    id: str
+    patient_name: str
+    patient_phone: str
+    last_message: str
+    last_message_at: datetime | None
+    attention_required: bool = False
+    unread: bool = False
 
 
 class FaqMatchRead(BaseModel):
@@ -616,11 +636,16 @@ class ConversationRead(BaseModel):
     last_message_at: datetime | None
     last_inbound_at: datetime | None
     last_patient_message: str = ""
+    last_message: str = ""
+    last_message_sender: str | None = None
+    unread: bool = False
     messages: list[ConversationMessageRead] = []
     faq_matches: list[FaqMatchRead] = []
     service_window_open: bool = False
     replies_allowed: bool = False
     reply_block: SendBlockRead | None = None
+    next_appointment: ConversationAppointmentRead | None = None
+    reply_delivery: str = "dry_run"
 
 
 class ConversationList(BaseModel):
@@ -648,6 +673,13 @@ class ConversationOverview(BaseModel):
     human_conversations: int
     resolved: int = 0
     attention_items: list[AttentionItem]
+    active_today: int = 0
+    new_today: int = 0
+    incoming_today: int = 0
+    awaiting_staff_reply: int = 0
+    resolved_today: int = 0
+    today_items: list[ConversationActivityItem] = []
+    reply_delivery: str = "dry_run"
 
 
 class FaqWrite(BaseModel):

@@ -14,7 +14,6 @@ import { CampaignsPage } from "./pages/CampaignsPage";
 import { ContentPage } from "./pages/ContentPage";
 import { FaqPage } from "./pages/FaqPage";
 import { FeedbackPage } from "./pages/FeedbackPage";
-import { ConversationDetailPage } from "./pages/ConversationDetailPage";
 import { ConversationsPage } from "./pages/ConversationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -92,7 +91,7 @@ export default function App() {
         </Route>
         <Route element={<Permit permission="conversations.view" />}>
           <Route path="/conversations" element={<ConversationsPage />} />
-          <Route path="/conversations/:id" element={<ConversationDetailPage />} />
+          <Route path="/conversations/:id" element={<ConversationsPage />} />
         </Route>
         <Route element={<Permit anyOf={["chatbot.configure", "campaigns.create"]} />}>
           <Route path="/content" element={<ContentPage />} />

@@ -5,6 +5,7 @@ import { CancelledLabel, cancelledSurface, cancelledText } from "../components/C
 import { AppointmentPanel } from "../components/AppointmentPanel";
 import { AppointmentStatus } from "../components/AppointmentStatus";
 import { AppointmentForm } from "../components/AppointmentForm";
+import { ModalOverlay } from "../components/ModalOverlay";
 import { LoadingRow, PageHeader } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
@@ -441,9 +442,9 @@ function BlockTimeForm({ onClose, onSaved }: { onClose: () => void; onSaved: () 
   }
 
   return (
-    <div className="fixed inset-0 z-30 grid place-items-center bg-ink/40 p-4">
-      <form className="panel w-full max-w-md space-y-3 p-6" onSubmit={onSubmit}>
-        <h2 className="font-display text-3xl">Block time</h2>
+    <ModalOverlay labelledBy="block-time-title">
+      <form className="panel relative z-10 w-full max-w-md space-y-3 p-6" onSubmit={onSubmit}>
+        <h2 id="block-time-title" className="font-display text-3xl">Block time</h2>
         <label className="block text-sm text-ink/70" htmlFor="block-kind">Type</label>
         <select id="block-kind" value={kind} onChange={(event) => setKind(event.target.value as "unavailable" | "closure")}>
           <option value="unavailable">Unavailable</option>
@@ -464,6 +465,6 @@ function BlockTimeForm({ onClose, onSaved }: { onClose: () => void; onSaved: () 
           <button className="secondary" type="button" onClick={onClose}>Close</button>
         </div>
       </form>
-    </div>
+    </ModalOverlay>
   );
 }

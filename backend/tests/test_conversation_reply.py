@@ -4,12 +4,21 @@ import json
 import time
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.models.conversation import Conversation
+from app.models.message import Message
 from app.models.patient import Patient
 from tests.test_faq_flow import _approve_answered, _payload, _record_sends, _signed
+
+
+@pytest.fixture(autouse=True)
+def live_staff_replies(monkeypatch):
+    monkeypatch.setattr(get_settings(), "whatsapp_reply_delivery", "live")
+    monkeypatch.setattr(get_settings(), "whatsapp_test_recipients", "")
 
 
 def _patient(client: TestClient, headers: dict[str, str], name: str, phone: str) -> dict:
@@ -190,3 +199,60 @@ def test_faq_does_not_keep_replying_after_a_stop(client: TestClient, auth_header
     conversation = _open_conversation(client, auth_header, patient["id"])
     assert conversation["replies_allowed"] is False
     assert all("surgical procedure" not in str(item.get("body") or "") for item in sent)
+
+
+def test_dry_run_staff_reply_is_stored_but_not_sent(client: TestClient, auth_header, monkeypatch):
+    monkeypatch.setattr(get_settings(), "whatsapp_reply_delivery", "dry_run")
+    sent = _record_sends(monkeypatch)
+    patient = _patient(client, auth_header, "Dry Run", "+14155550809")
+    _inbound(client, "14155550809", "wamid.in.dry.809", "Can someone help?")
+    conversation = _open_conversation(client, auth_header, patient["id"])
+    before = len(sent)
+    response = _reply(client, auth_header, conversation["id"], "This is only a simulation.")
+    assert response.status_code == 200, response.text
+    assert len(sent) == before
+    messages = response.json()["messages"]
+    staff = [item for item in messages if item["sender"] == "admin"]
+    assert staff
+    assert staff[-1]["content"] == "This is only a simulation."
+    assert staff[-1]["delivery_status"] == "skipped"
+    assert "not sent" in (staff[-1]["delivery_note"] or "").lower()
+    with SessionLocal() as db:
+        transport = db.query(Message).filter(Message.conversation_id == conversation["id"], Message.direction == "outbound").order_by(Message.created_at.desc()).first()
+        assert transport is not None
+        assert transport.whatsapp_message_id is None
+        assert transport.status == "skipped"
+        assert transport.error_code == "dry_run"
+
+
+def test_test_recipient_allowlist_blocks_an_unauthorized_staff_reply(
+    client: TestClient, auth_header, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "whatsapp_reply_delivery", "live")
+    monkeypatch.setattr(get_settings(), "whatsapp_test_recipients", "+14155550810")
+    sent = _record_sends(monkeypatch)
+    patient = _patient(client, auth_header, "Not On List", "+14155550811")
+    _inbound(client, "14155550811", "wamid.in.block.811", "Hello")
+    conversation = _open_conversation(client, auth_header, patient["id"])
+    before = len(sent)
+    response = _reply(client, auth_header, conversation["id"], "Should not leave the clinic.")
+    assert response.status_code == 200, response.text
+    assert len(sent) == before
+    staff = [item for item in response.json()["messages"] if item["sender"] == "admin"]
+    assert staff[-1]["delivery_status"] == "skipped"
+    assert "test number" in (staff[-1]["delivery_note"] or "").lower()
+
+
+def test_authorized_test_recipient_is_sent_when_live(client: TestClient, auth_header, monkeypatch):
+    monkeypatch.setattr(get_settings(), "whatsapp_reply_delivery", "live")
+    monkeypatch.setattr(get_settings(), "whatsapp_test_recipients", "+14155550812")
+    sent = _record_sends(monkeypatch)
+    patient = _patient(client, auth_header, "On List", "+14155550812")
+    _inbound(client, "14155550812", "wamid.in.allow.812", "Hello")
+    conversation = _open_conversation(client, auth_header, patient["id"])
+    response = _reply(client, auth_header, conversation["id"], "Allowed live reply.")
+    assert response.status_code == 200, response.text
+    assert any(item.get("body") == "Allowed live reply." for item in sent)
+    staff = [item for item in response.json()["messages"] if item["sender"] == "admin"]
+    assert staff[-1]["delivery_status"] == "sent"
+

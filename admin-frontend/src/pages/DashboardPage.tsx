@@ -1,19 +1,28 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { LoadingBlock, PageHeader, StatusBadge, percent, when } from "../components/Layout";
 import { useAuth } from "../hooks/useAuth";
 import { can } from "../lib/access";
+import { DailyOverview } from "./ConversationsPage";
 import { api } from "../services/api";
-import type { Overview } from "../types";
+import type { ConversationOverview, Overview } from "../types";
 
 export function DashboardPage() {
   const { admin } = useAuth();
+  const navigate = useNavigate();
   const [data, setData] = useState<Overview | null>(null);
+  const [inbox, setInbox] = useState<ConversationOverview | null>(null);
   const [error, setError] = useState("");
+  const showInbox = can(admin, "conversations.view");
 
   useEffect(() => {
     api<Overview>("/api/analytics/overview").then(setData).catch((err: Error) => setError(err.message));
   }, []);
+
+  useEffect(() => {
+    if (!showInbox) return;
+    api<ConversationOverview>("/api/conversations/overview").then(setInbox).catch(() => setInbox(null));
+  }, [showInbox]);
 
   const cards = data
     ? [
@@ -44,6 +53,15 @@ export function DashboardPage() {
           </article>
         ))}
       </div>
+      {showInbox && inbox && (
+        <section className="mt-6">
+          <div className="mb-3 flex items-end justify-between">
+            <h2 className="font-display text-2xl">Today’s WhatsApp</h2>
+            <Link className="text-sm underline" to="/conversations">Open conversations</Link>
+          </div>
+          <DailyOverview overview={inbox} loading={false} onOpen={(id) => navigate(`/conversations/${id}`)} />
+        </section>
+      )}
       <section className="panel mt-6 overflow-hidden">
         <h2 className="border-b border-line px-5 py-4 font-display text-2xl">Recent campaigns</h2>
         <table className="w-full text-left text-sm">

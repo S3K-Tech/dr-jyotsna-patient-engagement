@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     # When set, appointment WhatsApp notices go only to these numbers.
     # Comma-separated. Other patients stay booked and the notice is suppressed.
     whatsapp_test_recipients: str = ""
+    # Staff free-form conversation replies. live contacts Meta. Any other value,
+    # including empty, records a dry run and does not send. FAQ chatbot replies
+    # still use MetaWhatsAppService directly and are unchanged by this flag.
+    whatsapp_reply_delivery: str = ""
     # Approved Meta template for a post-visit feedback request.
     # Empty, missing, or unapproved means the request is recorded as failed
     # and WhatsApp is not contacted. This app does not create or submit templates.
@@ -163,6 +167,11 @@ class Settings(BaseSettings):
     @property
     def feedback_dry_run(self) -> bool:
         mode = self.whatsapp_feedback_delivery.strip().lower().replace("-", "_")
+        return mode not in {"live", "send"}
+
+    @property
+    def reply_dry_run(self) -> bool:
+        mode = self.whatsapp_reply_delivery.strip().lower().replace("-", "_")
         return mode not in {"live", "send"}
 
     @property

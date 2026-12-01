@@ -5,6 +5,7 @@ WhatsApp sends are mocked. Opening, reading, and replying must not clear the fla
 
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.models.conversation import Conversation
 from tests.test_conversation_reply import _inbound, _open_conversation, _patient, _reply
@@ -15,6 +16,8 @@ def test_notification_lifecycle_survives_open_and_reply(
     client: TestClient, auth_header, monkeypatch
 ):
     _approve_answered(client, auth_header)
+    monkeypatch.setattr(get_settings(), "whatsapp_reply_delivery", "live")
+    monkeypatch.setattr(get_settings(), "whatsapp_test_recipients", "")
     sent = _record_sends(monkeypatch)
     patient = _patient(client, auth_header, "Needs Person", "+14155553001")
     _inbound(client, "14155553001", "wamid.note.1", "Please talk to a receptionist")

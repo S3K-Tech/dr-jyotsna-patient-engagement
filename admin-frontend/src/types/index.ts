@@ -168,9 +168,14 @@ export type Conversation = {
   last_message_at: string | null;
   last_inbound_at: string | null;
   last_patient_message: string;
+  last_message?: string;
+  last_message_sender?: string | null;
+  unread?: boolean;
   service_window_open?: boolean;
   replies_allowed?: boolean;
   reply_block?: SendBlock | null;
+  next_appointment?: ConversationAppointment | null;
+  reply_delivery?: "live" | "dry_run" | string;
   messages: Array<{
     id: string;
     sender: string;
@@ -178,8 +183,28 @@ export type Conversation = {
     content: string;
     ai_generated: boolean;
     created_at: string;
+    delivery_status?: string | null;
+    delivery_note?: string | null;
   }>;
   faq_matches?: FaqMatch[];
+};
+
+export type ConversationAppointment = {
+  id: string;
+  appointment_type: string;
+  custom_type_name: string;
+  start_time: string;
+  status: string;
+};
+
+export type ConversationActivity = {
+  id: string;
+  patient_name: string;
+  patient_phone: string;
+  last_message: string;
+  last_message_at: string | null;
+  attention_required: boolean;
+  unread: boolean;
 };
 
 export type FaqMatch = {
@@ -211,6 +236,13 @@ export type ConversationOverview = {
   human_conversations: number;
   resolved: number;
   attention_items: AttentionItem[];
+  active_today?: number;
+  new_today?: number;
+  incoming_today?: number;
+  awaiting_staff_reply?: number;
+  resolved_today?: number;
+  today_items?: ConversationActivity[];
+  reply_delivery?: string;
 };
 
 export type FaqItem = {
