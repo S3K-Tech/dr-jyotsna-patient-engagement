@@ -12,6 +12,21 @@ export const TONE_CLASS: Record<AppointmentTone, string> = {
   other: "border-[#e3d9cb] bg-[#f6f1e8] text-ink",
 };
 
+/** Left rail on a visit card. Kept separate from the pastel border so completed dashes stay intact. */
+export const ACCENT_BAR: Record<AppointmentTone, string> = {
+  consultation: "bg-[#9a9184]",
+  rhinoplasty: "bg-[#e09aaf]",
+  surgery: "bg-[#7eb4dc]",
+  followUp: "bg-[#7dcaa6]",
+  diagnostic: "bg-[#b9a4dc]",
+  other: "bg-[#c9b59a]",
+};
+
+export function visitAccent(type: string, cancelled: boolean): string {
+  if (cancelled) return "bg-[#c8c2b8]";
+  return ACCENT_BAR[appointmentTone(type)];
+}
+
 export const SWATCH_CLASS: Record<AppointmentTone, string> = {
   consultation: "border-[#e6e1d8] bg-[#fbfaf7]",
   rhinoplasty: "border-[#f3c9d6] bg-[#fdeef3]",

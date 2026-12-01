@@ -55,7 +55,7 @@ describe("calendar navigation", () => {
     const range = visibleRange(wednesday, "week");
     expect(range.start).toBe("2026-10-25T18:30:00.000Z");
     expect(range.end).toBe("2026-11-01T18:30:00.000Z");
-    expect(periodLabel(wednesday, "week")).toContain("2026");
+    expect(periodLabel(wednesday, "week")).toBe("Oct 26 – Nov 1, 2026");
     expect(visibleDays(wednesday, "month")).toHaveLength(42);
   });
 });

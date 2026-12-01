@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Appointment } from "../types";
 import { visitEntries } from "./appointmentCalendarEntries";
-import { HOUR_HEIGHT, entrySpan, eventBox, gridWindow } from "./appointmentCalendarLayout";
+import { HOUR_HEIGHT, entrySpan, eventBox, gridWindow, scrollFocusMinute } from "./appointmentCalendarLayout";
 
 const visit: Appointment = {
   id: "appointment-1",
@@ -37,5 +37,12 @@ describe("calendar time alignment", () => {
     };
     const span = entrySpan(visitEntries([irregular], true)[0]);
     expect(span).toEqual({ start: 10 * 60 + 3, end: 10 * 60 + 40 });
+  });
+
+  it("lands on clinic hours without dropping an early visit from the grid", () => {
+    const early = gridWindow([{ start: 30, end: 90 }]);
+    expect(early.start).toBe(0);
+    expect(scrollFocusMinute(early.start, early.end, null)).toBe(8 * 60);
+    expect(scrollFocusMinute(8 * 60, 22 * 60, 15 * 60 + 10)).toBe(14 * 60 + 10);
   });
 });

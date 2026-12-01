@@ -26,6 +26,19 @@ export function entrySpan(entry: VisitEntry): MinuteSpan {
   return { start, end: end > start ? end : start + SLOT_MINUTES };
 }
 
+/**
+ * Minute the time grid should open on. Appointments outside the default
+ * window stay in the grid; this only chooses the initial scroll position.
+ * There is no configurable clinic timetable, so 8:00 is the landing hour.
+ * When the current time is on screen, land about an hour before it.
+ */
+export function scrollFocusMinute(gridStart: number, gridEnd: number, nowMinute: number | null): number {
+  const latest = Math.max(gridStart, gridEnd - 60);
+  const open = Math.min(Math.max(gridStart, DEFAULT_GRID_START), latest);
+  if (nowMinute == null || nowMinute < gridStart || nowMinute >= gridEnd) return open;
+  return Math.min(Math.max(gridStart, Math.max(open, nowMinute - 60)), latest);
+}
+
 export function gridWindow(spans: MinuteSpan[]): { start: number; end: number } {
   let start = DEFAULT_GRID_START;
   let end = DEFAULT_GRID_END;

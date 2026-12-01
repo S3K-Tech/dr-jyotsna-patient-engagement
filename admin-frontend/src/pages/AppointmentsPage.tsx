@@ -277,6 +277,7 @@ export function AppointmentsPage() {
           onMode={setMode}
           onAnchor={(direction) => setAnchor((current) => shiftAnchor(current, mode, direction))}
           onToday={() => setAnchor(todayClinicDate())}
+          onOpenDay={(day) => { setMode("day"); setAnchor(day); }}
           onSelect={(appointment) => { setSelected(appointment); setPanelError(""); void refreshAppointment(appointment.id); }}
           onSelectTime={can(admin, "appointments.create") ? (day, time) => {
             setNotice("");

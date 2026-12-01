@@ -1,7 +1,9 @@
+import { useEffect, useRef } from "react";
 import { entriesOnDay, visitEntries, type VisitEntry } from "../lib/appointmentCalendarEntries";
 import {
   CALENDAR_LEGEND,
   SWATCH_CLASS,
+  visitAccent,
   visitSurface,
 } from "../lib/appointmentAppearance";
 import {
@@ -12,10 +14,18 @@ import {
   gridWindow,
   hourMarks,
   placeEntries,
+  scrollFocusMinute,
   slotMarks,
 } from "../lib/appointmentCalendarLayout";
-import { blockCoversDay, periodLabel, type CalendarMode, visibleDays } from "../lib/calendarView";
-import { formatClinicDay } from "../lib/clinicTime";
+import {
+  blockCoversDay,
+  clinicWeekday,
+  dayHeading,
+  periodLabel,
+  type CalendarMode,
+  visibleDays,
+} from "../lib/calendarView";
+import { clinicTimeInput, formatClinicDay, todayClinicDate } from "../lib/clinicTime";
 import { hourAxisLabel, formatQuarterLabel } from "../lib/appointmentTime";
 import { appointmentTypeLabel, formatVisitTime, type Appointment, type ScheduleBlock } from "../types";
 import { CancelledLabel, cancelledText } from "./CancelledAppointment";
@@ -25,6 +35,12 @@ const MODES: Array<[CalendarMode, string]> = [
   ["week", "Week"],
   ["month", "Month"],
 ];
+
+const STEP: Record<CalendarMode, string> = {
+  day: "day",
+  week: "week",
+  month: "month",
+};
 
 export function AppointmentCalendar({
   mode,
@@ -37,6 +53,7 @@ export function AppointmentCalendar({
   onSelect,
   onRemoveBlock,
   onSelectTime,
+  onOpenDay,
   hideCancelled = false,
 }: {
   mode: CalendarMode;
@@ -49,33 +66,38 @@ export function AppointmentCalendar({
   onSelect: (appointment: Appointment) => void;
   onRemoveBlock?: (block: ScheduleBlock) => void;
   onSelectTime?: (day: string, time: string) => void;
+  onOpenDay?: (day: string) => void;
   hideCancelled?: boolean;
 }) {
   const days = visibleDays(anchor, mode);
   const month = anchor.slice(0, 7);
   const entries = visitEntries(appointments, !hideCancelled);
+  const step = STEP[mode];
+  const today = todayClinicDate();
   return (
-    <section className="panel p-4" aria-label="Appointment calendar">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="secondary" onClick={() => onAnchor(-1)} aria-label="Previous">
-            Previous
-          </button>
-          <button type="button" className="secondary" onClick={onToday}>
-            Today
-          </button>
-          <button type="button" className="secondary" onClick={() => onAnchor(1)} aria-label="Next">
-            Next
-          </button>
-          <h2 className="px-1 text-sm font-medium">{periodLabel(anchor, mode)}</h2>
+    <section className="panel p-3 sm:p-4" aria-label="Appointment calendar">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-full border border-line bg-paper/60 p-0.5">
+            <button type="button" className="rounded-full px-3 py-1.5 text-sm text-ink hover:bg-white" onClick={() => onAnchor(-1)} aria-label={`Previous ${step}`}>
+              Previous {step}
+            </button>
+            <button type="button" className="rounded-full px-3 py-1.5 text-sm font-medium text-tide hover:bg-white" onClick={onToday}>
+              Today
+            </button>
+            <button type="button" className="rounded-full px-3 py-1.5 text-sm text-ink hover:bg-white" onClick={() => onAnchor(1)} aria-label={`Next ${step}`}>
+              Next {step}
+            </button>
+          </div>
+          <h2 className="min-w-0 px-1 text-base font-medium tracking-tight text-ink">{periodLabel(anchor, mode)}</h2>
         </div>
-        <div className="flex gap-2">
+        <div className="inline-flex rounded-full border border-line bg-paper/60 p-0.5" role="group" aria-label="Calendar view">
           {MODES.map(([value, label]) => (
             <button
               key={value}
               type="button"
               aria-pressed={mode === value}
-              className={mode === value ? "primary" : "secondary"}
+              className={`rounded-full px-3 py-1.5 text-sm ${mode === value ? "bg-white font-medium text-deep shadow-sm" : "text-ink/70 hover:text-ink"}`}
               onClick={() => onMode(value)}
             >
               {label}
@@ -88,15 +110,24 @@ export function AppointmentCalendar({
       {mode === "month" ? (
         <div className="grid grid-cols-7 gap-1 text-xs">
           {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
-            <div key={label} className="px-1 py-1 text-ink/50">{label}</div>
+            <div key={label} className="px-1 py-1 text-[11px] font-medium uppercase tracking-wide text-ink/45">{label}</div>
           ))}
           {days.map((day) => {
             const inMonth = day.startsWith(month);
             const visits = entriesOnDay(entries, day);
             const closed = blocks.filter((block) => blockCoversDay(block, day));
+            const isToday = day === today;
+            const weekend = clinicWeekday(day) === 0 || clinicWeekday(day) === 6;
             return (
-              <div key={day} className={`min-h-24 rounded-lg border border-line p-1 ${inMonth ? "bg-white" : "bg-paper text-ink/40"}`}>
-                <div className="mb-1 font-medium">{Number(day.slice(8))}</div>
+              <div key={day} className={`min-h-24 rounded-xl border border-line/80 p-1 ${inMonth ? (weekend ? "bg-paper/50" : "bg-white") : "bg-paper/80 text-ink/40"}`}>
+                <button
+                  type="button"
+                  className={`mb-1 inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-xs font-medium ${isToday ? "bg-tide text-white" : "text-ink hover:bg-paper"}`}
+                  aria-label={`Open ${formatClinicDay(day)}`}
+                  onClick={() => onOpenDay?.(day)}
+                >
+                  {Number(day.slice(8))}
+                </button>
                 {closed.slice(0, 1).map((block) => (
                   <p key={block.id} className="truncate text-clay">{block.kind === "closure" ? "Closed" : "Unavailable"}</p>
                 ))}
@@ -107,10 +138,11 @@ export function AppointmentCalendar({
                     key={visit.key}
                     type="button"
                     data-tone={visit.cancelled ? "cancelled" : undefined}
-                    className={`mb-0.5 block w-full rounded border px-1 py-0.5 text-left ${visitSurface(visit.appointment.appointment_type, visit.appointment.status, visit.cancelled)}`}
+                    className={`relative mb-0.5 block w-full overflow-hidden rounded-md border px-1.5 py-0.5 pl-2 text-left ${visitSurface(visit.appointment.appointment_type, visit.appointment.status, visit.cancelled)}`}
                     aria-label={visitLabel(visit)}
                     onClick={() => onSelect(visit.appointment)}
                   >
+                    <span className={`absolute bottom-1 left-0.5 top-1 w-0.5 rounded-full ${visitAccent(visit.appointment.appointment_type, visit.cancelled)}`} aria-hidden />
                     {visit.cancelled ? (
                       <>
                         <span className={`block truncate ${cancelledText}`}>
@@ -141,9 +173,11 @@ export function AppointmentCalendar({
           days={days}
           entries={entries}
           blocks={blocks}
+          today={today}
           onSelect={onSelect}
           onRemoveBlock={onRemoveBlock}
           onSelectTime={onSelectTime}
+          onOpenDay={onOpenDay}
         />
       )}
     </section>
@@ -167,54 +201,77 @@ function TimeGrid({
   days,
   entries,
   blocks,
+  today,
   onSelect,
   onRemoveBlock,
   onSelectTime,
+  onOpenDay,
 }: {
   days: string[];
   entries: VisitEntry[];
   blocks: ScheduleBlock[];
+  today: string;
   onSelect: (appointment: Appointment) => void;
   onRemoveBlock?: (block: ScheduleBlock) => void;
   onSelectTime?: (day: string, time: string) => void;
+  onOpenDay?: (day: string) => void;
 }) {
+  const scroller = useRef<HTMLDivElement>(null);
   const visible = days.flatMap((day) => entriesOnDay(entries, day));
   const window = gridWindow(visible.map(entrySpan));
   const hours = hourMarks(window.start, window.end);
   const slots = slotMarks(window.start, window.end);
   const height = ((window.end - window.start) / 60) * HOUR_HEIGHT;
+  const dayKey = days.join(",");
+  const spansMonths = new Set(days.map((day) => day.slice(0, 7))).size > 1;
+  const nowMinute = days.includes(today) ? clinicNowMinutes() : null;
+  const showNow = nowMinute != null && nowMinute >= window.start && nowMinute < window.end;
+  const nowTop = showNow ? ((nowMinute - window.start) / 60) * HOUR_HEIGHT : 0;
+
+  useEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    const minute = scrollFocusMinute(window.start, window.end, dayKey.includes(today) ? clinicNowMinutes() : null);
+    node.scrollTop = ((minute - window.start) / 60) * HOUR_HEIGHT;
+  }, [dayKey, today, window.start, window.end]);
+
   return (
-    <div className="isolate max-h-[42rem] overflow-auto">
+    <div ref={scroller} className="isolate max-h-[42rem] overflow-auto rounded-xl border border-line/80 bg-white">
       <div
-        className="grid min-w-[18rem]"
-        style={{ gridTemplateColumns: `3.25rem repeat(${days.length}, minmax(7.5rem, 1fr))` }}
+        className="grid min-w-[40rem]"
+        style={{ gridTemplateColumns: `4.25rem repeat(${days.length}, minmax(8.5rem, 1fr))` }}
       >
-        <div className="sticky top-0 z-20 bg-white" />
+        <div className="sticky left-0 top-0 z-30 border-b border-line bg-white" />
         {days.map((day) => (
-          <h3 key={day} className="sticky top-0 z-20 border-b border-line bg-white px-1 py-2 text-xs font-medium text-ink/70">
-            {formatClinicDay(day)}
-          </h3>
+          <DayHeader key={day} day={day} today={today} showMonth={spansMonths || days.length === 1} onOpenDay={onOpenDay} />
         ))}
         <div className="sticky left-0 z-10 border-r border-line bg-white" style={{ height }}>
           {hours.map((hour) => (
             <div
               key={hour}
-              className="absolute right-1 text-[11px] font-medium text-ink/70"
-              style={{ top: ((hour * 60 - window.start) / 60) * HOUR_HEIGHT + 2 }}
+              className="absolute right-2 -translate-y-1/2 text-[11px] font-medium tabular-nums text-ink/55"
+              style={{ top: ((hour * 60 - window.start) / 60) * HOUR_HEIGHT }}
             >
               {hourAxisLabel(hour)}
             </div>
           ))}
+          {showNow && (
+            <div className="absolute right-1 z-20 -translate-y-1/2 rounded-full bg-tide px-1.5 py-px text-[10px] font-medium tabular-nums text-white" style={{ top: nowTop }}>
+              {formatNow(nowMinute)}
+            </div>
+          )}
         </div>
         {days.map((day) => {
           const visits = placeEntries(entriesOnDay(entries, day));
           const closed = blocks.filter((block) => blockCoversDay(block, day));
+          const weekend = clinicWeekday(day) === 0 || clinicWeekday(day) === 6;
+          const isToday = day === today;
           return (
-            <div key={day} className="relative border-l border-line" style={{ height }}>
+            <div key={day} className={`relative border-l border-line/80 ${isToday ? "bg-tide/[0.04]" : weekend ? "bg-paper/40" : "bg-white"}`} style={{ height }}>
               {slots.map((time, index) => (
                 <div
                   key={time}
-                  className={`pointer-events-none absolute inset-x-0 border-t ${index % 4 === 0 ? "border-ink/15" : "border-ink/[0.06]"}`}
+                  className={`pointer-events-none absolute inset-x-0 border-t ${index % 4 === 0 ? "border-ink/20" : "border-ink/[0.06]"}`}
                   style={{ top: (index * HOUR_HEIGHT) / 4 }}
                 />
               ))}
@@ -223,19 +280,24 @@ function TimeGrid({
                   <button
                     key={time}
                     type="button"
-                    className="absolute inset-x-0 z-[1] hover:bg-ink/[0.03]"
+                    className="absolute inset-x-0 z-[1] hover:bg-tide/[0.04]"
                     style={{ top: (index * HOUR_HEIGHT) / 4, height: HOUR_HEIGHT / 4 }}
                     aria-label={`${formatQuarterLabel(time)} ${formatClinicDay(day)}`}
                     onClick={() => onSelectTime(day, time)}
                   />
                 ))}
+              {showNow && (
+                <div className="pointer-events-none absolute inset-x-0 z-[4] border-t-2 border-tide" style={{ top: nowTop }}>
+                  {isToday && <span className="absolute -left-1 -top-[5px] h-2.5 w-2.5 rounded-full bg-tide" />}
+                </div>
+              )}
               {closed.map((block) => {
                 const box = blockBox(day, block, window.start, window.end);
                 if (!box) return null;
                 return (
                   <div
                     key={block.id}
-                    className="absolute inset-x-1 z-[2] overflow-hidden rounded-md bg-paper/90 px-1 py-1 text-xs text-ink/70"
+                    className="absolute inset-x-1 z-[2] overflow-hidden rounded-lg border border-dashed border-clay/30 bg-paper/90 px-1.5 py-1 text-xs text-ink/70"
                     style={{ top: box.top, height: box.height }}
                   >
                     <p className="font-medium">{block.kind === "closure" ? "Closed" : "Unavailable"}</p>
@@ -249,54 +311,16 @@ function TimeGrid({
                   </div>
                 );
               })}
-              {visits.map(({ entry, column, columnCount, span }) => {
-                const box = eventBox(span, window.start);
-                const label = appointmentTypeLabel(entry.appointment.appointment_type, entry.appointment.custom_type_name);
-                const when = entry.formerSlot
-                  ? formatVisitTime(entry.startTime)
-                  : `${formatVisitTime(entry.startTime)}–${formatVisitTime(entry.appointment.end_time)}`;
-                const compact = box.height < 44;
-                return (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    data-tone={entry.cancelled ? "cancelled" : undefined}
-                    aria-label={visitLabel(entry)}
-                    className={`absolute z-[3] overflow-hidden rounded-md border text-left text-xs leading-tight ${compact ? "px-1 py-0.5" : "px-1.5 py-1"} ${visitSurface(entry.appointment.appointment_type, entry.appointment.status, entry.cancelled)}`}
-                    style={{
-                      top: box.top,
-                      height: box.height,
-                      left: `calc(${(column / columnCount) * 100}% + 2px)`,
-                      width: `calc(${100 / columnCount}% - 4px)`,
-                    }}
-                    onClick={() => onSelect(entry.appointment)}
-                  >
-                    {compact ? (
-                      <span className={`block truncate font-medium ${entry.cancelled ? cancelledText : ""}`}>
-                        {entry.formerSlot ? "Former time · " : entry.cancelled ? "Cancelled · " : ""}{entry.appointment.patient_name} · {when} · {label}
-                      </span>
-                    ) : (
-                      <>
-                        {entry.formerSlot ? (
-                          <span className="block text-[9px] font-semibold uppercase tracking-wider text-ink/50">Former time</span>
-                        ) : entry.cancelled ? (
-                          <CancelledLabel compact />
-                        ) : null}
-                        <span className={`block truncate font-medium ${entry.cancelled ? cancelledText : ""}`}>{entry.appointment.patient_name}</span>
-                        <span className={`block truncate ${entry.cancelled ? cancelledText : "text-ink/70"}`}>
-                          {box.height >= 80 ? when : `${when} · ${label}`}
-                        </span>
-                        {box.height >= 80 && (
-                          <span className={`block truncate ${entry.cancelled ? cancelledText : "text-ink/60"}`}>{label}</span>
-                        )}
-                        {box.height >= 80 && !entry.cancelled && (
-                          <span className="block capitalize text-ink/60">{entry.appointment.status.replace("_", " ")}</span>
-                        )}
-                      </>
-                    )}
-                  </button>
-                );
-              })}
+              {visits.map(({ entry, column, columnCount, span }) => (
+                <VisitCard
+                  key={entry.key}
+                  entry={entry}
+                  box={eventBox(span, window.start)}
+                  column={column}
+                  columnCount={columnCount}
+                  onSelect={onSelect}
+                />
+              ))}
               {visits.length === 0 && closed.length === 0 && <p className="sr-only">No visits</p>}
             </div>
           );
@@ -304,6 +328,116 @@ function TimeGrid({
       </div>
     </div>
   );
+}
+
+function DayHeader({
+  day,
+  today,
+  showMonth,
+  onOpenDay,
+}: {
+  day: string;
+  today: string;
+  showMonth: boolean;
+  onOpenDay?: (day: string) => void;
+}) {
+  const heading = dayHeading(day);
+  const isToday = day === today;
+  const weekend = clinicWeekday(day) === 0 || clinicWeekday(day) === 6;
+  return (
+    <h3 className={`sticky top-0 z-20 border-b border-line ${isToday ? "bg-[#f4faf9]" : weekend ? "bg-paper/70" : "bg-white"}`}>
+      <button
+        type="button"
+        className="flex w-full flex-col items-center gap-0.5 px-1 py-2 hover:bg-ink/[0.03]"
+        aria-label={`Open ${formatClinicDay(day)}`}
+        onClick={() => onOpenDay?.(day)}
+      >
+        <span className={`text-[11px] font-medium tracking-[0.14em] ${isToday ? "text-tide" : "text-ink/45"}`}>{heading.weekday}</span>
+        <span className={`flex h-8 w-8 items-center justify-center rounded-full text-base font-medium tabular-nums ${isToday ? "bg-tide text-white" : "text-ink"}`}>
+          {heading.day}
+        </span>
+        {showMonth && <span className={`text-[10px] ${isToday ? "text-tide" : "text-ink/45"}`}>{heading.month}</span>}
+      </button>
+    </h3>
+  );
+}
+
+function VisitCard({
+  entry,
+  box,
+  column,
+  columnCount,
+  onSelect,
+}: {
+  entry: VisitEntry;
+  box: { top: number; height: number };
+  column: number;
+  columnCount: number;
+  onSelect: (appointment: Appointment) => void;
+}) {
+  const label = appointmentTypeLabel(entry.appointment.appointment_type, entry.appointment.custom_type_name);
+  const when = entry.formerSlot
+    ? formatVisitTime(entry.startTime)
+    : `${formatVisitTime(entry.startTime)}–${formatVisitTime(entry.appointment.end_time)}`;
+  const tiny = box.height < 40;
+  const roomy = box.height >= 72;
+  return (
+    <button
+      type="button"
+      data-tone={entry.cancelled ? "cancelled" : undefined}
+      aria-label={visitLabel(entry)}
+      className={`absolute z-[3] overflow-hidden rounded-lg border text-left shadow-[0_1px_0_rgba(23,32,51,0.04)] ${tiny ? "px-1 py-px" : "px-1.5 py-1"} ${visitSurface(entry.appointment.appointment_type, entry.appointment.status, entry.cancelled)}`}
+      style={{
+        top: box.top + 1,
+        height: Math.max(box.height - 2, 18),
+        left: `calc(${(column / columnCount) * 100}% + 3px)`,
+        width: `calc(${100 / columnCount}% - 6px)`,
+      }}
+      onClick={() => onSelect(entry.appointment)}
+    >
+      <span className={`absolute bottom-1 left-0.5 top-1 w-1 rounded-full ${visitAccent(entry.appointment.appointment_type, entry.cancelled)}`} aria-hidden />
+      <span className="block pl-2">
+        {tiny ? (
+          <span className={`block truncate text-[11px] leading-tight ${entry.cancelled ? cancelledText : ""}`}>
+            <span className="font-medium tabular-nums">{formatVisitTime(entry.startTime)}</span>{" "}
+            <span className="font-medium">{entry.appointment.patient_name}</span>
+          </span>
+        ) : (
+          <>
+            {entry.formerSlot ? (
+              <span className="block text-[9px] font-semibold uppercase tracking-wider text-ink/50">Former time</span>
+            ) : entry.cancelled ? (
+              <CancelledLabel compact />
+            ) : null}
+            <span className={`block text-[11px] font-medium tabular-nums leading-tight ${entry.cancelled ? cancelledText : "text-ink/70"}`}>{when}</span>
+            <span className={`block text-[13px] font-semibold leading-tight ${roomy ? "line-clamp-2" : "truncate"} ${entry.cancelled ? cancelledText : "text-ink"}`}>
+              {entry.appointment.patient_name}
+            </span>
+            {box.height >= 52 && (
+              <span className={`block truncate text-[11px] leading-tight ${entry.cancelled ? cancelledText : "text-ink/75"}`}>{label}</span>
+            )}
+            {roomy && !entry.cancelled && (
+              <span className="block capitalize text-[11px] text-ink/55">{entry.appointment.status.replace("_", " ")}</span>
+            )}
+          </>
+        )}
+      </span>
+    </button>
+  );
+}
+
+function clinicNowMinutes(now = new Date()): number {
+  const [hour, minute] = clinicTimeInput(now.toISOString()).split(":").map(Number);
+  if (Number.isNaN(hour) || Number.isNaN(minute)) return 0;
+  return hour * 60 + minute;
+}
+
+function formatNow(minutes: number): string {
+  const hour = Math.floor(minutes / 60);
+  const minute = minutes % 60;
+  const suffix = hour < 12 ? "AM" : "PM";
+  const hour12 = hour % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${suffix}`;
 }
 
 function visitLabel(visit: VisitEntry) {

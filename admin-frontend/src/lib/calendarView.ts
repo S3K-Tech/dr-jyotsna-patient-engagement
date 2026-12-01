@@ -40,12 +40,44 @@ export function visibleRange(anchor: string, mode: CalendarMode): { start: strin
   };
 }
 
+function clinicParts(date: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormatPart[] {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", ...options }).formatToParts(
+    new Date(clinicIso(date, "12:00")),
+  );
+}
+
+function part(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
+  return parts.find((item) => item.type === type)?.value ?? "";
+}
+
+export function dayHeading(date: string): { weekday: string; day: string; month: string; year: string } {
+  const parts = clinicParts(date, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  return {
+    weekday: part(parts, "weekday").replace(".", "").slice(0, 3).toUpperCase(),
+    day: part(parts, "day"),
+    month: part(parts, "month"),
+    year: part(parts, "year"),
+  };
+}
+
+/** 0 = Sunday … 6 = Saturday, on the clinic calendar date. */
+export function clinicWeekday(date: string): number {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+export function weekRangeLabel(start: string, end: string): string {
+  const left = dayHeading(start);
+  const right = dayHeading(end);
+  if (left.year !== right.year) return `${left.month} ${left.day}, ${left.year} – ${right.month} ${right.day}, ${right.year}`;
+  if (left.month !== right.month) return `${left.month} ${left.day} – ${right.month} ${right.day}, ${right.year}`;
+  return `${left.month} ${left.day} – ${right.day}, ${right.year}`;
+}
+
 export function periodLabel(anchor: string, mode: CalendarMode): string {
   const days = visibleDays(anchor, mode);
   if (mode === "day") return formatClinicDate(clinicIso(anchor, "12:00"));
-  if (mode === "week") {
-    return `${formatClinicDate(clinicIso(days[0], "12:00"))} – ${formatClinicDate(clinicIso(days[6], "12:00"))}`;
-  }
+  if (mode === "week") return weekRangeLabel(days[0], days[6]);
   return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", month: "long", year: "numeric" }).format(
     new Date(clinicIso(`${anchor.slice(0, 7)}-01`, "12:00")),
   );
